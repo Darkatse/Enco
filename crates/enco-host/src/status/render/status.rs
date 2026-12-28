@@ -14,7 +14,9 @@ use enco_core::{
     ContentHash, Health, InstructionsFile, IntentPath, NodeId, NodeName, PluginCode,
     RegistrationId, SessionRecord, Settlement, Tz,
 };
-use enco_kernel::{Activation, ActorState, Elsewhere, Place, Running, SessionStatus, described};
+use enco_kernel::{
+    Activation, ActorState, Elsewhere, HolderAbsence, Place, Running, SessionStatus, described,
+};
 use std::collections::BTreeMap;
 
 impl Status {
@@ -100,7 +102,7 @@ impl Status {
         }
         let member = &self.node.member;
         let followed = format!(" · this node at registration {}", self.development.followed);
-        member::control_plane(&mut out, member, &followed);
+        member::control_plane(&mut out, member, timezone, &followed);
         out.push_str("\n## Secrets\n\n");
         out.push_str(&self.node.secrets.document());
         out.push_str("\n## Environment\n\n");
@@ -266,10 +268,17 @@ fn sessions(out: &mut String, status: &Status) {
     }
     let links = &status.node.member.space.links;
     let timezone = status.node.execution.timezone;
-    for SessionStatus { session, place } in sessions {
+    for SessionStatus {
+        session,
+        place,
+        holder_absence,
+    } in sessions
+    {
         let place = match place {
             Place::Here(actor) => activity(actor),
-            Place::Elsewhere(elsewhere) => whereabouts(session, elsewhere, links, timezone),
+            Place::Elsewhere(elsewhere) => {
+                whereabouts(session, elsewhere, holder_absence.as_ref(), links, timezone)
+            }
         };
         out.push_str(&format!(
             "{}- {} · profile {} · {} · {place}\n",
@@ -297,11 +306,12 @@ pub(super) fn connected(session: &SessionRecord, links: &BTreeMap<NodeId, LinkSt
     is_connected(links, session.binding.node)
 }
 
-/// Where `session` is, which another node holds, and how far this node's copy goes once no more
-/// arrives.
+/// Where `session` is, which another node holds, how that node is absent, and how far this node's
+/// copy goes once no more arrives.
 pub(super) fn whereabouts(
     session: &SessionRecord,
     elsewhere: &Elsewhere,
+    absence: Option<&HolderAbsence>,
     links: &BTreeMap<NodeId, LinkState>,
     timezone: Tz,
 ) -> String {
@@ -310,6 +320,11 @@ pub(super) fn whereabouts(
     let mut text = format!("on {}", code(&holder.name));
     if holder.removed {
         text.push_str(", which was removed from the Space");
+    } else if let Some(absence) = absence {
+        text.push_str(&format!(
+            ", out of contact since {}",
+            local_time(absence.holder.since, timezone)
+        ));
     } else if !connected {
         text.push_str(", not connected");
     }

@@ -8,7 +8,7 @@ use crate::{
     store::SpaceStore,
 };
 use enco_core::{Machine, Member, NodeId, RegistrationId};
-use enco_kernel::{RemovedNode, StoreError, Unavailable};
+use enco_kernel::{Contact, RemovedNode, StoreError, Unavailable};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -45,6 +45,8 @@ pub struct SpaceView {
     pub voters_changing: bool,
     /// What the control plane has decided besides, as this node has applied it.
     pub control_plane: ControlPlaneView,
+    /// Which nodes are in contact with the control plane, as this node can tell.
+    pub contact: Contact,
     /// How this node's link stands with each other member it knows.
     pub links: BTreeMap<NodeId, LinkState>,
     /// How this node stands with the relay each member's record declares, by the member that
@@ -96,6 +98,7 @@ impl SpaceView {
                 registration: control_plane.registration,
                 removed: control_plane.removed,
             },
+            contact: space.contact().borrow().clone(),
             relays: space.relays(),
             unavailable: space.unavailable_with(&links),
             links,

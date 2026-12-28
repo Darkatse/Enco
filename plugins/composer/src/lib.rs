@@ -2,6 +2,7 @@
 //! model's window.
 mod compaction;
 mod compose;
+mod contact;
 mod context;
 mod cut;
 mod history;

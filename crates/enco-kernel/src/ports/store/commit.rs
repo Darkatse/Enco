@@ -1,7 +1,9 @@
+use crate::StoreError;
 use enco_core::*;
 use std::sync::Arc;
 
 /// An atomic append of Log facts, Inbox consumption and cross-Session inputs.
+#[derive(Clone)]
 pub struct Commit {
     /// Ordered facts to append.
     pub entries: Vec<Entry>,
@@ -12,6 +14,7 @@ pub struct Commit {
 }
 
 /// One input handed from a Session owner to another Session's Inbox.
+#[derive(Clone)]
 pub struct SessionDelivery {
     /// Sender-assigned identity and complete input.
     pub event: Event,
@@ -20,6 +23,7 @@ pub struct SessionDelivery {
 }
 
 /// Meaning of a cross-Session write within its owning Session's commit.
+#[derive(Clone)]
 pub enum SessionDeliveryKind {
     /// A Round's reply or a Run's end; when a halt or archival blocks it, the facts still commit.
     Boundary,
@@ -42,6 +46,18 @@ pub enum CommitOutcome {
     Committed,
     /// No changes were written; the owning actor must record the tool's failure instead.
     Rejected(CommitRejection),
+}
+
+impl CommitOutcome {
+    /// Fail when the commit was rejected, which only one that a tool asked for may be.
+    pub(crate) fn committed(self) -> Result<(), StoreError> {
+        match self {
+            Self::Committed => Ok(()),
+            Self::Rejected(reason) => Err(StoreError::backend(format!(
+                "non-tool commit rejected: {reason}"
+            ))),
+        }
+    }
 }
 
 /// A normal tool precondition failure, distinct from a storage failure.

@@ -513,12 +513,16 @@ fn settings() -> ConnectionSettings {
         name: "controlled".into(),
     }
 }
-fn node_overview(store: &Arc<FullNodeStore>) -> enco_host::status::NodeOverview {
+fn node_overview(
+    kernel: &Arc<Kernel>,
+    store: &Arc<FullNodeStore>,
+) -> enco_host::status::NodeOverview {
     enco_host::status::NodeOverview::new(
         enco_host::status::HostBuild {
             version: "test-version".into(),
             revision: "test-revision".into(),
         },
+        kernel.clone(),
         store.clone(),
     )
 }
@@ -549,7 +553,7 @@ fn start_with(
             .unwrap()
             .code,
         Arc::new(enco_host::SystemClock),
-        node_overview(store),
+        node_overview(kernel, store),
     )
 }
 

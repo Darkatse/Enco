@@ -142,7 +142,7 @@ pub(crate) async fn compose(base: Base, paths: &Paths) -> Result<FullNode> {
         clock: clock.clone(),
     };
     let kernel = Arc::new(Kernel::start(deps).await?);
-    let overview = NodeOverview::new(base.host.build.clone(), store.clone());
+    let overview = NodeOverview::new(base.host.build.clone(), kernel.clone(), store.clone());
     let channels = Arc::new(enco_host::channel::ChannelSupervisor::start(
         kernel.clone(),
         store.clone(),
@@ -152,7 +152,7 @@ pub(crate) async fn compose(base: Base, paths: &Paths) -> Result<FullNode> {
     ));
     status_binder.bind(&kernel, &channels);
     // The calls of other nodes run on this node's tools, which are all ready now.
-    let answering = enco_host::answer_questions(kernel.clone(), store.clone());
+    let answering = enco_host::answer_questions(kernel.clone(), &store);
     let reporting = give_reports(
         base.space.clone(),
         Some(kernel.registry().clone()),

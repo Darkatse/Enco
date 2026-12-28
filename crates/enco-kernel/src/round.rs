@@ -134,6 +134,7 @@ impl SessionActor {
                 instructions: instructions(InstructionsFile::Owner),
                 memories: gathered.memories,
             }),
+            lost_contact: self.deps.store.contact().borrow().lost(),
             profile_instructions: instructions(InstructionsFile::Profile(
                 self.session.profile.clone(),
             )),

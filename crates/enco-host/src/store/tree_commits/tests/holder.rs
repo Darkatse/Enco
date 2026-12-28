@@ -38,7 +38,7 @@ fn a_tree_that_changed_its_holder_goes_on_from_the_same_number() {
         let refused = |node: &mut Node| {
             let row = sessions::recorded(node.connection(), root).unwrap();
             let tx = node.database.session_transaction().unwrap();
-            let next = next_as_holder(&tx, &row, row.binding.epoch);
+            let next = next_as_holder(&tx, &row, row.binding.epoch, &node.lease);
             matches!(next, Err(StoreError::Fenced { .. }))
         };
         assert!(refused(&mut copy) && !refused(&mut holder));
@@ -99,7 +99,8 @@ fn a_halt_is_passed_down_only_where_the_tree_is_held() {
     let halted = |node: &Node| subtree::halted(node.connection(), root, halt.id).unwrap();
     assert_eq!(accept(&mut copy), Accepted::New);
     assert_eq!(halted(&copy), [main.reference()]);
-    let waiting = |node: &Node| accept::waiting_inputs(node.connection(), root, None).unwrap();
+    let waiting =
+        |node: &Node| accept::waiting_inputs(node.connection(), root, None, None).unwrap();
     assert_eq!(waiting(&copy), [(1, halt.clone())]);
     for accepted in [Accepted::New, Accepted::Duplicate] {
         assert_eq!(accept(&mut holder), accepted);
@@ -116,6 +117,29 @@ fn a_halt_is_passed_down_only_where_the_tree_is_held() {
     while copy.follow(&holder, root) {}
     assert_eq!(waiting(&copy), []);
     assert_eq!(copy.sessions(), holder.sessions());
+}
+
+/// A node that has an input from another does not give it back to that one, and gives it to every
+/// other; given again, as after a restart, it is the same input.
+#[test]
+fn an_input_that_waits_goes_to_every_node_but_the_one_it_came_from() {
+    let (mut holder, mut copy) = (Node::new(), Node::new());
+    let (root, listed) = create(holder.id);
+    for command in members(&holder, &copy).into_iter().chain([listed]) {
+        holder.decide(&command);
+        copy.decide(&command);
+    }
+    let main = sessions::recorded(holder.connection(), root).unwrap();
+    let input = halt_of(&main);
+    let on = AcceptedOn { root, last: None };
+    let given = std::slice::from_ref(&input);
+    for accepted in [Accepted::New, Accepted::Duplicate] {
+        let taken = accept::handed_over(&mut copy.database, holder.id, on, given).unwrap();
+        assert_eq!(taken, Some(vec![accepted]));
+    }
+    let gives = |to| accept::waiting_inputs(copy.connection(), root, None, Some(to)).unwrap();
+    assert_eq!(gives(holder.id), []);
+    assert_eq!(gives(NodeId::new()), [(1, input)]);
 }
 
 /// A halt that waits at a node as the tree gets there stops the whole subtree from there on: until

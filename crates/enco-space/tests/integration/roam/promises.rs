@@ -27,6 +27,10 @@ fn line(world: &World) -> &[Commit] {
     &furthest(world).tree
 }
 
+fn taken_over(change: &HolderChange) -> bool {
+    matches!(change.cause, HolderChangeCause::Takeover { .. })
+}
+
 /// A node goes on with the tree when it takes itself to hold it and has not paused it. Another may
 /// only when the tree was taken over from it, which it has not heard.
 fn one_goes_on(space: &Space, world: &World) -> bool {
@@ -43,7 +47,7 @@ fn one_goes_on(space: &Space, world: &World) -> bool {
             let began = change.binding.epoch.0;
             holds[0] < began && began <= holds[1]
         });
-        between.any(|change| change.cause == HolderChangeCause::Takeover)
+        between.any(taken_over)
     })
 }
 
@@ -145,9 +149,7 @@ fn halted_whole(space: &Space, world: &World) -> bool {
         let this = &world.nodes[index];
         let mut changes = applied.record.holder_changes.iter();
         let mut left_behind = || {
-            this.took(Input::Halt)
-                && changes.any(|change| change.cause == HolderChangeCause::Takeover)
-                && is_known(world, Input::ChildHalt)
+            this.took(Input::Halt) && changes.any(taken_over) && is_known(world, Input::ChildHalt)
         };
         applied.holder().0 != index
             || !this.has(Input::Halt)
@@ -283,6 +285,26 @@ fn passed_over_a_hold(_: &Space, world: &World) -> bool {
     holds.contains(&1) && holds.contains(&3) && told.any(|(_, commit)| commit.epoch == 2)
 }
 
+/// Two nodes asked for the tree in one hold, as two do that see something to do in it at once, and
+/// one of them got it.
+fn asked_for_at_once(space: &Space, world: &World) -> bool {
+    let decisions = &space.applied(&world.log).decisions;
+    let refused = Decision::ChangeHolder(Err(ChangeHolderRejection::AnotherHold));
+    let is = |expected: &Decision| decisions.values().any(|decision| decision == expected);
+    is(&refused) && is(&Decision::ChangeHolder(Ok(())))
+}
+
+/// The holder accepted the message and did nothing with it before the tree was taken over, and it
+/// was taken all the same.
+fn message_was_copied(_: &Space, world: &World) -> bool {
+    let holder = &world.nodes[0];
+    let message = Fact::Took(Input::Message);
+    let elsewhere = |commit: &Commit| commit.fact == message && commit.epoch > 1;
+    holder.applied == 0
+        && holder.inbox.contains(&Input::Message)
+        && line(world).iter().any(elsewhere)
+}
+
 /// A root whose change of holder was refused, for the tree had been taken over.
 fn taken_over_as_it_left(space: &Space, world: &World) -> bool {
     let applied = space.applied(&world.log);
@@ -300,6 +322,7 @@ fn a_tree_that_is_taken_over_keeps_its_promises_in_every_reachable_state() {
         reachable: vec![
             ("the tree is told of a fork", told_of_a_fork),
             ("an input is taken on both sides", taken_on_both_sides),
+            ("an input that waited goes on elsewhere", message_was_copied),
         ],
         ..Space::new(2, &[Input::Message, Input::Halt], [0, 1, 1])
     });
@@ -331,7 +354,10 @@ fn a_tree_that_is_taken_over_twice_keeps_its_promises_in_every_reachable_state()
     check(Space {
         takeovers: 2,
         child_rounds: 0,
-        reachable: vec![("a takeover passes over a hold", passed_over_a_hold)],
+        reachable: vec![
+            ("a takeover passes over a hold", passed_over_a_hold),
+            ("two nodes ask for the tree at once", asked_for_at_once),
+        ],
         ..Space::new(3, &[Input::Message], [0, 0, 2])
     });
 }

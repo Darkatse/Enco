@@ -465,11 +465,16 @@ async fn until_logged(daemon: &Daemon, session: &str, kind: &str, count: usize) 
 
 /// A node removed while it serves stops by itself, whether it reads its removal in its own log
 /// or is told by the member it is connected with, and is refused when it is started again. What is
-/// said to a root it held is accepted, and whoever would wait for the outcome learns that no node
-/// brings one.
+/// said to a root it held waits where it was said, which tells until when, and is answered there
+/// once the owner takes the root over.
 #[tokio::test]
 async fn a_removed_node_stops_and_does_not_start_again() {
     let server = MockServer::start().await;
+    let here = serde_json::json!({"role": "assistant", "content": "here"});
+    Mock::given(path("/chat/completions"))
+        .respond_with(response(here, "stop"))
+        .mount(&server)
+        .await;
     let config = Daemon::config(&server, "openai-compatible");
     let first = home_with_config(&config);
     initialize_with_address(first.path(), free_address()).await;
@@ -481,24 +486,39 @@ async fn a_removed_node_stops_and_does_not_start_again() {
     let mut joined = Daemon::serve_home(second).await;
     until_members(&founder, 2).await;
     until_members(&joined, 2).await;
-    let hello = ["send", "--session", "notes", "hello"];
+    until_opens(&joined, "ENCO_TEST_API_KEY").await;
+    let hello = ["send", "--wait", "--session", "notes", "hello"];
     let said = enco(joined.root.path(), &hello).await;
     assert!(said.status.success(), "{}", stderr(&said));
+    until_followed(&founder, &joined, "notes").await;
 
     let removed = enco(founder.root.path(), &["node", "remove", "second"]).await;
     assert!(removed.status.success(), "{}", stderr(&removed));
     let report = String::from_utf8_lossy(&removed.stdout);
     assert!(report.contains("ENCO_TEST_API_KEY"), "{report}");
     until_members(&founder, 1).await;
-    let hello = ["send", "--wait", "--session", "notes", "anyone there?"];
-    let said = enco(founder.root.path(), &hello).await;
-    assert!(said.status.success(), "{}", stderr(&said));
-    assert!(stderr(&said).contains("no node takes this"));
-    let sent: serde_json::Value = serde_json::from_slice(&said.stdout).unwrap();
-    assert_eq!(sent["accepted"], "new", "{sent}");
-    assert_eq!(sent["holder"]["name"], "second", "{sent}");
-    assert_eq!(sent["holder"]["removed"], true, "{sent}");
-    assert!(sent["end"].is_null(), "{sent}");
+    let said = ["send", "--wait", "--session", "notes", "anyone there?"];
+    let mut waiting = tokio::process::Command::new(env!("CARGO_BIN_EXE_enco"))
+        .args(said)
+        .env("ENCO_HOME", founder.root.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut told = BufReader::new(waiting.stderr.take().unwrap()).lines();
+    let note = told.next_line().await.unwrap().unwrap();
+    let waits = "`notes` is on `second`, which was removed from the Space. This waits here. From ";
+    let goes_on = format!(
+        " on, `notes` goes on here, on `{NODE}`, by itself. To have it go on here now, run `enco takeover notes`."
+    );
+    assert!(note.contains(waits) && note.ends_with(&goes_on), "{note}");
+    let taken = enco(founder.root.path(), &["takeover", "notes", "--confirm"]).await;
+    assert!(taken.status.success(), "{}", stderr(&taken));
+    let answered = tokio::time::timeout(Duration::from_secs(60), waiting.wait_with_output());
+    let answered = answered.await.unwrap().unwrap();
+    let sent: serde_json::Value = serde_json::from_slice(&answered.stdout).unwrap();
+    assert_eq!(sent["end"]["kind"], "completed", "{sent}");
 
     let (status, log) = joined.exit_with_log().await;
     assert!(!status.success());

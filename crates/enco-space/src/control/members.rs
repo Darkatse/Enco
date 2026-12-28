@@ -1,12 +1,13 @@
-//! How commands about the Space's members are decided: joining, removing one, and what one declares
-//! of itself.
+//! How commands about the Space's members are decided: joining, removing one, what one declares of
+//! itself, who votes, and which are away.
 use super::{ControlWrite, Founded};
 use crate::{
-    JoinRejection, Joined, MemberRecord, MemberState, Outcome, RelayChange, Removal,
-    RemoveMemberRejection, Resealed, SetVotersRejection, UpdateMemberRejection, is_majority,
+    BeginAbsenceRejection, EndAbsenceRejection, JoinRejection, Joined, MemberRecord, MemberState,
+    Outcome, RelayChange, Removal, RemoveMemberRejection, Resealed, SetVotersRejection,
+    UpdateMemberRejection, is_majority,
 };
 use enco_core::{
-    Addresses, DateTime, Member, NodeId, Relay, SecretName, SecretRecord, Uptime, Utc,
+    AbsenceId, Addresses, DateTime, Member, NodeId, Relay, SecretName, SecretRecord, Uptime, Utc,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,6 +44,7 @@ impl Founded {
         let joined = ControlWrite::Member(MemberRecord {
             member: member.clone(),
             state: MemberState::Following,
+            absences: Vec::new(),
         });
         Outcome::Accepted {
             value: Joined::Now,
@@ -84,11 +86,13 @@ impl Founded {
                 .map(|secret| (secret.name.clone(), secret.version))
                 .collect(),
         };
-        let removed = ControlWrite::RemoveMember { node, removal };
-        Outcome::Accepted {
-            value: (),
-            writes: [removed].into_iter().chain(resealed).collect(),
+        let mut writes = Vec::new();
+        if self.absent(node).is_none() {
+            writes.push(ControlWrite::BeginAbsence { node, since: at });
         }
+        writes.push(ControlWrite::RemoveMember { node, removal });
+        writes.extend(resealed);
+        Outcome::Accepted { value: (), writes }
     }
 
     pub(super) fn update_member(
@@ -157,6 +161,50 @@ impl Founded {
                 })
                 .collect(),
         }
+    }
+
+    pub(super) fn begin_absence(
+        &self,
+        node: NodeId,
+        since: DateTime<Utc>,
+    ) -> Outcome<AbsenceId, BeginAbsenceRejection> {
+        let record = self.members.get(&node);
+        let Some(record) = record.filter(|record| record.current().is_some()) else {
+            return Outcome::Rejected(BeginAbsenceRejection::UnknownMember);
+        };
+        if record.absent().is_some() {
+            return Outcome::Rejected(BeginAbsenceRejection::AbsentAlready);
+        }
+        Outcome::Accepted {
+            value: AbsenceId {
+                node,
+                number: record.absences.len() as u64 + 1,
+            },
+            writes: vec![ControlWrite::BeginAbsence { node, since }],
+        }
+    }
+
+    pub(super) fn end_absence(
+        &self,
+        absence: AbsenceId,
+        at: DateTime<Utc>,
+    ) -> Outcome<(), EndAbsenceRejection> {
+        let node = absence.node;
+        if !self.is_member(node) {
+            return Outcome::Rejected(EndAbsenceRejection::UnknownMember);
+        }
+        if self.absent(node) != Some(absence) {
+            return Outcome::Rejected(EndAbsenceRejection::NotAbsent);
+        }
+        Outcome::Accepted {
+            value: (),
+            writes: vec![ControlWrite::EndAbsence { node, at }],
+        }
+    }
+
+    /// The absence `node` is in; none while it is there, and when it has no record.
+    pub(super) fn absent(&self, node: NodeId) -> Option<AbsenceId> {
+        self.members.get(&node)?.absent()
     }
 
     /// The members that are to vote.

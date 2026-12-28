@@ -65,6 +65,12 @@ pub enum Violation {
         /// Those that vote.
         voters: BTreeSet<NodeId>,
     },
+    /// A node was removed and is not absent, so the trees it holds are never taken over by
+    /// themselves.
+    RemovedNotAbsent {
+        /// The removed node.
+        node: NodeId,
+    },
     /// Half of the members that vote or more only vote, so a majority need not have a full node.
     TooManyWitnesses {
         /// Those that vote.
@@ -140,6 +146,12 @@ pub fn violations(control: &Control, node: NodeId, sessions: &NodeSessions) -> V
         }
         if voters.len().is_multiple_of(2) {
             found.push(Violation::EvenVoters { voters });
+        }
+    }
+    for record in control.member_records() {
+        if record.current().is_none() && record.absent().is_none() {
+            let node = record.member.node;
+            found.push(Violation::RemovedNotAbsent { node });
         }
     }
     for secret in control.secrets() {

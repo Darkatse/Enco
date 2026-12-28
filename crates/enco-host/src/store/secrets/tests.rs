@@ -3,6 +3,7 @@
 use super::super::{FullNodeStore, OpenStoreError, SpaceStore, StorePaths, control};
 use crate::{
     Entrant,
+    clock::RuntimeClock,
     link::Unlinked,
     secrets::{Vault, ensure_key_pair},
 };
@@ -33,7 +34,10 @@ async fn a_value_is_in_neither_the_database_nor_a_snapshot() {
     .await
     .unwrap();
     let opened = SpaceStore::open(paths()).await.unwrap();
-    let space = opened.serve(Arc::new(Unlinked)).await.unwrap();
+    let space = opened
+        .serve(Arc::new(Unlinked), RuntimeClock::start())
+        .await
+        .unwrap();
     let store = FullNodeStore::over(space, dir.path().join("workspace"));
     let store = Arc::new(store.await.unwrap());
     let vault = Vault::open(store.clone(), &key_file).await.unwrap();

@@ -5,14 +5,17 @@
 //!
 //! Only the hash of a ticket's secret is kept: a node that presents one proves it with the
 //! secret itself, which never passes through the store.
-use super::{BackendResult, FullNodeStore, KnownNodes, Outdated, SpaceStore, control};
+use super::{
+    BackendResult, Database, FullNodeStore, KnownNodes, Outdated, SpaceStore, control,
+    database::{self, DeclaredUptime},
+};
 use crate::sqlite::{optional_text, text, timestamp};
 use chrono::{DateTime, Utc};
 use enco_core::{
-    Addresses, ContentHash, EndpointId, IdentityKey, Member, MemberKind, NodeId, NodeName, Relay,
-    RelayUrl, SecretName, Uptime,
+    Addresses, CommandId, ContentHash, EndpointId, IdentityKey, Member, MemberKind, NodeId,
+    NodeName, Relay, RelayUrl, SecretName, Uptime,
 };
-use enco_kernel::{StoreError, SubmitError};
+use enco_kernel::{CommandEffect, StoreError, SubmitError};
 use enco_space::{
     CommandBody, JoinRejection, Joined, RelayChange, RemoveMemberRejection, Resealed,
     SetVotersRejection, UpdateMemberRejection,
@@ -308,6 +311,10 @@ impl SpaceStore {
 
     /// Have the control plane record what this node declares of itself, all of it or, when it
     /// answers why it refused, nothing; what is not given stays as it was.
+    ///
+    /// The others may go by a new uptime before this node hears of it. So until the one that it
+    /// declared is decided here, this node goes by the shorter of the two, and declares no other: it
+    /// declares one at a time, and fails while what came of the last cannot be known.
     pub(crate) async fn declare(
         &self,
         addresses: Option<Addresses>,
@@ -320,7 +327,24 @@ impl SpaceStore {
             relay,
             uptime,
         };
-        let refused = match self.decide(body, control::update_member_decision).await? {
+        let _declaring = self.declaring.lock().await;
+        let command = CommandId::new();
+        if let Some(uptime) = uptime {
+            self.withdraw_declared_uptime().await?;
+            let declared = DeclaredUptime { command, uptime };
+            self.set_declared_uptime(Some(declared)).await?;
+        }
+        let deciding = self.decide_as(command, body, control::update_member_decision);
+        let decided = deciding.await;
+        // When this node's store failed, the command may have been handed over before that.
+        let nothing_happened = matches!(
+            &decided,
+            Err(SubmitError::Control(error)) if error.effect() == CommandEffect::Nothing
+        );
+        if uptime.is_some() && nothing_happened {
+            self.set_declared_uptime(None).await?;
+        }
+        let refused = match decided? {
             Ok(()) => return Ok(Ok(())),
             Err(UpdateMemberRejection::RelayTaken { url }) => {
                 DeclarationRefused::RelayTaken { url }
@@ -334,5 +358,26 @@ impl SpaceStore {
             }
         };
         Ok(Err(refused))
+    }
+
+    /// Withdraw the uptime this node declared last, unless it was decided before; either way there is
+    /// a decision on it here then.
+    async fn withdraw_declared_uptime(&self) -> Result<(), SubmitError> {
+        let declared = self.database.read(database::declared_uptime).await?;
+        if let Some(DeclaredUptime { command, .. }) = declared {
+            self.decide_as(command, CommandBody::Withdraw, |_, _| Ok(()))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn set_declared_uptime(
+        &self,
+        declared: Option<DeclaredUptime>,
+    ) -> Result<(), StoreError> {
+        let write = move |database: &mut Database| {
+            database::set_declared_uptime(&database.connection, declared.as_ref())
+        };
+        self.database.write(write).await
     }
 }

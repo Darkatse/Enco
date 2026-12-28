@@ -124,6 +124,21 @@ fn commands_and_inputs(pending: Vec<Event>) -> (Vec<Event>, Vec<Event>) {
         .partition(|event| event.body.is_command())
 }
 
+/// Whether `session`, which another node holds, would do anything next where it goes on: by its Log
+/// as this node has it, and what waits for it here.
+pub(crate) async fn would_act(
+    deps: &SessionDeps,
+    session: &SessionRecord,
+) -> Result<bool, StoreError> {
+    let store = deps.store.as_ref();
+    let tail = LogTail::read(store, session.id).await?;
+    let pending = store.pending(session.id).await?;
+    let max_rounds = deps.registry.view().config.kernel.max_rounds_per_run;
+    let roam = unsettled_roam_of(session, tail.entries(), session.binding.node);
+    let does = AtBoundary::decide(tail.entries(), pending, max_rounds, roam, false);
+    Ok(!matches!(does, AtBoundary::Wait))
+}
+
 impl SessionActor {
     /// What to do at the boundary where the Log ends, with what waits in the Inbox now, and what
     /// keeps the tree from pausing while it is done.

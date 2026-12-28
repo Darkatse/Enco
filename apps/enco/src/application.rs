@@ -5,9 +5,9 @@ use crate::{
     witness::{self, Witness},
 };
 use anyhow::{Context, Result};
-use enco_core::MemberKind;
+use enco_core::{MemberKind, Tz};
 use enco_host::{
-    Opened, SpaceStore,
+    MachineClock, Opened, SpaceStore,
     membership::OwnRecord,
     status::{Host, HostBuild},
 };
@@ -41,6 +41,14 @@ impl Application {
         })
     }
 
+    /// The timezone in which the owner reads times here.
+    pub(crate) fn timezone(&self) -> Tz {
+        match self {
+            Self::Full(node) => node.kernel.registry().view().config.kernel.timezone,
+            Self::Witness(witness) => witness.timezone(),
+        }
+    }
+
     /// What runs on every member.
     pub(crate) fn base(&self) -> &Base {
         match self {
@@ -69,7 +77,7 @@ impl Base {
             .await
             .map_err(|error| crate::home::guided(error.into()))?;
         let link = Arc::new(link(paths, &opened).await?);
-        let space = opened.serve(link.clone()).await?;
+        let space = opened.serve(link.clone(), Arc::new(MachineClock)).await?;
         Ok(Self {
             host: Host {
                 build: HostBuild {

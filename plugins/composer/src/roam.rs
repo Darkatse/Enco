@@ -1,12 +1,19 @@
 //! What the history says where the Session went on at another node, or was to and did not.
 use crate::composer::*;
+use crate::contact::to_the_minute;
+use chrono_tz::Tz;
+use enco_sdk::types::Failure;
 
 /// Where the Session was and is, on the entry that says it went on at another node. Without the
 /// owner's context no node is named.
-pub(super) fn arrived(change: &HolderChange, session: &Session) -> String {
+pub(super) fn arrived(
+    change: &HolderChange,
+    session: &Session,
+    timezone: Tz,
+) -> Result<String, Failure> {
     match change {
-        HolderChange::Roam(roam) => went(roam.as_ref(), session),
-        HolderChange::Takeover(takeover) => taken_over(takeover.as_ref(), session),
+        HolderChange::Roam(roam) => Ok(went(roam.as_ref(), session)),
+        HolderChange::Takeover(takeover) => taken_over(takeover.as_ref(), session, timezone),
     }
 }
 
@@ -26,32 +33,55 @@ fn went(roam: Option<&Roam>, session: &Session) -> String {
     }
 }
 
-/// That the owner had the Session go on here from what had arrived, and what may be missing.
-fn taken_over(takeover: Option<&Takeover>, session: &Session) -> String {
-    let Some(Takeover { from, removed, to }) = takeover else {
-        return "The machine you were on could not be reached, so you carry on here, on another one, from the last thing that had arrived. You may have done more there after this point. Paths and output above may be from another machine."
-            .into();
-    };
-    let why = if *removed {
-        "is no longer in your Space"
-    } else {
-        "could not be reached"
+/// That another node took the Session over from what had arrived there, who had it do so, and what
+/// may be missing.
+fn taken_over(
+    takeover: Option<&Takeover>,
+    session: &Session,
+    timezone: Tz,
+) -> Result<String, Failure> {
+    let Some(Takeover {
+        from,
+        removed,
+        to,
+        absent_since,
+    }) = takeover
+    else {
+        return Ok("The machine you were on could not be reached, so you carry on here, on another one, from the last thing that had arrived. You may have done more there after this point. Paths and output above may be from another machine."
+            .into());
     };
     let root = root_name(session);
     let is_root = session.name == root;
-    let carry_on = if is_root {
-        format!("had you carry on here, on `{to}`,")
+    let on = format!("carry on here, on `{to}`,");
+    let carry_on = match (absent_since, is_root) {
+        (None, true) => format!("so the owner had you {on}"),
+        (None, false) => format!("so the owner had `{root}` {on} and you with it,"),
+        (Some(_), true) => format!("so you {on}"),
+        (Some(_), false) => format!("so `{root}` carries on here, on `{to}`, and you with it,"),
+    };
+    let why = match absent_since {
+        _ if *removed => "is no longer in your Space".into(),
+        None => "could not be reached".into(),
+        Some(since) => format!(
+            "lost contact with your Space at {}",
+            to_the_minute(since, timezone)?
+        ),
+    };
+    let whom = if is_root {
+        "you".into()
     } else {
-        format!("had `{root}` carry on here, on `{to}`, and you with it,")
+        format!("`{root}`")
     };
-    let told = match (*removed, is_root) {
-        (true, _) => "what that was will not arrive.".into(),
-        (false, true) => "if it comes back, you will be told what.".into(),
-        (false, false) => format!("if it comes back, `{root}` will be told what."),
+    let missing = if *removed {
+        "what that was will not arrive, and neither will files that are only there.".into()
+    } else {
+        format!(
+            "if it comes back, {whom} will be told what. Files that are only on `{from}` are out of reach until then."
+        )
     };
-    format!(
-        "`{from}` {why}, so the owner {carry_on} from the last thing that had arrived. You may have done more on `{from}` after this point; {told}"
-    )
+    Ok(format!(
+        "`{from}` {why}, {carry_on} from the last thing that had arrived. You may have done more on `{from}` after this point; {missing}"
+    ))
 }
 
 /// What the next message is when it tells what the Session and those under it had done elsewhere.
@@ -66,7 +96,7 @@ pub(super) fn done_elsewhere(notice: &ForkNotice, node: Option<&str>) -> String 
         |node| format!("`{node}`"),
     );
     format!(
-        "The next message is the rest of what {who} did on {place}, which had not arrived when the owner had you carry on elsewhere. It is {whose}, missing from the history above. Its effects may already be in place, so check before doing any of it again."
+        "The next message is the rest of what {who} did on {place}, which had not arrived when you went on elsewhere. It is {whose}, missing from the history above. Its effects may already be in place, so check before doing any of it again."
     )
 }
 
@@ -91,6 +121,9 @@ fn reason(failure: &RoamFailure, from: &str, session: &Session) -> String {
     match failure {
         RoamFailure::NotMember => "it is no longer in your Space.".into(),
         RoamFailure::NotConnected => format!("it was not connected with `{from}`."),
+        RoamFailure::OutOfContact => {
+            "it was itself out of contact with the rest of your Space.".into()
+        }
         RoamFailure::NoReplyModel(UnusableProfile {
             session: unable,
             profile,

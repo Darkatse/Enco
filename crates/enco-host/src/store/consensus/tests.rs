@@ -1,5 +1,6 @@
 //! The replica's storage against openraft's own checks, its state machine against a model, and
 //! three replicas on a network that fails.
+mod absences;
 mod faults;
 mod handed;
 mod model;
@@ -11,9 +12,10 @@ mod voting;
 
 use super::{log::Log, machine::Machine, *};
 use crate::{
+    clock::RuntimeClock,
     link::{Apart, Incoming, Link, LinkState, Unlinked, Unreached},
     membership::Applicant,
-    store::{self, lookup, roots, sessions, test_link::TestLink},
+    store::{self, contact, lookup, roots, sessions, test_link::TestLink},
 };
 use async_trait::async_trait;
 use enco_core::*;
@@ -125,6 +127,11 @@ async fn snapshot(
         .unwrap()
 }
 
+/// The lease of a node that just started.
+fn lease() -> Arc<OwnLease> {
+    Arc::new(OwnLease::new(RuntimeClock::start()))
+}
+
 /// Every Session row of `database` in identity order, each with the inputs waiting for it.
 async fn rows(database: &Ordered<Database>) -> Vec<(SessionRecord, Vec<Event>)> {
     let read = |database: &mut Database| {
@@ -182,6 +189,7 @@ async fn an_archived_root_is_found_archived_on_the_node_that_never_gave_it_a_row
         exchange,
         published,
         contents,
+        lease(),
     )
     .await
     .unwrap();
@@ -244,6 +252,7 @@ async fn dropping_consensus_over_a_live_link_releases_the_database_without_stop(
         exchange,
         published,
         contents,
+        lease(),
     )
     .await
     .unwrap();

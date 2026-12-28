@@ -11,6 +11,7 @@ use enco_host::{
     *,
 };
 use enco_kernel::*;
+use enco_space::Moment;
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -30,7 +31,7 @@ pub mod sides;
 pub mod space;
 pub use composer::*;
 pub use development::*;
-pub use mesh::{Mesh, Pause};
+pub use mesh::{Mesh, MeshLink, Pause};
 pub use schedules::*;
 
 /// A control plane out of reach of a node that misses `node` alone, for `why`.
@@ -280,13 +281,13 @@ pub async fn open_store(root: &Path) -> FullNodeStore {
 /// start its replica.
 pub async fn serve(root: &Path) -> Result<FullNodeStore, enco_host::OpenStoreError> {
     let opened = SpaceStore::open(store_paths(root)).await?;
-    let space = opened.serve(Arc::new(Unlinked)).await?;
+    let space = opened.serve(Arc::new(Unlinked), runtime_clock()).await?;
     Ok(FullNodeStore::over(space, root.join("workspace")).await?)
 }
 
 /// The store of the full node that `opened` is of, with its home at `root`, over `link`.
 pub async fn full_store(opened: Opened, link: Arc<dyn Link>, root: &Path) -> Arc<FullNodeStore> {
-    let space = opened.serve(link).await.unwrap();
+    let space = opened.serve(link, runtime_clock()).await.unwrap();
     let store = FullNodeStore::over(space, root.join("workspace"));
     Arc::new(store.await.unwrap())
 }
@@ -295,7 +296,7 @@ pub async fn full_store(opened: Opened, link: Arc<dyn Link>, root: &Path) -> Arc
 pub async fn sessions_here(kernel: &Kernel) -> Vec<(SessionRecord, ActorState)> {
     let sessions = kernel.sessions().await.unwrap().into_iter();
     sessions
-        .filter_map(|SessionStatus { session, place }| match place {
+        .filter_map(|SessionStatus { session, place, .. }| match place {
             Place::Here(actor) => Some((session, actor)),
             Place::Elsewhere(_) => None,
         })
@@ -391,6 +392,33 @@ pub fn fixture(completion: Arc<dyn Provider>, embedding: Arc<dyn Embedding>) -> 
         decision: None,
         channel: None,
     }
+}
+
+/// The clocks of a node, which go on with the time of the test's runtime from when it started.
+struct RuntimeClock {
+    started: tokio::time::Instant,
+    at: DateTime<Utc>,
+}
+
+impl SteadyClock for RuntimeClock {
+    fn now(&self) -> Moment {
+        Moment(self.started.elapsed())
+    }
+}
+
+impl Clock for RuntimeClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.at + self.started.elapsed()
+    }
+}
+
+/// The clock that a node counts by how long it is out of contact, and by which it gives its
+/// reminders.
+pub fn runtime_clock() -> Arc<impl SteadyClock + Clock> {
+    Arc::new(RuntimeClock {
+        started: tokio::time::Instant::now(),
+        at: Utc::now(),
+    })
 }
 
 /// Have `registry` try to move to the latest registration; why it stays behind when it does.

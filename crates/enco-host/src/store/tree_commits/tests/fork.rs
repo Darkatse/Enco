@@ -10,7 +10,9 @@ fn take_over(root: SessionId, held: u64, to: NodeId) -> Command {
             root,
             held: Epoch(held),
             to,
-            cause: HolderChangeCause::Takeover,
+            cause: HolderChangeCause::Takeover {
+                by: TakeoverBy::Owner,
+            },
         },
     }
 }
@@ -66,7 +68,7 @@ fn accept(node: &mut Node, event: &Event) -> Accepted {
 
 /// The inputs that wait at `node` for the tree of `root`.
 fn waiting(node: &Node, root: SessionId) -> Vec<Event> {
-    let waiting = accept::waiting_inputs(node.connection(), root, None).unwrap();
+    let waiting = accept::waiting_inputs(node.connection(), root, None, None).unwrap();
     waiting.into_iter().map(|(_, event)| event).collect()
 }
 

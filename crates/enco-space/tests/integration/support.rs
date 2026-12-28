@@ -2,9 +2,10 @@
 //! them outright instead of drawing them from a clock or a generator.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use enco_core::{
-    Addresses, Binding, Creation, DateTime, EndpointId, IdentityKey, Initiator, Member, MemberKind,
-    NodeId, Registration, RegistrationId, Relay, RelayCertificate, Sealed, SealingKey, SecretName,
-    SessionId, SessionRef, Uptime, Utc, WorkingDir,
+    AbsenceId, Addresses, Binding, Creation, DateTime, EndpointId, Epoch, HolderChangeCause,
+    IdentityKey, Initiator, Member, MemberKind, NodeId, Registration, RegistrationId, Relay,
+    RelayCertificate, Sealed, SealingKey, SecretName, SessionId, SessionRef, TakeoverBy, Uptime,
+    Utc, WorkingDir,
 };
 use enco_space::{Command, CommandBody, MemberRecord, MemberState, RelayChange, Resealed, Root};
 use std::{
@@ -68,6 +69,7 @@ pub fn voting(member: Member) -> MemberRecord {
     MemberRecord {
         member,
         state: MemberState::Voting,
+        absences: Vec::new(),
     }
 }
 
@@ -76,6 +78,7 @@ pub fn following(member: Member) -> MemberRecord {
     MemberRecord {
         member,
         state: MemberState::Following,
+        absences: Vec::new(),
     }
 }
 
@@ -194,6 +197,38 @@ pub fn remove_member(number: u32, node: u32, secrets: &[(&str, u64)], nodes: &[u
         node: id(node),
         at: at(i64::from(number)),
         secrets: resealed(number, secrets, nodes),
+    };
+    command(number, body)
+}
+
+/// Record that nothing was heard from `node`.
+pub fn begin_absence(number: u32, node: u32) -> Command {
+    let (node, since) = (id(node), at(i64::from(number)));
+    command(number, CommandBody::BeginAbsence { node, since })
+}
+
+/// The absence of `node` that is its `which`th.
+pub fn absence(node: u32, which: u64) -> AbsenceId {
+    AbsenceId {
+        node: id(node),
+        number: which,
+    }
+}
+
+pub fn end_absence(number: u32, absence: AbsenceId) -> Command {
+    let at = at(i64::from(number));
+    command(number, CommandBody::EndAbsence { absence, at })
+}
+
+/// Take the tree of the root 10 over at `to` from the hold `held`, whose node is in `absence`.
+pub fn take_over(number: u32, held: u64, to: u32, absence: AbsenceId) -> Command {
+    let body = CommandBody::ChangeHolder {
+        root: session(10),
+        held: Epoch(held),
+        to: id(to),
+        cause: HolderChangeCause::Takeover {
+            by: TakeoverBy::Absence { absence },
+        },
     };
     command(number, body)
 }

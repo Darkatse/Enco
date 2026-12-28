@@ -3,7 +3,7 @@
 //! nodes are like, and places the status between them.
 use crate::composer::*;
 use crate::{
-    consumed, context, images, key,
+    consumed, contact, context, images, key,
     limits::*,
     node, quotes, roam,
     status::{Status, last_source},
@@ -194,7 +194,9 @@ pub(super) fn annotated<'a>(
         .map(|item| {
             let mut note = match &item.fact {
                 TranscriptFact::Agent | TranscriptFact::Input(_) => String::new(),
-                TranscriptFact::HolderChanged(change) => roam::arrived(change, &input.session),
+                TranscriptFact::HolderChanged(change) => {
+                    roam::arrived(change, &input.session, timezone)?
+                }
                 TranscriptFact::RoamFailed(failed) => roam::stayed(failed, &input.session),
                 TranscriptFact::NodeIntroduced(introduction) => {
                     node::introduced(introduction, input, omitted)
@@ -219,9 +221,9 @@ pub(super) fn annotated<'a>(
                     unanswered += 1;
                 }
                 // A halt starts no turn: the next turn answers a later input, whose note says
-                // whether it asks for a reply.
+                // whether it asks for a reply. Work that was cut off is there to go on with.
                 if can_skip && !event.interactive
-                    && !matches!(event.body, EventBody::Halt(_))
+                    && !matches!(event.body, EventBody::Halt(_) | EventBody::WorkCutOff(_))
                     && let Some(source) = &mut source
                 {
                     source.push_str(&format!(" It does not ask for a reply; if there is nothing worth saying about it, you may end your turn with {REPLY_SKIP}."));
@@ -282,6 +284,12 @@ fn producer(
                 return Err(crate::failed("A fork without the node it comes from"));
             };
             Some(roam::done_elsewhere(notice, node.as_deref()))
+        }
+        EventBody::WorkCutOff(on) => Some(contact::cut_off(on.as_deref())),
+        EventBody::Contact(notice) => {
+            let here = input.owner_context.as_ref();
+            let here = here.map(|owner| owner.node.name.as_str());
+            Some(contact::changed(notice, here, timezone)?)
         }
         EventBody::Halt(halt) => Some(halted(halt, &input.session, unanswered)),
         EventBody::PluginRolledBack(rollback) => Some(rolled_back(rollback)),

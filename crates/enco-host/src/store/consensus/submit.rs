@@ -4,14 +4,20 @@
 //! decision is in this node's own database. So the one that submits it need not know who leads,
 //! nor that this changed on the way.
 use super::{
-    Consensus, network,
-    recorder::{Admission, Proposal},
+    network,
+    recorder::{Admission, Proposal, Recorder},
+    replica::Replica,
     standing::Standing,
     wire::{Question, Submitted},
 };
 use crate::{
     link::Unreached,
-    store::{content::Content, control},
+    sqlite::Ordered,
+    store::{
+        Database,
+        content::{Content, Contents},
+        control,
+    },
 };
 use enco_core::{CommandId, NodeId};
 use enco_kernel::{ControlError, NotTaken, StoreError, SubmitError, Unavailable};
@@ -19,6 +25,7 @@ use enco_space::Command;
 use std::{
     collections::{BTreeMap, BTreeSet},
     convert::Infallible,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{sync::watch, time::Instant};
@@ -91,7 +98,34 @@ impl Pending {
     }
 }
 
-impl Consensus {
+/// What has the control plane decide this node's commands.
+pub(super) struct Submitter {
+    replica: Replica,
+    /// Records them while this node leads.
+    recorder: Arc<Recorder>,
+    database: Ordered<Database>,
+    /// This node's content: a registration goes on only while it holds what the registration
+    /// names, and what the one that records it lacks is brought from here.
+    contents: Arc<Contents>,
+}
+
+impl Submitter {
+    /// What has the commands of the node of `replica`, whose store `database` and `contents` are,
+    /// decided; `recorder` records them while it leads.
+    pub(super) fn new(
+        replica: Replica,
+        recorder: Arc<Recorder>,
+        database: Ordered<Database>,
+        contents: Arc<Contents>,
+    ) -> Self {
+        Self {
+            replica,
+            recorder,
+            database,
+            contents,
+        }
+    }
+
     /// Have the control plane decide `command`.
     ///
     /// When this returns `Ok`, the database holds the command's decision, the rows it added and

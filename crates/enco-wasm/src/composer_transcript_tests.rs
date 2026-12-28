@@ -258,6 +258,22 @@ fn a_session_without_the_owners_context_is_told_no_node_by_name() {
         let item = super::item(&item, &HashMap::new(), &BTreeMap::new(), names_nodes);
         item.unwrap().map(|item| item.fact)
     };
+    let of_mac = TranscriptFact::Input(Box::new(event(EventBody::Contact(ContactNotice {
+        node: NodeRef {
+            id: NodeId::new(),
+            name: "mac".parse().unwrap(),
+        },
+        change: ContactChange::Back,
+    }))));
+    for (names_nodes, name) in [(true, Some("mac")), (false, None)] {
+        let Some(wire::TranscriptFact::Input(input)) = told(&of_mac, names_nodes) else {
+            panic!("an input is told");
+        };
+        let wire::EventBody::Contact(notice) = input.body else {
+            panic!("it is a contact notice");
+        };
+        assert_eq!(notice.node.as_deref(), name);
+    }
     let named = |fact| matches!(fact, Some(wire::TranscriptFact::HolderChanged(wire::HolderChange::Roam(Some(roam)))) if roam.to == "mac");
     assert!(named(told(&changed, true)));
     assert!(matches!(

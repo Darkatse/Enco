@@ -2,13 +2,14 @@
 //! a new database.
 //!
 //! The database keeps the node's identity, what it was created to do, whether the node knows that
-//! it was removed from its Space, and its safe mode. Everything else in the store is read and
-//! written through it.
-use super::{BackendResult, OpenStoreError, changes::ChangeSenders, rows};
-use crate::sqlite::{self, OpenError, Ordered};
-use enco_core::NodeId;
+//! it was removed from its Space, the uptime it declared last, and its safe mode.
+//! Everything else in the store is read and written through it.
+use super::{BackendResult, OpenStoreError, changes::ChangeSenders, encode, rows};
+use crate::sqlite::{self, OpenError, Ordered, document};
+use enco_core::{CommandId, NodeId, Uptime};
 use enco_kernel::StoreError;
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 
 /// The store's format version, written as `PRAGMA user_version` and required when opening.
@@ -177,6 +178,50 @@ pub(super) fn is_removed(connection: &Connection) -> Result<bool, StoreError> {
             [],
             |row| row.get(0),
         )
+        .backend()
+}
+
+/// The uptime this node declared of itself last; the decision on its command tells what came of it.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(super) struct DeclaredUptime {
+    /// The command that declares it.
+    pub command: CommandId,
+    pub uptime: Uptime,
+}
+
+/// Record what this node is about to declare, or with none that nothing came of it.
+///
+/// It is written before the command is handed over, so a node that starts again in between still
+/// knows. There is room for one: the command of the last is to be decided before another is written.
+pub(super) fn set_declared_uptime(
+    connection: &Connection,
+    declared: Option<&DeclaredUptime>,
+) -> Result<(), StoreError> {
+    connection
+        .execute("DELETE FROM meta WHERE key='declared_uptime'", [])
+        .backend()?;
+    if let Some(declared) = declared {
+        connection
+            .execute(
+                "INSERT INTO meta(key,value) VALUES ('declared_uptime',?)",
+                [encode(declared)?],
+            )
+            .backend()?;
+    }
+    Ok(())
+}
+
+/// What [`set_declared_uptime`] recorded last.
+pub(super) fn declared_uptime(
+    connection: &Connection,
+) -> Result<Option<DeclaredUptime>, StoreError> {
+    connection
+        .query_row(
+            "SELECT value FROM meta WHERE key='declared_uptime'",
+            [],
+            |row| document(row, 0),
+        )
+        .optional()
         .backend()
 }
 

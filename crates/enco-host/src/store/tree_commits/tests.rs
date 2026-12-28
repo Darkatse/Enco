@@ -28,6 +28,7 @@ struct Node {
     _dir: TempDir,
     id: NodeId,
     database: Database,
+    lease: OwnLease,
     record: Control,
     /// The tree this node commits to, by its root, and its rows after each commit it made.
     root: SessionId,
@@ -43,6 +44,7 @@ impl Node {
             _dir: dir,
             id: database.node,
             database,
+            lease: OwnLease::just_confirmed(),
             record,
             root: SessionId::new(),
             made: Vec::new(),
@@ -109,7 +111,7 @@ impl Node {
             plan: None,
             deliveries: Vec::new(),
         };
-        let committed = commit::commit(&mut self.database, session, appended, None);
+        let committed = commit::commit(&mut self.database, &self.lease, session, &appended, None);
         assert!(matches!(committed.unwrap(), CommitOutcome::Committed));
         self.made.push(self.rows(self.root));
     }
@@ -118,7 +120,7 @@ impl Node {
     fn archive(&mut self, session: &SessionRecord) {
         let by = session.parent.clone();
         let database = &mut self.database;
-        let archived = subtree::archive_child(database, session.id, by, Utc::now());
+        let archived = subtree::archive_child(database, &self.lease, session.id, by, Utc::now());
         archived.unwrap().unwrap();
         self.made.push(self.rows(self.root));
     }

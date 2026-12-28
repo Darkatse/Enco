@@ -64,6 +64,7 @@ impl Mesh {
             node,
             mesh: self.clone(),
             incoming: tokio::sync::Mutex::new(incoming),
+            closed: CancellationToken::new(),
         })
     }
 
@@ -113,6 +114,21 @@ pub struct MeshLink {
     node: NodeId,
     mesh: Mesh,
     incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
+    closed: CancellationToken,
+}
+
+impl MeshLink {
+    /// Close the link, as a host does before its store: what waits for an answer, sent by this node
+    /// or to it, finds none.
+    ///
+    /// A replica that stops waits for the requests it has under way, and a member whose store is
+    /// closed answers none.
+    pub async fn close(&self) {
+        self.closed.cancel();
+        let mut incoming = self.incoming.lock().await;
+        incoming.close();
+        while incoming.try_recv().is_ok() {}
+    }
 }
 
 #[async_trait]
@@ -142,11 +158,16 @@ impl Link for MeshLink {
             _ = parted.wait_for(|parted| parted.contains_key(&pair)) => {
                 Err(unanswered(format!("the link with {member} was lost")))
             }
+            () = self.closed.cancelled() => Err(unanswered("this node's link closed".into())),
         }
     }
 
     async fn incoming(&self) -> Option<Incoming> {
-        self.incoming.lock().await.recv().await
+        let mut incoming = self.incoming.lock().await;
+        self.closed
+            .run_until_cancelled(incoming.recv())
+            .await
+            .flatten()
     }
 
     async fn applicant(&self) -> Option<Applicant> {

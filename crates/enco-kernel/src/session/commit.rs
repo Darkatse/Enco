@@ -10,14 +10,17 @@ impl SessionActor {
         bodies: Vec<EntryBody>,
         plan: Option<Arc<PlanWrite>>,
     ) -> Result<(), StoreError> {
-        match self.commit_checked(bodies, plan, Vec::new()).await? {
-            CommitOutcome::Committed => Ok(()),
-            CommitOutcome::Rejected(reason) => Err(StoreError::backend(format!(
-                "non-tool commit rejected: {reason}"
-            ))),
-        }
+        let outcome = self.commit_checked(bodies, plan, Vec::new()).await?;
+        outcome.committed()
     }
 
+    /// As [`Self::commit`], with the inputs that it hands to Sessions, `deliveries`; whether it was
+    /// committed, or why it was rejected.
+    ///
+    /// While this node is out of contact for too long this waits, holding what is to be written:
+    /// the Session starts nothing before that is recorded, so it stands still where it is. Contact
+    /// comes back, and it goes on as if nothing had been; or another node takes the tree over, and
+    /// this hold ends.
     pub(crate) async fn commit_checked(
         &mut self,
         bodies: Vec<EntryBody>,
@@ -47,11 +50,11 @@ impl SessionActor {
                 deliveries.push(self.report(parent.id, entry, content));
             }
         }
-        let write = Commit {
-            entries: entries.clone(),
+        let write = Arc::new(Commit {
+            entries,
             plan,
             deliveries,
-        };
+        });
         // A child is created with a profile the registered configuration defines now. A
         // registration that removes it afterwards fails the child's next Round instead.
         let view = self.deps.registry.view();
@@ -65,8 +68,21 @@ impl SessionActor {
                 child.profile.clone(),
             )));
         }
-        let outcome = self.deps.store.commit(self.session.id, write).await?;
+        let (store, session) = (&self.deps.store, self.session.id);
+        let outcome = loop {
+            match store.commit(session, Arc::clone(&write)).await {
+                Err(StoreError::OutOfContact) => {
+                    let in_contact = store.until_in_contact();
+                    let Some(waited) = self.tree.stop.run_until_cancelled(in_contact).await else {
+                        return Err(StoreError::OutOfContact);
+                    };
+                    waited?;
+                }
+                outcome => break outcome?,
+            }
+        };
         if let CommitOutcome::Committed = &outcome {
+            let entries = Arc::unwrap_or_clone(write).entries;
             self.delivery = delivery;
             self.next += entries.len() as u64;
             self.tail

@@ -23,7 +23,7 @@ pub mod status;
 mod store;
 mod tools;
 
-pub use clock::SystemClock;
+pub use clock::{MachineClock, SteadyClock, SystemClock};
 pub use following::Following;
 pub use machine::this_machine;
 pub use memory::{

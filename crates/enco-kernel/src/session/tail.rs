@@ -22,6 +22,11 @@ impl LogTail {
         tail
     }
 
+    /// The end of the Log of `session`, as `store` has it.
+    pub async fn read(store: &dyn Store, session: SessionId) -> Result<Self, StoreError> {
+        Ok(Self::new(read_back(store, session, reach).await?))
+    }
+
     pub fn entries(&self) -> &[Entry] {
         &self.0
     }
@@ -34,7 +39,7 @@ impl LogTail {
         entries: Vec<Entry>,
     ) -> Result<(), StoreError> {
         if self.append(entries) {
-            *self = Self::new(read_back(store, session, reach).await?);
+            *self = Self::read(store, session).await?;
         }
         Ok(())
     }

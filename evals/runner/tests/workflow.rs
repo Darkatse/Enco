@@ -120,6 +120,17 @@ api_key_env = "EVAL_JUDGE_KEY"
         }
     }
 
+    /// Give each trial 120 s rather than 30: it starts Enco in a new home, which may take most of
+    /// 30 s under the gate's load.
+    fn allow_slow_start(&self) {
+        let task = self.root.join("evals/tasks/mail/task.toml");
+        let source = std::fs::read_to_string(&task).unwrap();
+        write(
+            &task,
+            &source.replace("timeout_secs = 30", "timeout_secs = 120"),
+        );
+    }
+
     async fn command(&self, args: &[&str], key: bool) -> Output {
         let search = std::env::var_os("PATH").unwrap();
         let search = std::env::join_paths(
@@ -455,6 +466,8 @@ async fn unreachable_providers_remain_execution_failures() {
         .local_addr()
         .unwrap();
     evaluation.model_at(&format!("http://{address}"));
+    // The Run fails only after its last retry, which is to come before the trial's deadline.
+    evaluation.allow_slow_start();
     let (_, report) = evaluation.run().await;
     let trial = &report["trials"][0];
     assert_eq!(trial["result"], "failure");
@@ -521,13 +534,8 @@ async fn source_fixture_is_registered_offline_before_serving() {
         ),
     );
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // The first start builds the fixture; a cold build under the gate's load outlasts 30 s.
-    let task = evaluation.root.join("evals/tasks/mail/task.toml");
-    let source = std::fs::read_to_string(&task).unwrap();
-    write(
-        &task,
-        &source.replace("timeout_secs = 30", "timeout_secs = 120"),
-    );
+    // The first start builds the fixture as well.
+    evaluation.allow_slow_start();
     write(
         &evaluation.root.join("variant.toml"),
         &format!("enco = {wrapper:?}\n[[source]]\nplugin = \"fixture\"\ndirectory = {fixture:?}\n"),

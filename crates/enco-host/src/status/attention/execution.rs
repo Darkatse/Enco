@@ -2,7 +2,7 @@
 //! and what a failure stopped.
 use super::member;
 use crate::status::{Attention, AttentionKind, FixTarget, OwnerAction, Step, Steps};
-use enco_core::{NodeName, SessionName};
+use enco_core::{HoldObstacle, NodeName, SessionName};
 use enco_kernel::{ActorState, HeldUp, HeldUpCause, Place, SessionStatus, Unavailable};
 
 /// A situation in the kernel's execution facts or in how this node's link stands.
@@ -30,6 +30,12 @@ pub(in crate::status) enum ExecutionSituation<'a> {
         root: &'a SessionName,
         holder: &'a NodeName,
         held_up: &'a HeldUp,
+        holder_absent: bool,
+    },
+    CannotGoOn {
+        root: &'a SessionName,
+        holder: &'a NodeName,
+        obstacle: &'a HoldObstacle,
     },
 }
 
@@ -50,7 +56,12 @@ pub(in crate::status) fn execution_situations<'a>(
     if let Some(reason) = &node.scheduler_stopped {
         out.push(ExecutionSituation::SchedulerStopped { reason });
     }
-    for SessionStatus { session, place } in &node.sessions {
+    for SessionStatus {
+        session,
+        place,
+        holder_absence,
+    } in &node.sessions
+    {
         match place {
             Place::Here(ActorState::Stopped { reason }) => {
                 out.push(ExecutionSituation::SessionStopped {
@@ -69,15 +80,26 @@ pub(in crate::status) fn execution_situations<'a>(
                         reason,
                     });
                 }
-                // Nothing answers an input for an archived tree any more.
-                if let Some(held_up) = &elsewhere.held_up
-                    && session.archived_at.is_none()
-                {
-                    out.push(ExecutionSituation::InputsHeldUp {
+                let gone = holder_absence
+                    .as_ref()
+                    .filter(|absence| absence.holder.gone);
+                let obstacle = gone.and_then(|absence| absence.obstacle.as_ref());
+                match (obstacle, &elsewhere.held_up) {
+                    (Some(obstacle), _) => out.push(ExecutionSituation::CannotGoOn {
                         root,
                         holder,
-                        held_up,
-                    });
+                        obstacle,
+                    }),
+                    // Nothing answers an input for an archived tree any more.
+                    (None, Some(held_up)) if session.archived_at.is_none() => {
+                        out.push(ExecutionSituation::InputsHeldUp {
+                            root,
+                            holder,
+                            held_up,
+                            holder_absent: holder_absence.is_some(),
+                        });
+                    }
+                    (None, _) => {}
                 }
             }
             Place::Here(_) | Place::Elsewhere(_) => {}
@@ -128,6 +150,7 @@ pub(super) fn attention<'a>(
                 root,
                 holder,
                 held_up,
+                holder_absent,
             } => Attention {
                 next: match held_up.cause {
                     HeldUpCause::NotConnected => {
@@ -144,6 +167,24 @@ pub(super) fn attention<'a>(
                     root,
                     holder,
                     held_up,
+                    holder_absent,
+                },
+            },
+            ExecutionSituation::CannotGoOn {
+                root,
+                holder,
+                obstacle,
+            } => Attention {
+                next: Steps::sequence(vec![Step::AskOwner(match obstacle {
+                    HoldObstacle::CopyStopped => OwnerAction::Restart,
+                    HoldObstacle::NoReplyModel { .. } => {
+                        OwnerAction::TakeOverElsewhere { root: root.clone() }
+                    }
+                })]),
+                kind: AttentionKind::CannotGoOn {
+                    root,
+                    holder,
+                    obstacle,
                 },
             },
         };

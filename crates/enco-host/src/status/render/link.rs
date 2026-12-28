@@ -8,15 +8,16 @@
 //! registration each other member says it is at.
 use super::{code, udp_ports, voters};
 use crate::{
+    clock::{local_time, local_time_of_day},
     link::{Apart, DialFailure, LinkState, NotServed, RelayFailure, RelayState},
     membership::Declared,
     status::{Asked, MemberStatus, SpaceView},
 };
-use enco_core::{Member, Uptime};
+use enco_core::{Member, Tz, Uptime};
 use enco_kernel::RemovedNode;
 
 /// One line per member, in node-identity order, with what each said of itself.
-pub(super) fn members(status: &MemberStatus) -> String {
+pub(super) fn members(status: &MemberStatus, timezone: Tz) -> String {
     let space = &status.space;
     let line = |member: &Member| {
         let told = if member.node == space.this_node {
@@ -24,23 +25,24 @@ pub(super) fn members(status: &MemberStatus) -> String {
         } else {
             told(member, status.reports.get(&member.node))
         };
-        format!("{} · {told}\n", space.line(member))
+        format!("{} · {told}\n", space.line(member, timezone))
     };
     let lines = space.members.iter().map(line);
     lines.chain(voters::who_votes(space)).collect()
 }
 
 impl SpaceView {
-    /// One line per member, in node-identity order, as `enco node list` shows them.
-    pub fn document(&self) -> String {
+    /// One line per member, in node-identity order, as `enco node list` shows them, with times in
+    /// `timezone`.
+    pub fn document(&self, timezone: Tz) -> String {
         let members = self.members.iter();
-        let lines = members.map(|member| format!("{}\n", self.line(member)));
+        let lines = members.map(|member| format!("{}\n", self.line(member, timezone)));
         lines.chain(voters::who_votes(self)).collect()
     }
 
-    /// The line of `member`: what it declares, and how this node stands with its relay and
-    /// with it.
-    fn line(&self, member: &Member) -> String {
+    /// The line of `member`: what it declares, whether it is out of contact, and how this node
+    /// stands with its relay and with it.
+    fn line(&self, member: &Member, timezone: Tz) -> String {
         let own = member.node == self.this_node;
         let mut line = format!("- {}", code(&member.name));
         if own {
@@ -65,6 +67,23 @@ impl SpaceView {
                 (None, Some(state)) => line.push_str(&format!(" ({})", relay_state(state))),
                 (None, None) => {}
             }
+        }
+        if own && let Some(lost) = self.contact.lost() {
+            line.push_str(&format!(
+                " · out of contact since {}",
+                local_time(lost.since, timezone)
+            ));
+            if member.as_full().is_some() {
+                line.push_str(&if lost.trees_wait {
+                    "; its Sessions wait until contact is back, or go on elsewhere".into()
+                } else {
+                    let until = local_time_of_day(lost.until, timezone);
+                    format!("; its Sessions go on here until {until}")
+                });
+            }
+        } else if let Some(absent) = self.contact.absence_of(member.node) {
+            let since = local_time(absent.since, timezone);
+            line.push_str(&format!(" · out of contact since {since}"));
         }
         if let Some(link) = self.links.get(&member.node) {
             line.push_str(&format!(" · {}", state(member, link)));

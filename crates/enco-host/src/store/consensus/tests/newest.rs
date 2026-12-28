@@ -41,7 +41,7 @@ async fn how_a_node_stands_with_the_others_is_told_by_the_newest_records_it_has_
     let apart = LinkState::Apart(Apart::NoRoute);
     let link = TestLink::standing(BTreeMap::from([(vps.node, apart)]));
     let store = SpaceStore::open(paths()).await.unwrap();
-    let store = store.serve(link).await.unwrap();
+    let store = store.serve(link, RuntimeClock::start()).await.unwrap();
     let join = CommandBody::Join {
         member: vps.clone(),
         secrets: BTreeMap::new(),
@@ -61,14 +61,20 @@ async fn how_a_node_stands_with_the_others_is_told_by_the_newest_records_it_has_
         ..vps
     };
     let quorums = Quorums::of(&[[ReplicaId::of(vps.node)].into()]);
-    let mut records = [(own, MemberState::Following), (vps, MemberState::Voting)]
-        .map(|(member, state)| MemberRecord { member, state });
+    let mut records =
+        [(own, MemberState::Following), (vps, MemberState::Voting)].map(|(member, state)| {
+            MemberRecord {
+                member,
+                state,
+                absences: Vec::new(),
+            }
+        });
     records.sort_by_key(|record| record.member.node);
     let nodes = KnownNodes::of(records.into(), quorums, Some(1_000));
     store.published.offer_nodes(Arc::new(nodes));
 
     let view = SpaceView::read(&store).await.unwrap();
-    let document = view.document();
+    let document = view.document(Tz::UTC);
     let mut lines: Vec<_> = document.lines().collect();
     lines.sort_unstable();
     assert_eq!(

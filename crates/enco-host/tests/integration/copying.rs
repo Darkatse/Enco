@@ -83,7 +83,7 @@ async fn only_the_node_that_holds_a_session_reminds_it() {
     for (node, held) in [(&first, &[][..]), (&second, &[schedule][..])] {
         let listed = node.kernel.schedules(None).await.unwrap().into_iter();
         assert!(listed.map(|listed| listed.schedule.id).eq([schedule]));
-        let reminding = node.store.held_schedules().await.unwrap().into_iter();
+        let reminding = node.store.schedules_given_here().await.unwrap().into_iter();
         assert!(
             reminding
                 .map(|schedule| schedule.id)

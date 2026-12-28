@@ -1,5 +1,5 @@
 use super::*;
-use crate::{link::Unlinked, store::InvalidManifest};
+use crate::{clock::RuntimeClock, link::Unlinked, store::InvalidManifest};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -79,7 +79,10 @@ async fn manifest_and_file_blobs_recover_the_same_portable_value() {
     .await
     .unwrap();
     let opened = crate::SpaceStore::open(paths()).await.unwrap();
-    let space = opened.serve(Arc::new(Unlinked)).await.unwrap();
+    let space = opened
+        .serve(Arc::new(Unlinked), RuntimeClock::start())
+        .await
+        .unwrap();
     let store = crate::FullNodeStore::over(space, home.path().join("workspace"))
         .await
         .unwrap();

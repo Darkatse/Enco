@@ -1,5 +1,6 @@
-//! A node's record among the Space's members, and what its removal leaves in it.
-use enco_core::{DateTime, Member, SecretName, SecretRecord, Utc};
+//! A node's record among the Space's members: how it stands, when it was away, and what its removal
+//! leaves in it.
+use enco_core::{Absence, AbsenceId, DateTime, Member, SecretName, SecretRecord, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -13,6 +14,9 @@ pub struct MemberRecord {
     pub member: Member,
     /// How it stands in the Space.
     pub state: MemberState,
+    /// Every time it was out of contact with the rest of the Space, in order. Only the last may not
+    /// have ended, and that of a removed node never does.
+    pub absences: Vec<Absence>,
 }
 
 /// How a node stands in the Space.
@@ -45,6 +49,21 @@ impl MemberRecord {
             MemberState::Voting | MemberState::Following => Some(&self.member),
             MemberState::Removed(_) => None,
         }
+    }
+
+    /// The absence the node is in; none while it is there.
+    pub fn absent(&self) -> Option<AbsenceId> {
+        let last = self.absences.last()?;
+        last.back_at.is_none().then_some(AbsenceId {
+            node: self.member.node,
+            number: self.absences.len() as u64,
+        })
+    }
+
+    /// The record of `absence`; none when the node was never in it.
+    pub fn absence(&self, absence: AbsenceId) -> Option<&Absence> {
+        let index = usize::try_from(absence.number.checked_sub(1)?).ok()?;
+        (absence.node == self.member.node).then(|| self.absences.get(index))?
     }
 }
 

@@ -91,10 +91,11 @@ impl SessionExchange {
         serde_json::to_vec(&answer).inspect_err(unread).ok()
     }
 
-    /// Accept `inputs`, once this node holds the content they name as far as `member` does.
+    /// Accept `inputs`, which wait at `member`, once this node holds the content they name as far
+    /// as that one does.
     ///
     /// None are taken when the copy they were accepted `on` has something this node does not.
-    async fn take(
+    pub(in crate::store) async fn take(
         &self,
         member: NodeId,
         on: AcceptedOn,
@@ -102,7 +103,7 @@ impl SessionExchange {
     ) -> Result<Option<Vec<Accepted>>, ObtainError> {
         let named = inputs.iter().flat_map(Event::blobs);
         self.exchange.obtain(member, named).await?;
-        Ok(self.trees.accept(on, inputs).await?)
+        Ok(self.trees.accept(member, on, inputs).await?)
     }
 }
 

@@ -1,6 +1,8 @@
 //! The Scheduler owns no state: it reads the schedules' effective view, derives each next
 //! occurrence, and hands a due reminder to the Inbox like any other input.
 //!
+//! It reads them again once anything that they follow from has changed, whoever changed it.
+//!
 //! Exactly once comes from identity: a reminder's Event ID follows from its schedule and planned
 //! time, so a reminder sent again after a restart is a duplicate. Whether it may be written at
 //! all is the Inbox's single write function's to say.
@@ -15,20 +17,8 @@ use croner::{
 };
 use enco_core::*;
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
-use tokio::{sync::Notify, task::JoinHandle};
-
-/// What the Scheduler shares with the rest of the kernel.
-#[derive(Default)]
-pub(crate) struct SchedulerLink {
-    /// Woken after a schedule is created or cancelled, so the Scheduler reads them again.
-    pub changed: Notify,
-    /// The failure that stopped the Scheduler, if any.
-    pub stopped: Mutex<Option<String>>,
-}
+use std::{collections::BTreeMap, sync::Arc};
+use tokio::task::JoinHandle;
 
 /// An active schedule with its derived next occurrence, for tools and administration.
 #[derive(Debug, Clone)]
@@ -234,7 +224,7 @@ type Agenda = BTreeMap<(DateTime<Utc>, ScheduleId), AgendaEntry>;
 pub(crate) fn start(deps: Arc<SessionDeps>) -> JoinHandle<()> {
     tokio::spawn(async move {
         if let Err(error) = run(&deps).await {
-            *lock(&deps.scheduler.stopped) = Some(error.to_string());
+            *lock(&deps.scheduler_stopped) = Some(error.to_string());
             tracing::error!(%error, "Scheduler stopped");
         }
     })
@@ -243,38 +233,44 @@ pub(crate) fn start(deps: Arc<SessionDeps>) -> JoinHandle<()> {
 async fn run(deps: &Arc<SessionDeps>) -> Result<(), ScheduleError> {
     let store = deps.store.as_ref();
     let mut views = deps.registry.subscribe();
-    let mut timezone = views.borrow_and_update().config.kernel.timezone;
-    // Seen before the schedules are read, so a tree that comes or goes after that is not missed.
+    let mut trees = store.tree_changes();
     let mut applied = store.applied();
-    applied.mark_unchanged();
-    let mut agenda = load(store, timezone).await?;
+    let mut contact = store.contact();
+    let mut agenda = Agenda::new();
+    // Whether something that the agenda follows from has changed since it was read.
+    let mut changed = true;
     let mut tick = tokio::time::interval(limits::SCHEDULER_TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             biased;
             _ = deps.shutdown.cancelled() => return Ok(()),
-            changed = views.changed() => {
-                if changed.is_err() { return Ok(()); }
-                let next = views.borrow_and_update().config.kernel.timezone;
-                if next != timezone {
-                    timezone = next;
+            // The owner's time zone is registered, and may be another now.
+            viewed = views.changed() => match viewed {
+                Ok(()) => changed = true,
+                Err(_) => return Ok(()),
+            },
+            _ = trees.next() => changed = true,
+            // The control plane says which trees are here, and so whose reminders are given here.
+            Ok(()) = applied.changed() => changed = true,
+            // A node that is gone gives no reminder any more, so every other one does.
+            Ok(()) = contact.changed() => changed = true,
+            _ = tick.tick() => {
+                if std::mem::take(&mut changed) {
+                    let timezone = views.borrow().config.kernel.timezone;
                     agenda = load(store, timezone).await?;
                 }
-            },
-            () = deps.scheduler.changed.notified() => agenda = load(store, timezone).await?,
-            // The control plane says which trees are here, and so whose reminders are given here.
-            Ok(()) = applied.changed() => agenda = load(store, timezone).await?,
-            _ = tick.tick() => fire_due(deps, &mut agenda).await?,
+                fire_due(deps, &mut agenda).await?;
+            }
         }
     }
 }
 
-/// The next occurrences of the active schedules whose Sessions this node holds, from their
+/// The next occurrences of the active schedules whose reminders this node gives, from their
 /// effective view.
 async fn load(store: &dyn Store, timezone: Tz) -> Result<Agenda, ScheduleError> {
     let mut agenda = Agenda::new();
-    for schedule in store.held_schedules().await? {
+    for schedule in store.schedules_given_here().await? {
         if schedule.state != ScheduleState::Active {
             continue;
         }

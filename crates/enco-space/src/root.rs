@@ -119,7 +119,8 @@ impl RootRecord {
             let changes = self.holder_changes.iter().rev();
             changes.take_while(|change| change.binding.epoch > written_in)
         };
-        let takeover = |change: &&HolderChange| change.cause == HolderChangeCause::Takeover;
+        let takeover =
+            |change: &&HolderChange| matches!(change.cause, HolderChangeCause::Takeover { .. });
         since().find(takeover).or_else(|| since().next())
     }
 

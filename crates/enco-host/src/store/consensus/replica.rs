@@ -4,6 +4,7 @@ use super::{
     BackendResult, CreatedTo, Exchange, Machine, Published, ReplicaId, TypeConfig, log::Log,
     network::Members,
 };
+use crate::store::own_lease::OwnLease;
 use enco_core::NodeId;
 use enco_kernel::StoreError;
 use openraft::{
@@ -34,11 +35,15 @@ pub(super) struct Replica {
     pub(super) exchange: Arc<Exchange>,
     /// What the store tells of the Space, as the replica applies it.
     pub(super) published: Published,
+    /// When the control plane last confirmed this node.
+    pub(super) lease: Arc<OwnLease>,
 }
 
 impl Replica {
     /// The replica of `node` over `log` and `machine`, which reaches the other ones through
-    /// `exchange`; `published` tells what `machine` applies.
+    /// `exchange`.
+    ///
+    /// `published` tells what `machine` applies, and `lease` when the node was last confirmed.
     pub(super) async fn new(
         node: NodeId,
         witness: bool,
@@ -46,6 +51,7 @@ impl Replica {
         published: Published,
         log: Log,
         machine: Machine,
+        lease: Arc<OwnLease>,
     ) -> Result<Self, StoreError> {
         let config = Arc::new(config(witness).validate().backend()?);
         let members = Members::over(Arc::clone(&exchange));
@@ -56,6 +62,7 @@ impl Replica {
             raft: raft.backend()?,
             exchange,
             published,
+            lease,
         })
     }
 

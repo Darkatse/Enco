@@ -27,6 +27,9 @@ pub(super) enum Question {
     Vote(Candidacy),
     /// Whether it would vote for the sender, which changes nothing; the answer is [`Voted`].
     PreVote(Candidacy),
+    /// How far the log goes now, as a majority confirms; the answer is the index of an entry, or
+    /// none when this node does not lead or no majority does.
+    ReadIndex,
     /// To lead in place of the sender, or to let the member named do so; the answer is a
     /// `Result<(), String>` that says why it cannot.
     Succeed(Succession),

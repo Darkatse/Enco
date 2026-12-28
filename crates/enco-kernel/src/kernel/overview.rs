@@ -19,6 +19,8 @@ pub struct SessionOverview {
     pub context: ContextUsage,
     /// Where it runs, with how it does when that is here.
     pub place: Place<RunOverview>,
+    /// How the node that holds it is absent; none while it is there, or is this node.
+    pub holder_absence: Option<HolderAbsence>,
 }
 
 /// How a Session this node holds runs.
@@ -150,6 +152,7 @@ impl Kernel {
         Ok(SessionOverview {
             context: context_usage(&conversation, &store.pending(id).await?),
             children: children.len(),
+            holder_absence: self.holder_absence(&session).await?,
             session,
             place,
         })

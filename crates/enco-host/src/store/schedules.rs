@@ -10,7 +10,7 @@ use super::{
 };
 use crate::sqlite::timestamp;
 use enco_core::*;
-use enco_kernel::StoreError;
+use enco_kernel::{Contact, StoreError};
 use rusqlite::{Connection, Transaction, params};
 
 const COLUMNS: &str = "id,session_id,rule,message,created_at,state,last_due,last_event_id";
@@ -20,9 +20,17 @@ pub(super) fn all(connection: &Connection) -> Result<Vec<Schedule>, StoreError> 
     of_owners(connection, |_| true)
 }
 
-/// The schedules of the unarchived Sessions `node` holds, in their effective view.
-pub(super) fn held(connection: &Connection, node: NodeId) -> Result<Vec<Schedule>, StoreError> {
-    of_owners(connection, |binding| binding.node == node)
+/// The schedules of the unarchived Sessions whose reminders `node` gives, in their effective view.
+///
+/// They are those it holds, and those of the nodes that are gone by its `contact`.
+pub(super) fn given_by(
+    connection: &Connection,
+    node: NodeId,
+    contact: &Contact,
+) -> Result<Vec<Schedule>, StoreError> {
+    of_owners(connection, |binding| {
+        binding.node == node || contact.is_gone(binding.node)
+    })
 }
 
 /// One Session's schedules in their effective view; none once it is archived.

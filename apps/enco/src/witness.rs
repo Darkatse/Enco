@@ -5,7 +5,7 @@ use crate::{
     protocol::Output,
 };
 use anyhow::Result;
-use enco_core::FullMember;
+use enco_core::{FullMember, Tz};
 use enco_host::{
     Following,
     status::{WitnessStatus, give_reports},
@@ -43,7 +43,14 @@ impl Witness {
         let status = WitnessStatus::read(&self.base.host, &self.base.space)
             .await
             .map_err(KernelError::from)?;
-        Ok(render(output, &status, || status.document()))
+        Ok(render(output, &status, || status.document(self.timezone())))
+    }
+
+    /// The timezone of this machine: a witness runs no configuration that would say the owner's.
+    pub(crate) fn timezone(&self) -> Tz {
+        let zone = iana_time_zone::get_timezone().ok();
+        let zone = zone.and_then(|zone| zone.parse().ok());
+        zone.unwrap_or(Tz::UTC)
     }
 
     /// What to answer to a command of a full node: the nodes where it is to be used.

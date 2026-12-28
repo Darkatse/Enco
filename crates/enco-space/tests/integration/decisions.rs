@@ -2,16 +2,16 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
 use enco_core::{
-    Addresses, Binding, Epoch, HolderChangeCause, IfTaken, Memory, NodeId, Relay, SecretRecord,
-    SessionRef, Uptime,
+    Absence, Addresses, Binding, Epoch, HolderChangeCause, IfTaken, Memory, NodeId, Relay,
+    SecretRecord, SessionRef, Uptime,
 };
 use enco_space::{
-    ArchiveRootRejection, Archived, ChangeHolderRejection, Command, CommandBody, Control,
-    ControlWrite, CreateRootRejection, Decided, Decision, ForgetMemoryRejection, FoundRejection,
-    HolderChange, JoinRejection, Joined, MemberState, Outcome, RegisterRejection, RelayChange,
-    Removal, RemoveMemberRejection, RemoveSecretRejection, ResealRejection, Root, SPACE_VERSION,
-    SaveMemoryRejection, SetSecretRejection, SetVotersRejection, UpdateMemberRejection,
-    UpdateMemoryRejection,
+    ArchiveRootRejection, Archived, BeginAbsenceRejection, ChangeHolderRejection, Command,
+    CommandBody, Control, ControlWrite, CreateRootRejection, Decided, Decision,
+    EndAbsenceRejection, ForgetMemoryRejection, FoundRejection, HolderChange, JoinRejection,
+    Joined, MemberState, Outcome, RegisterRejection, RelayChange, Removal, RemoveMemberRejection,
+    RemoveSecretRejection, ResealRejection, Root, SPACE_VERSION, SaveMemoryRejection,
+    SetSecretRejection, SetVotersRejection, UpdateMemberRejection, UpdateMemoryRejection,
 };
 use std::collections::BTreeSet;
 
@@ -523,6 +523,11 @@ fn a_member_that_follows_is_removed_and_its_name_is_free_again() {
         Decided::RemoveMember(Outcome::Accepted {
             value: (),
             writes: vec![
+                // No one waits any longer than for a node that went silent now.
+                ControlWrite::BeginAbsence {
+                    node: id(103),
+                    since: at(10),
+                },
                 ControlWrite::RemoveMember {
                     node: id(103),
                     removal: removal.clone(),
@@ -616,12 +621,82 @@ fn a_witness_comes_and_goes_without_the_secrets() {
         decide_and_fold(&mut control, &remove_member(7, 101, &[], &[])),
         Decided::RemoveMember(Outcome::Accepted {
             value: (),
-            writes: vec![ControlWrite::RemoveMember {
-                node: id(101),
-                removal,
-            }],
+            writes: vec![
+                ControlWrite::BeginAbsence {
+                    node: id(101),
+                    since: at(7),
+                },
+                ControlWrite::RemoveMember {
+                    node: id(101),
+                    removal,
+                },
+            ],
         })
     );
+}
+
+/// Nothing is heard from a node, and it says when it is back; each absence is recorded once, and
+/// ends once. While a node is in one, and in no other, the tree it holds may be taken over for it.
+/// A node that is removed never comes back from the one it is in then.
+#[test]
+fn a_tree_is_taken_over_for_the_absence_its_holder_is_in() {
+    let mut control = Control::default();
+    for earlier in [
+        found(1),
+        join(2, member(101, "vps"), &[], &[]),
+        create(3, root(10, "main", id(101)), IfTaken::Reuse),
+    ] {
+        decide_and_fold(&mut control, &earlier);
+    }
+    let [first, second] = [absence(101, 1), absence(101, 2)];
+    let not_absent = || Decision::EndAbsence(Err(EndAbsenceRejection::NotAbsent));
+    let back = || Decision::ChangeHolder(Err(ChangeHolderRejection::HolderBack));
+    let unknown = || Decision::BeginAbsence(Err(BeginAbsenceRejection::UnknownMember));
+    for (command, decided) in [
+        (begin_absence(4, 107), unknown()),
+        (take_over(5, 1, 100, first), back()),
+        (end_absence(6, first), not_absent()),
+        (begin_absence(7, 101), Decision::BeginAbsence(Ok(first))),
+        (
+            begin_absence(8, 101),
+            Decision::BeginAbsence(Err(BeginAbsenceRejection::AbsentAlready)),
+        ),
+        (end_absence(9, first), Decision::EndAbsence(Ok(()))),
+        (end_absence(10, first), not_absent()),
+        (take_over(11, 1, 100, first), back()),
+        (begin_absence(12, 101), Decision::BeginAbsence(Ok(second))),
+        (take_over(13, 1, 100, first), back()),
+        (end_absence(14, first), not_absent()),
+        (
+            take_over(15, 1, 100, second),
+            Decision::ChangeHolder(Ok(())),
+        ),
+        (
+            take_over(16, 1, 100, second),
+            Decision::ChangeHolder(Err(ChangeHolderRejection::AnotherHold)),
+        ),
+        // Removed while it is absent, it is in that same absence from then on.
+        (
+            remove_member(17, 101, &[], &[]),
+            Decision::RemoveMember(Ok(())),
+        ),
+        (begin_absence(18, 101), unknown()),
+        (
+            end_absence(19, second),
+            Decision::EndAbsence(Err(EndAbsenceRejection::UnknownMember)),
+        ),
+    ] {
+        let (decision, _) = decide_and_fold(&mut control, &command).into_parts();
+        assert_eq!(decision, decided, "{command:?}");
+    }
+    let record = control.member_record(id(101)).unwrap();
+    assert_eq!(record.absent(), Some(second));
+    let absences = [(7, Some(at(9))), (12, None)].map(|(since, back_at)| Absence {
+        since: at(since),
+        back_at,
+    });
+    assert_eq!(record.absences, absences);
+    assert_eq!(Control::from_writes(control.writes()).unwrap(), control);
 }
 
 /// Who votes is one list of members, odd in number and most of them full nodes. A list that breaks

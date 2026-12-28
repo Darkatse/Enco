@@ -74,6 +74,92 @@ impl Script {
         }
     }
 
+    /// A member going silent, at times one that is absent already or a node that is no member,
+    /// which the control plane rejects.
+    pub(super) fn begin_absence(&mut self, model: &Model) -> CommandBody {
+        let members: Vec<_> = model.control.members().map(|member| member.node).collect();
+        let node = match (self.rng.random_range(0..8), self.pick(&members)) {
+            (1.., Some(node)) => *node,
+            _ => self.id(),
+        };
+        self.begin_absence_of(node)
+    }
+
+    /// A node that is absent coming back, a removed one as well; at times from an absence it is not
+    /// in. The control plane rejects both of these.
+    pub(super) fn end_absence(&mut self, model: &Model) -> CommandBody {
+        let records = model.control.member_records();
+        let absent: Vec<_> = records.filter_map(|record| record.absent()).collect();
+        let absence = match (self.rng.random_range(0..6), self.pick(&absent)) {
+            (0, Some(absence)) => AbsenceId {
+                number: absence.number + 1,
+                ..*absence
+            },
+            (_, Some(absence)) => *absence,
+            (_, None) => AbsenceId {
+                node: self.node,
+                number: 1,
+            },
+        };
+        CommandBody::EndAbsence {
+            absence,
+            at: self.time(),
+        }
+    }
+
+    /// The next step towards this node taking a tree over from a node that is absent: a tree goes
+    /// to another node, that node goes silent, and this one takes the tree over, at times once the
+    /// other is back.
+    pub(super) fn towards_a_takeover(&mut self, model: &Model) -> CommandBody {
+        let control = &model.control;
+        let roots = control.roots();
+        let roots: Vec<_> = roots
+            .filter(|record| record.archived_at.is_none())
+            .collect();
+        let elsewhere = roots.iter().filter(|record| !record.held_by(self.node));
+        let elsewhere: Vec<_> = elsewhere.copied().collect();
+        if let Some(record) = self.pick(&elsewhere).copied() {
+            let holder = control.member_record(record.binding().node);
+            let away = holder.map_or(0, |holder| holder.absences.len() as u64);
+            if away == 0 {
+                return self.begin_absence_of(record.binding().node);
+            }
+            let absence = AbsenceId {
+                node: record.binding().node,
+                number: away,
+            };
+            return CommandBody::ChangeHolder {
+                root: record.root.id(),
+                held: record.binding().epoch,
+                to: self.node,
+                cause: HolderChangeCause::Takeover {
+                    by: TakeoverBy::Absence { absence },
+                },
+            };
+        }
+        let others: Vec<_> = control.full_nodes().into_iter().collect();
+        let others: Vec<_> = others
+            .into_iter()
+            .filter(|node| *node != self.node)
+            .collect();
+        match (self.pick(&roots).copied(), self.pick(&others).copied()) {
+            (Some(record), Some(to)) => CommandBody::ChangeHolder {
+                root: record.root.id(),
+                held: record.binding().epoch,
+                to,
+                cause: HolderChangeCause::Roam { by: None },
+            },
+            _ => self.begin_absence(model),
+        }
+    }
+
+    fn begin_absence_of(&mut self, node: NodeId) -> CommandBody {
+        CommandBody::BeginAbsence {
+            node,
+            since: self.time(),
+        }
+    }
+
     /// A member declaring anew what it declares of itself, at times a node that is no member, which
     /// the control plane rejects as it does an uptime of a witness.
     ///

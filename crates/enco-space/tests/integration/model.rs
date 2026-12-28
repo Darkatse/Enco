@@ -12,10 +12,10 @@ use enco_core::{
     SessionName, SessionRef,
 };
 use enco_space::{
-    Command, CommandBody, Control, ControlWrite, Decision, JoinRejection, Joined, MemberState,
-    NodeSession, NodeSessions, RegisterRejection, RelayChange, RemoveMemberRejection,
-    ResealRejection, RootRecord, SetSecretRejection, SetVotersRejection, UpdateMemberRejection,
-    align, violations,
+    ChangeHolderRejection, Command, CommandBody, Control, ControlWrite, Decision, JoinRejection,
+    Joined, MemberState, NodeSession, NodeSessions, RegisterRejection, RelayChange,
+    RemoveMemberRejection, ResealRejection, RootRecord, SetSecretRejection, SetVotersRejection,
+    UpdateMemberRejection, align, violations,
 };
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,9 +26,24 @@ struct Space {
     commands: Vec<Command>,
     /// Each child that may be delegated, with its parent.
     children: Vec<(SessionId, SessionId)>,
+    /// How many of the commands the log has from the start, in their order here.
+    prepared: usize,
     longest_log: usize,
     /// What some reachable state must show, so that the promises are not kept vacuously.
     reachable: Vec<(&'static str, Predicate)>,
+}
+
+impl Default for Space {
+    fn default() -> Self {
+        Self {
+            nodes: [id(100), id(101)],
+            commands: Vec::new(),
+            children: Vec::new(),
+            prepared: 0,
+            longest_log: 5,
+            reachable: Vec::new(),
+        }
+    }
 }
 
 type Predicate = fn(&Space, &World) -> bool;
@@ -297,7 +312,10 @@ impl Model for Space {
     type Action = Step;
 
     fn init_states(&self) -> Vec<World> {
-        vec![World::default()]
+        vec![World {
+            log: (0..self.prepared).collect(),
+            nodes: Default::default(),
+        }]
     }
 
     fn actions(&self, world: &World, steps: &mut Vec<Step>) {
@@ -740,6 +758,31 @@ fn relay_changed(_: &Space, world: &World) -> bool {
     })
 }
 
+fn taken_over(_: &Space, world: &World) -> bool {
+    decided(world, 6, &Decision::ChangeHolder(Ok(())))
+}
+
+fn holder_was_back(space: &Space, world: &World) -> bool {
+    in_order(space, world, 4, 6)
+        && decided(world, 5, &Decision::EndAbsence(Ok(())))
+        && decided(
+            world,
+            6,
+            &Decision::ChangeHolder(Err(ChangeHolderRejection::HolderBack)),
+        )
+}
+
+/// The only absence it was in is the one it was removed in.
+fn taken_over_from_a_removed_node(space: &Space, world: &World) -> bool {
+    in_order(space, world, 7, 6) && taken_over(space, world)
+}
+
+fn removed_while_absent(space: &Space, world: &World) -> bool {
+    in_order(space, world, 4, 7)
+        && decided(world, 7, &Decision::RemoveMember(Ok(())))
+        && !decided(world, 5, &Decision::EndAbsence(Ok(())))
+}
+
 fn set_after_removal(_: &Space, world: &World) -> bool {
     world.nodes.iter().any(|tables| tables.set_after_removal)
 }
@@ -788,7 +831,6 @@ fn roots_keep_their_promises_in_every_reachable_state() {
             join(7, member(101, "vps"), &[], &[100, 101]),
         ],
         children: vec![(session(20), session(10)), (session(21), session(20))],
-        longest_log: 5,
         reachable: vec![
             ("an archive frees a name", name_freed),
             ("a taken name gets a suffix", suffixed),
@@ -807,6 +849,7 @@ fn roots_keep_their_promises_in_every_reachable_state() {
                 misses_an_archived_root,
             ),
         ],
+        ..Space::default()
     });
 }
 
@@ -829,11 +872,11 @@ fn a_retried_creation_keeps_its_promises_in_every_reachable_state() {
             archive(4, 13),
         ],
         children: vec![(session(20), session(10))],
-        longest_log: 5,
         reachable: vec![
             ("a retry carries another body", retried_with_another_body),
             ("a snapshot halts a subtree", halted_by_snapshot),
         ],
+        ..Space::default()
     });
 }
 
@@ -841,7 +884,6 @@ fn a_retried_creation_keeps_its_promises_in_every_reachable_state() {
 #[test]
 fn registrations_keep_their_promises_in_every_reachable_state() {
     check(Space {
-        nodes: [id(100), id(101)],
         commands: vec![
             found(1),
             register(2, 1),
@@ -849,8 +891,6 @@ fn registrations_keep_their_promises_in_every_reachable_state() {
             register(4, 2),
             register(5, 3),
         ],
-        children: Vec::new(),
-        longest_log: 5,
         reachable: vec![
             ("the second proposer is rejected", second_proposer_rejected),
             (
@@ -860,6 +900,7 @@ fn registrations_keep_their_promises_in_every_reachable_state() {
             ("three registrations follow one another", registered_three),
             ("a command is applied twice", applied_twice),
         ],
+        ..Space::default()
     });
 }
 
@@ -868,7 +909,6 @@ fn registrations_keep_their_promises_in_every_reachable_state() {
 #[test]
 fn secrets_keep_their_promises_in_every_reachable_state() {
     check(Space {
-        nodes: [id(100), id(101)],
         commands: vec![
             found(1),
             set_secret(2, "token", &[100]),
@@ -876,8 +916,6 @@ fn secrets_keep_their_promises_in_every_reachable_state() {
             set_secret(4, "token", &[100]),
             set_secret(5, "token", &[100, 101]),
         ],
-        children: Vec::new(),
-        longest_log: 5,
         reachable: vec![
             (
                 "a value with mismatched recipients is rejected",
@@ -886,6 +924,7 @@ fn secrets_keep_their_promises_in_every_reachable_state() {
             ("a removed secret is set again", set_after_removal),
             ("a command is applied twice", applied_twice),
         ],
+        ..Space::default()
     });
 }
 
@@ -896,7 +935,6 @@ fn secrets_keep_their_promises_in_every_reachable_state() {
 fn a_join_keeps_its_promises_in_every_reachable_state() {
     let vps = || member(101, "vps");
     check(Space {
-        nodes: [id(100), id(101)],
         commands: vec![
             found(1),
             set_secret(2, "token", &[100]),
@@ -905,8 +943,6 @@ fn a_join_keeps_its_promises_in_every_reachable_state() {
             join(5, vps(), &[("token", 2)], &[100, 101]),
             join(6, member(102, "vps"), &[("token", 1)], &[100, 102]),
         ],
-        children: Vec::new(),
-        longest_log: 5,
         reachable: vec![
             ("a join is rejected after a set", join_rejected_after_a_set),
             ("a set is rejected after a join", set_rejected_after_a_join),
@@ -918,6 +954,7 @@ fn a_join_keeps_its_promises_in_every_reachable_state() {
             ("a taken name is refused", name_taken),
             ("a command is applied twice", applied_twice),
         ],
+        ..Space::default()
     });
 }
 
@@ -935,14 +972,13 @@ fn a_witness_keeps_its_promises_in_every_reachable_state() {
             create(4, 10, nodes[0], IfTaken::Reuse),
             remove_member(5, 101, &[], &[]),
         ],
-        children: Vec::new(),
-        longest_log: 5,
         reachable: vec![
             ("a witness joins after a set", witness_joined_after_a_set),
             ("a set comes after a witness joined", set_after_a_witness),
             ("a witness is removed", witness_removed),
             ("a command is applied twice", applied_twice),
         ],
+        ..Space::default()
     });
 }
 
@@ -952,7 +988,6 @@ fn a_witness_keeps_its_promises_in_every_reachable_state() {
 #[test]
 fn a_removal_keeps_its_promises_in_every_reachable_state() {
     check(Space {
-        nodes: [id(100), id(101)],
         commands: vec![
             found(1),
             join(2, member(101, "vps"), &[], &[100, 101]),
@@ -962,8 +997,6 @@ fn a_removal_keeps_its_promises_in_every_reachable_state() {
             join(6, member(102, "vps"), &[("token", 1)], &[100, 102]),
             remove_member(7, 100, &[], &[101]),
         ],
-        children: Vec::new(),
-        longest_log: 5,
         reachable: vec![
             (
                 "a removal is rejected after a set",
@@ -977,6 +1010,7 @@ fn a_removal_keeps_its_promises_in_every_reachable_state() {
             ("a removed node's name is used again", name_used_again),
             ("a command is applied twice", applied_twice),
         ],
+        ..Space::default()
     });
 }
 
@@ -986,7 +1020,6 @@ fn a_removal_keeps_its_promises_in_every_reachable_state() {
 #[test]
 fn a_change_of_the_voters_keeps_its_promises_in_every_reachable_state() {
     check(Space {
-        nodes: [id(100), id(101)],
         commands: vec![
             found(1),
             join(2, member(101, "vps"), &[], &[]),
@@ -995,8 +1028,6 @@ fn a_change_of_the_voters_keeps_its_promises_in_every_reachable_state() {
             set_voters(5, &[101]),
             remove_member(6, 100, &[], &[]),
         ],
-        children: Vec::new(),
-        longest_log: 5,
         reachable: vec![
             ("three members vote", three_vote),
             ("the founder votes no more and is removed", founder_removed),
@@ -1004,6 +1035,41 @@ fn a_change_of_the_voters_keeps_its_promises_in_every_reachable_state() {
             ("a list names a removed node", removed_node_named),
             ("a command is applied twice", applied_twice),
         ],
+        ..Space::default()
+    });
+}
+
+/// A node that holds a root is recorded as absent, says that it is back, is removed, and has the
+/// root taken over from it for the absence, in any order of arrival. In every state a node that was
+/// removed is absent.
+#[test]
+fn an_absence_keeps_its_promises_in_every_reachable_state() {
+    let nodes = [id(100), id(101)];
+    let first = absence(101, 1);
+    check(Space {
+        nodes,
+        commands: vec![
+            found(1),
+            join(2, member(101, "vps"), &[], &[]),
+            create(3, 10, nodes[1], IfTaken::Reuse),
+            begin_absence(4, 101),
+            end_absence(5, first),
+            take_over(6, 1, 100, first),
+            remove_member(7, 101, &[], &[]),
+        ],
+        prepared: 3,
+        longest_log: 6,
+        reachable: vec![
+            ("a tree is taken over for an absence", taken_over),
+            ("its holder was back first", holder_was_back),
+            (
+                "a tree is taken over from a node that was removed",
+                taken_over_from_a_removed_node,
+            ),
+            ("a node is removed while it is absent", removed_while_absent),
+            ("a command is applied twice", applied_twice),
+        ],
+        ..Space::default()
     });
 }
 
@@ -1013,7 +1079,6 @@ fn a_change_of_the_voters_keeps_its_promises_in_every_reachable_state() {
 fn reachability_keeps_its_promises_in_every_reachable_state() {
     let run = || RelayChange::Run(relay("https://203.0.113.7:8443"));
     check(Space {
-        nodes: [id(100), id(101)],
         commands: vec![
             found(1),
             join(2, member(101, "vps"), &[], &[100, 101]),
@@ -1022,8 +1087,6 @@ fn reachability_keeps_its_promises_in_every_reachable_state() {
             update_member(5, 100, Some(&[]), RelayChange::Stop, None),
             update_member(6, 101, None, run(), None),
         ],
-        children: Vec::new(),
-        longest_log: 5,
         reachable: vec![
             ("a taken relay URL is refused", relay_taken),
             (
@@ -1032,5 +1095,6 @@ fn reachability_keeps_its_promises_in_every_reachable_state() {
             ),
             ("a command is applied twice", applied_twice),
         ],
+        ..Space::default()
     });
 }

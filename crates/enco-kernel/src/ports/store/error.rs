@@ -26,6 +26,15 @@ pub enum StoreError {
         /// The hold the writer took the tree to be in.
         epoch: Epoch,
     },
+    /// This node holds the tree, and has been out of contact for too long to write to it: another
+    /// node may take it over.
+    ///
+    /// Nothing was written. Once contact is back, and no other node has the tree, the same write
+    /// goes through.
+    #[error(
+        "this node has been out of contact with the rest of your Space for too long, so nothing changes in the Sessions it holds until contact is back"
+    )]
+    OutOfContact,
     /// The append would leave a gap or overwrite a fact.
     #[error("session {session}: expected next position {expected:?}, got {got:?}")]
     OutOfOrder {

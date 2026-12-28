@@ -33,6 +33,12 @@ pub(super) struct Met {
     pub(super) root_met_archived: bool,
     /// A tree came back to the node after another held it.
     pub(super) tree_came_back: bool,
+    /// A node that was absent came back.
+    pub(super) back_from_absence: bool,
+    /// A tree was taken over for its holder was absent.
+    pub(super) taken_over_from_absent: bool,
+    /// The control plane refused that, for the holder was back.
+    pub(super) holder_was_back: bool,
     /// A command was withdrawn before it was decided.
     pub(super) withdrawn_command: bool,
     /// A snapshot replaced the registrations under references the node held to them.
@@ -63,6 +69,9 @@ impl Met {
             child_archived_with_its_root: true,
             root_met_archived: true,
             tree_came_back: true,
+            back_from_absence: true,
+            taken_over_from_absent: true,
+            holder_was_back: true,
             withdrawn_command: true,
             snapshot_under_references: true,
             reopened: true,
@@ -90,6 +99,9 @@ impl Met {
                 || other.child_archived_with_its_root,
             root_met_archived: self.root_met_archived || other.root_met_archived,
             tree_came_back: self.tree_came_back || other.tree_came_back,
+            back_from_absence: self.back_from_absence || other.back_from_absence,
+            taken_over_from_absent: self.taken_over_from_absent || other.taken_over_from_absent,
+            holder_was_back: self.holder_was_back || other.holder_was_back,
             withdrawn_command: self.withdrawn_command || other.withdrawn_command,
             snapshot_under_references: self.snapshot_under_references
                 || other.snapshot_under_references,

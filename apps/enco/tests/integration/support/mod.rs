@@ -10,11 +10,12 @@ pub mod channel;
 
 use crate::{client, protocol::ServerMessage};
 use enco_core::*;
-use enco_host::{FullNodeStore, SpaceStore, StorePaths};
+use enco_host::{FullNodeStore, MachineClock, SpaceStore, StorePaths};
 use serde_json::json;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -58,7 +59,10 @@ pub async fn open_store(directory: &Path, workspace: PathBuf) -> FullNodeStore {
     .unwrap();
     let opened = SpaceStore::open(paths()).await.unwrap();
     let unlinked = std::sync::Arc::new(enco_host::link::Unlinked);
-    let space = opened.serve(unlinked).await.unwrap();
+    let space = opened
+        .serve(unlinked, Arc::new(MachineClock))
+        .await
+        .unwrap();
     FullNodeStore::over(space, workspace).await.unwrap()
 }
 

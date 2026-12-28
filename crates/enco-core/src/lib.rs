@@ -1,5 +1,6 @@
 //! Durable vocabulary shared by the kernel, host and local protocol.
 #![warn(missing_docs)]
+mod absence;
 mod attempt;
 mod base_url;
 mod configuration;
@@ -43,6 +44,7 @@ mod tool_code;
 mod tree_commit;
 mod variable;
 mod working_dir;
+pub use absence::*;
 pub use attempt::*;
 pub use base_url::*;
 pub use chrono::{DateTime, FixedOffset, Utc};

@@ -11,8 +11,10 @@ use crate::{
     snapshot::Snapshot,
 };
 use boundary::AtBoundary;
+pub(crate) use boundary::would_act;
 use enco_core::*;
 pub(crate) use held_tree::{Doubt, HeldTree, NotBegun, TreeState, Working};
+use roam::unsettled_roam_of;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tail::LogTail;
 use tokio::{sync::Notify, task::JoinHandle};
@@ -36,7 +38,8 @@ pub(crate) struct SessionDeps {
     pub shutdown: CancellationToken,
     pub trees: HeldTrees,
     pub slots: Arc<crate::child_slots::ChildSlots>,
-    pub scheduler: crate::scheduler::SchedulerLink,
+    /// The failure that stopped the Scheduler, if any.
+    pub scheduler_stopped: Mutex<Option<String>>,
 }
 
 impl SessionDeps {
@@ -157,6 +160,9 @@ impl SessionHandle {
 pub(crate) enum ActorStop {
     /// The hold of the tree it served has ended: another node holds the tree, so what the actor was
     /// about to write is no part of it.
+    ///
+    /// Or the kernel shuts down while this node may not write to the tree, and what the actor was
+    /// about to write is lost as in a crash.
     HoldEnded,
     /// An owner could not commit its state, or a task it waits on failed.
     ///
@@ -167,7 +173,9 @@ pub(crate) enum ActorStop {
 impl From<StoreError> for ActorStop {
     fn from(error: StoreError) -> Self {
         match error {
-            StoreError::Fenced { .. } => Self::HoldEnded,
+            // One that could not write for want of contact waited until this hold ended, or the
+            // kernel shuts down.
+            StoreError::Fenced { .. } | StoreError::OutOfContact => Self::HoldEnded,
             error => Self::Failed(error.to_string()),
         }
     }

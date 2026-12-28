@@ -3,12 +3,15 @@
 use super::{
     BackendResult, FullNodeStore, changes::SessionTransaction, control, sessions, subtree,
 };
-use enco_core::{Binding, CommandId, Creation, DateTime, NodeId, SessionId, Utc, WorkingDir};
+use enco_core::{
+    Binding, CommandId, Creation, DateTime, NodeId, SessionId, SessionRef, Utc, WorkingDir,
+};
 use enco_kernel::{NewRoot, SessionArchived, StoreError, SubmitError};
 use enco_space::{
     ArchiveRootRejection, Archived, CommandBody, Control, CreateRootRejection, Root, RootRecord,
 };
 use rusqlite::Connection;
+use std::sync::Arc;
 
 /// Make this node's Sessions follow the roots of `control`, in the transaction that applied it.
 ///
@@ -23,8 +26,29 @@ pub(super) fn align(tx: &mut SessionTransaction<'_>, control: &Control) -> Resul
 }
 
 impl FullNodeStore {
+    /// Archive `top` with every Session under it, at `at`, for its parent `by` or the owner.
+    ///
+    /// A root is archived wherever it is held, through the control plane; a child only on the node
+    /// that holds it, which is to be this one.
+    pub(super) async fn archive_subtree(
+        &self,
+        top: SessionId,
+        by: Option<SessionRef>,
+        at: DateTime<Utc>,
+    ) -> Result<Result<(), SessionArchived>, SubmitError> {
+        let root = self
+            .database
+            .read(move |connection| control::root(connection, top));
+        if let Some(root) = root.await? {
+            return self.archive_root(root, at).await;
+        }
+        let lease = Arc::clone(&self.space.lease);
+        let archive = move |database: &mut _| subtree::archive_child(database, &lease, top, by, at);
+        Ok(self.database.write(archive).await?)
+    }
+
     /// Have the control plane archive the root of `record`, or answer that it was archived already.
-    pub(super) async fn archive_root(
+    async fn archive_root(
         &self,
         record: RootRecord,
         at: DateTime<Utc>,

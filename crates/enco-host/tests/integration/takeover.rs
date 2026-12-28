@@ -1,6 +1,10 @@
 //! The owner takes a tree over from a node that is out of reach: it goes on from what had arrived,
 //! and hears of the rest once that node is back. Nodes over a mesh, with a kernel each.
-#![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "test helpers fail by panicking"
+)]
 use crate::support::{
     sides::*,
     space,
@@ -38,13 +42,32 @@ struct TakenOver<'a> {
     removed: bool,
 }
 
+/// Where a takeover from `holder` would go on from, as `asked` tells the owner before they confirm
+/// it.
+fn unconfirmed(asked: Takeover, holder: &Side) -> Option<DateTime<Utc>> {
+    let Takeover::Unconfirmed {
+        holder: named,
+        until,
+        ..
+    } = asked
+    else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(named.name, node_of(holder).name);
+    assert!(!named.removed);
+    until
+}
+
 /// What `log` says of the one takeover it records.
 fn takeover(log: &[Entry]) -> TakenOver<'_> {
     let found = log.iter().enumerate().filter_map(|(at, entry)| {
         let EntryBody::HolderChanged { from, cause, .. } = &entry.body else {
             return None;
         };
-        let ArrivalCause::Takeover { holder, removed } = cause else {
+        let ArrivalCause::Takeover {
+            holder, removed, ..
+        } = cause
+        else {
             return None;
         };
         Some(TakenOver {
@@ -183,12 +206,10 @@ async fn a_tree_taken_over_goes_on_and_hears_what_was_done_without_it() {
     // Nothing changes until the owner confirms it.
     let copied = first.log(main.id).await;
     let (_, asked) = first.node.kernel.take_over("main", false).await.unwrap();
-    let holder = Holder {
-        name: node_of(&second).name,
-        removed: false,
-    };
-    let until = copied.last().map(|entry| entry.at);
-    assert_eq!(asked, Takeover::Unconfirmed { holder, until });
+    assert_eq!(
+        unconfirmed(asked, &second),
+        copied.last().map(|entry| entry.at)
+    );
     assert_eq!(first.log(main.id).await, copied);
     first.take_over("main").await;
 
@@ -599,7 +620,7 @@ async fn three_nodes() -> (Mesh, [Side; 3]) {
 /// Three nodes that no longer reach each other, the last two of which each went on with the tree of
 /// `main` from the same point: the second held it, and the third took it over.
 async fn taken_over_and_lost() -> (Mesh, [Side; 3], SessionRecord) {
-    let (mesh, [first, mut second, third]) = three_nodes().await;
+    let (mesh, [first, mut second, mut third]) = three_nodes().await;
     let main = second.open("main").await;
     for side in [&first, &third] {
         side.node.follows(&second.node).await;
@@ -620,18 +641,12 @@ async fn taken_over_and_lost() -> (Mesh, [Side; 3], SessionRecord) {
         .respond(reply("there is more"));
     second.until(main.id, is_idle).await;
 
-    // It goes on only once no one hears of it any more.
-    let database = refuse(&third, "INSERT ON log WHEN NEW.epoch=2");
+    // The first node takes nothing of what the third does, and then hears no more of it.
+    let database = refuse(&first, "INSERT ON log WHEN NEW.epoch=2");
     third.take_over("main").await;
-    let stopped = |state: &ActorState| matches!(state, ActorState::Stopped { .. });
-    third.until(main.id, stopped).await;
-    let [here, there] = [&first, &third].map(|side| node_of(side).id);
-    let mut third = third
-        .restart(&mesh, || {
-            apart(&mesh, [here, there]);
-            allow(&database);
-        })
-        .await;
+    until_elsewhere(&first, main.id, |there| there.copy.stopped.is_some()).await;
+    part(&mesh, &first.node, &third.node);
+    allow(&database);
     third.say(main.id, "what now").await;
     third
         .asked("what now")
@@ -660,12 +675,10 @@ async fn a_takeover_goes_on_from_the_furthest_copy_in_reach() {
     assert!(first.log(main.id).await.is_empty());
 
     let (_, asked) = first.node.kernel.take_over("main", false).await.unwrap();
-    let holder = Holder {
-        name: node_of(&second).name,
-        removed: false,
-    };
-    let until = done.last().map(|entry| entry.at);
-    assert_eq!(asked, Takeover::Unconfirmed { holder, until });
+    assert_eq!(
+        unconfirmed(asked, &second),
+        done.last().map(|entry| entry.at)
+    );
     first.take_over("main").await;
     let went_on = |body: &EntryBody| body.taken_over_at().is_some();
     first.until_logged(main.id, went_on).await;

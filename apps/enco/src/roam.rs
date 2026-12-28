@@ -18,8 +18,7 @@ const PATIENCE: Duration = Duration::from_secs(3);
 /// is there.
 ///
 /// Fails when it did not get there, or something came first, such as a takeover by another node,
-/// and says what. It fails at once when the node that holds the root was removed from the Space: no
-/// node takes the request then, for as long as the owner leaves it so.
+/// and says what.
 pub(crate) async fn roam(paths: &Paths, session: String, node: NodeName) -> Result<String> {
     let mut client = Client::connect(&paths.socket()).await?;
     let event_id = EventId::new();
@@ -31,9 +30,6 @@ pub(crate) async fn roam(paths: &Paths, session: String, node: NodeName) -> Resu
         })
         .await?;
     show_note(&asked);
-    if asked["holder"]["removed"] == true {
-        bail!("no node carries this out");
-    }
     let mut request = Request::new(event_id, serde_json::from_value(asked)?);
     let mut say_at = Instant::now() + PATIENCE;
     let mut said = None;
@@ -142,7 +138,7 @@ impl Request {
             } else {
                 entry.taken_over_at().map(|now| {
                     Err(format!(
-                        "`{root}` did not get to `{to}`: the owner took it over on `{}`.",
+                        "`{root}` did not get to `{to}`: it was taken over on `{}`.",
                         now.name
                     ))
                 })
@@ -205,10 +201,13 @@ fn reason(failure: &RoamFailure, root: &SessionName, on: &NodeName) -> String {
         RoamFailure::Obstacle(obstacle) => match obstacle {
             RoamObstacle::NotMember => "it is no longer in the Space.".into(),
             RoamObstacle::NotConnected => format!("it was not connected with `{on}`."),
-            RoamObstacle::NoReplyModel { session, profile } => format!(
+            RoamObstacle::OutOfContact => {
+                "it was itself out of contact with the rest of the Space.".into()
+            }
+            RoamObstacle::CannotHold(HoldObstacle::NoReplyModel { session, profile }) => format!(
                 "none of the reply models of profile `{profile}`, which `{session}` is set to use, is available there now."
             ),
-            RoamObstacle::CopyStopped => format!(
+            RoamObstacle::CannotHold(HoldObstacle::CopyStopped) => format!(
                 "its copy of `{root}` has stopped, and goes on only after Enco restarts there."
             ),
             RoamObstacle::ControlPlaneOutOfReach { nodes } => format!(
@@ -285,6 +284,7 @@ mod tests {
             let cause = ArrivalCause::Takeover {
                 holder: from.clone(),
                 removed: false,
+                absent_since: None,
             };
             went(from, to, cause)
         };
@@ -301,7 +301,7 @@ mod tests {
                     asked(&mac),
                     taken_over(&homelab, &vps),
                 ],
-                Err("`main` did not get to `mac`: the owner took it over on `vps`."),
+                Err("`main` did not get to `mac`: it was taken over on `vps`."),
             ),
             // An earlier request brought it there first.
             (

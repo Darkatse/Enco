@@ -1,15 +1,16 @@
 //! A Session actor's commit: appending its facts, consuming the inputs they answer and handing
 //! inputs on, in one transaction.
 use super::{
-    BackendResult, changes::SessionTransaction, database::Database, encode, plans::EncodedWrite,
-    rows, sessions, subtree, tree_commits,
+    BackendResult, changes::SessionTransaction, database::Database, encode, own_lease::OwnLease,
+    plans::EncodedWrite, rows, sessions, subtree, tree_commits,
 };
 use enco_core::*;
 use enco_kernel::{Commit, CommitOutcome, CommitRejection, StoreError};
 mod deliveries;
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// Commit what the actor of `session` hands over, whose Session this node must hold.
+/// Commit what the actor of `session` hands over, whose Session this node must hold and by its
+/// `lease` go on with.
 ///
 /// While a halt waits, also in the commit that consumes it, the Session starts nothing: a child, a
 /// message or a delegation rejects the commit, and its boundaries are dropped while its facts still
@@ -18,8 +19,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 /// unarchived, and its actor alone names its children.
 pub(super) fn commit(
     database: &mut Database,
+    lease: &OwnLease,
     session: SessionId,
-    commit: Commit,
+    commit: &Commit,
     plan: Option<EncodedWrite>,
 ) -> Result<CommitOutcome, StoreError> {
     let documents = commit
@@ -30,18 +32,18 @@ pub(super) fn commit(
     let mut tx = database.session_transaction()?;
     let row = sessions::recorded(&tx, session)?;
     let first = commit.entries.first().ok_or(StoreError::EmptyCommit)?;
-    let pos = tree_commits::next_as_holder(&tx, &row, first.pos.epoch)?;
+    let pos = tree_commits::next_as_holder(&tx, &row, first.pos.epoch, lease)?;
     check_append(&tx, session, pos.epoch, &commit.entries)?;
-    check_consumed(&tx, session, &commit)?;
+    check_consumed(&tx, session, commit)?;
     let halted = subtree::halt_waits(&tx, session)?;
-    if halted && deliveries::starts(&commit) {
+    if halted && deliveries::starts(commit) {
         return Ok(CommitOutcome::Rejected(CommitRejection::Halted));
     }
     if let Some(plan) = plan {
         plan.insert(&tx)?;
     }
     tree_commits::append(&mut tx, pos, row, &commit.entries)?;
-    if !halted && let Err(reason) = deliveries::deliver(&mut tx, &commit, documents)? {
+    if !halted && let Err(reason) = deliveries::deliver(&mut tx, commit, documents)? {
         return Ok(CommitOutcome::Rejected(reason));
     }
     tx.commit()?;

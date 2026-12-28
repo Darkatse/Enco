@@ -18,14 +18,24 @@ enum Departure {
     Failed(RoamFailure),
 }
 
+/// The roam that `session`, which the node `holder` holds, is to carry out by the end of its Log,
+/// `entries`; none unless it is a root.
+pub(super) fn unsettled_roam_of(
+    session: &SessionRecord,
+    entries: &[Entry],
+    holder: NodeId,
+) -> Option<UnsettledRoam> {
+    let is_root = session.parent.is_none();
+    is_root
+        .then(|| unsettled_roam(entries, &session.reference(), holder))
+        .flatten()
+}
+
 impl SessionActor {
     /// The roam this Session is to carry out, by the end of its Log; none unless it is a root.
     pub(crate) fn unsettled_roam(&self) -> Option<UnsettledRoam> {
-        if self.session.parent.is_some() {
-            return None;
-        }
         let here = self.deps.store.node().id;
-        unsettled_roam(self.tail.entries(), &self.session.reference(), here)
+        unsettled_roam_of(&self.session, self.tail.entries(), here)
     }
 
     /// Carry out `roam`, or record why the tree is still here and have it go on.

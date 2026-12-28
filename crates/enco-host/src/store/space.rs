@@ -4,22 +4,25 @@
 //! what the node says to the other members. A node that runs Sessions has a
 //! [`FullNodeStore`](super::FullNodeStore) on top of it, in the same database.
 use super::{
-    CreatedTo, KnownNodes, StoreError,
+    BackendResult, CreatedTo, KnownNodes, StoreError,
     consensus::{self, Consensus, Published},
     content::Contents,
     control,
     database::Database,
     exchange::{Exchange, Questions},
+    own_lease::OwnLease,
 };
 use crate::{
+    following::Following,
     link::{LinkState, RelayState, Unserved},
     sqlite::Ordered,
 };
 use enco_core::{CommandId, Member, NodeId};
-use enco_kernel::{ControlPlane, SubmitError};
+use enco_kernel::{Contact, ControlPlane, SubmitError};
 use enco_space::{Command, CommandBody};
 use rusqlite::Connection;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use tokio::sync::{Mutex, watch};
 
 /// The store of a member of a Space: its database, and its replica of the Space's control plane,
 /// whose log and records live there.
@@ -29,11 +32,18 @@ pub struct SpaceStore {
     /// What talks with the other members: content this node lacks is fetched through it.
     pub(in crate::store) exchange: Arc<Exchange>,
     pub(in crate::store) published: Published,
+    /// When the control plane last confirmed this node.
+    pub(in crate::store) lease: Arc<OwnLease>,
+    /// Which nodes are in contact, as `watching` tells it.
+    pub(in crate::store) contact: watch::Receiver<Contact>,
+    pub(in crate::store) watching: Following,
     pub(in crate::store) contents: Arc<Contents>,
     /// This node's record in the Space, as it was when the store opened; a node keeps its name.
     pub(in crate::store) member: Member,
     /// What this store's database was created to do: found a Space or join one.
     pub(in crate::store) created_to: CreatedTo,
+    /// Held while this node declares something of itself.
+    pub(in crate::store) declaring: Mutex<()>,
 }
 
 impl SpaceStore {
@@ -74,7 +84,14 @@ impl SpaceStore {
     /// opened again as soon as this store is then dropped. Fails when the replica, or an answer to
     /// another member, had panicked, after the same wait.
     pub async fn close(&self) -> Result<(), StoreError> {
-        self.consensus.stop().await
+        let watched = self.watching.shutdown().await;
+        self.consensus.stop().await?;
+        watched.backend()
+    }
+
+    /// Which nodes of the Space are in contact, as this node can tell now and from now on.
+    pub(crate) fn contact(&self) -> watch::Receiver<Contact> {
+        self.contact.clone()
     }
 
     /// The records of the Space's nodes as this node has applied them.

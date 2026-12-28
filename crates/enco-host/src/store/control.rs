@@ -5,6 +5,7 @@
 //!
 //! They change only when commands are applied in log order or a snapshot is installed, inside
 //! the transaction the state machine commits. Every row enters the tables through one writer.
+pub(super) mod absences;
 pub(super) mod decisions;
 pub(super) mod members;
 pub(super) mod memories;
@@ -209,6 +210,10 @@ fn write(connection: &Connection, row: &TableWrite) -> Result<(), StoreError> {
                 members::set_uptime(connection, *node, *uptime)
             }
             ControlWrite::Vote { node, votes } => members::set_vote(connection, *node, *votes),
+            ControlWrite::BeginAbsence { node, since } => {
+                absences::begin(connection, *node, *since)
+            }
+            ControlWrite::EndAbsence { node, at } => absences::end(connection, *node, *at),
             ControlWrite::Root(root) => list_root(connection, root),
             ControlWrite::ChangeHolder { root, change } => change_holder(connection, *root, change),
             ControlWrite::ArchiveRoot { root, at } => archive_root(connection, *root, *at),
@@ -336,6 +341,7 @@ pub(super) fn install(connection: &Connection, rows: &[TableWrite]) -> Result<Co
         )
         .backend()?;
     decisions::clear(connection)?;
+    absences::clear(connection)?;
     members::clear(connection)?;
     registrations::clear(connection)?;
     secrets::clear(connection)?;

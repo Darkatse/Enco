@@ -924,7 +924,8 @@ Who produced an input.
 | `control-plane` | `_` | The control plane, which keeps the names of root Sessions: when the owner archives a root Session, its halt arrives from here. |
 | `parent` | `_` | The Session that delegated to this one, named in `session.parent`; a halt from further up the tree also arrives from here. |
 | `child` | `session-source` | A Session this one delegated to. |
-| `former-holder` | `option<string>` | The node this Session was on before the owner had another take it over. Only a `fork` comes from one.  It is named as in the Space then; without the owner's context it is not named. |
+| `former-holder` | `option<string>` | The node this Session was on before another took it over. Only a `fork` comes from one.  It is named as in the Space then; without the owner's context it is not named. |
+| `enco` | `_` | Enco itself, which writes when something happened around this Session that no one else would tell it of. Only `work-cut-off` and `contact` come from it. |
 
 #### record `fork-notice`
 
@@ -933,8 +934,36 @@ what had arrived where they were taken over.
 
 | Field | Type | Description |
 |---|---|---|
-| `text` | `string` | The list of it, in words that speak to this Session, with the file that has all of it. It names no node. |
+| `text` | `string` | The list of it, in words that speak to this Session, with the file that has all of it. It names no node but those that ran a call for another. |
 | `by-children` | `bool` | Whether Sessions under this one did some of it. |
+
+#### record `gone-node`
+
+A node that has been out of contact for a while.
+
+| Field | Type | Description |
+|---|---|---|
+| `since` | `datetime` | Since when nothing was heard from it. |
+| `only-votes` | `bool` | Whether it only votes on what the Space decides, so that no work waits on it. |
+
+#### variant `contact-change`
+
+What became of a node's contact with the rest of the Space.
+
+| Case | Type | Description |
+|---|---|---|
+| `gone` | `gone-node` | It was lost, and has been for so long that the owner may want to know. |
+| `lost` | `datetime` | It was lost at this time, while this Session was on the node. The node said so itself, and by the time this is read the Session may be on another. |
+| `back` | `_` | It is back, after this Session was told that it was lost, or went on elsewhere for it. |
+
+#### record `contact-notice`
+
+What this Session is told of a node's contact with the rest of the Space.
+
+| Field | Type | Description |
+|---|---|---|
+| `node` | `option<string>` | The node, by its name in the Space then; without the owner's context it is not named. |
+| `change` | `contact-change` | What became of its contact. |
 
 #### record `earlier-message`
 
@@ -1017,6 +1046,8 @@ What an input says.
 | `session-message` | `session-message` | Words from another Session. |
 | `child-run-ended` | `run-end` | A child's Run that ended without completing, and how. |
 | `fork` | `fork-notice` | What had been done on the node this Session was taken over from and is missing from the transcript. That node tells it once it hears of the takeover.  Its effects may be in place all the same. |
+| `work-cut-off` | `option<string>` | This Session's work was cut off as its node was away, and no one has asked for anything new since.  The `takeover` before it in the transcript says where the Session is now. It gives the node by its name; without the owner's context it is not named. |
+| `contact` | `contact-notice` | A node of the Space lost contact with the rest, or has it again. |
 | `halt` | `halt` | This Session's work and that of its children were stopped; the inputs between the end of its last Run and this halt were not answered.  Unlike a backtrack, it leaves the conversation as it is, and it is not interactive: replies keep going where they went. |
 
 #### record `event`
@@ -1052,13 +1083,14 @@ The Session went to another node by itself, or along with the root it is under.
 
 #### record `takeover`
 
-The owner had another node take the Session over, for the one it was on was out of reach.
+Another node took the Session over, for the one it was on was out of reach.
 
 | Field | Type | Description |
 |---|---|---|
 | `from` | `string` | The node it was on, by its name in the Space then.  The transcript may end with something from a node before that: whatever this one had done was missing when it was taken over. |
 | `removed` | `bool` | Whether that node was no longer in the Space. What it had done then never arrives. |
 | `to` | `string` | The node it goes on at. |
+| `absent-since` | `option<datetime>` | Since when the node it was on was out of contact, when the Session went on elsewhere for that alone; absent when the owner had it taken over. |
 
 #### variant `holder-change`
 
@@ -1089,6 +1121,7 @@ Why the Session did not get to another node; `from` and `to` are those of the
 |---|---|---|
 | `not-member` | `_` | `to` is no longer in the Space. |
 | `not-connected` | `_` | `from` was not connected with `to`. |
+| `out-of-contact` | `_` | `to` was itself out of contact with the rest of the Space, so it could not go on with the Session. |
 | `no-reply-model` | `unusable-profile` | `to` can use none of the reply models of a profile that this Session or one under it uses. |
 | `copy-stopped` | `_` | The copy of the history that `to` keeps has stopped, until Enco restarts there. |
 | `control-plane-out-of-reach` | `list<string>` | `from` was not connected with the nodes named here, which help keep track of where each Session is. |
@@ -1299,7 +1332,8 @@ The history a plan may refer to.
 Whether the machine of a node is there all the time, as the owner says.
 
 - `always-on`: It is, such as a server.
-- `often-offline`: It is not, such as a laptop: work left there may have to wait until it is back.
+- `often-offline`: It is not, such as a laptop: once it is away, another node soon goes on with work left
+there.
 
 #### record `other-node`
 
@@ -1309,6 +1343,15 @@ Another node of the Space that a Session can work on.
 |---|---|---|
 | `name` | `string` | What the Space knows it by: `self_roam` and a tool that takes a `node` go by it. |
 | `uptime` | `uptime` | Whether its machine is there all the time. |
+
+#### record `lost-contact`
+
+That the node running this Round is out of contact with the rest of the Space.
+
+| Field | Type | Description |
+|---|---|---|
+| `since` | `datetime` | Since when. |
+| `until` | `datetime` | Until when the Session goes on here, unless contact is back by then.  After that it waits, and goes on at another node if one can take it, from the last thing that had arrived there. |
 
 #### record `owner-context`
 
@@ -1415,6 +1458,7 @@ Everything the host supplies for one composition.
 | `previous` | `option<plan>` | The plan of the latest completed reply request in that conversation; absent at the start, or when it could not be read, which `omitted` then says. |
 | `compaction-requested` | `bool` | Whether the owner asked for the conversation to be compacted before this Round's reply.  Once this Round records a compaction, it is false for the Round's later compositions. |
 | `owner-context` | `option<owner-context>` | The owner's context; absent unless this Session's profile and every ancestor's give it. |
+| `lost-contact` | `option<lost-contact>` | That the node running this Round is out of contact; absent while it is not, and for the first half minute.  Nothing this Session does then reaches the other nodes, nor, through a channel that runs on one, the owner. |
 | `profile-instructions` | `option<string>` | The profile instructions: the text of `profiles/<profile>.md` for this Session's profile, as registered when this Round started.  Absent when no text is registered for that file, and in safe mode. They are given with or without the owner's context. |
 | `omitted` | `list<omission>` | Content the host could not supply; the host records it with the plan. |
 | `tools` | `list<tool-spec>` | Every tool this Round may disclose, each with a name of its own; in safe mode, only the lifeline.  The host records the definition with a plan that discloses the tool. |

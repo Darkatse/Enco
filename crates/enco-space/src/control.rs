@@ -13,7 +13,7 @@ use crate::{
 use enco_core::{
     Addresses, CommandId, DateTime, Epoch, HolderChangeCause, IfTaken, Member, Memory, MemoryId,
     NodeId, Registration, RegistrationId, Relay, Sealed, SecretName, SecretRecord, SessionId,
-    SessionName, Uptime, Utc,
+    SessionName, TakeoverBy, Uptime, Utc,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,6 +80,20 @@ pub enum ControlWrite {
         node: NodeId,
         /// Whether it votes.
         votes: bool,
+    },
+    /// The next absence of a member that is not absent.
+    BeginAbsence {
+        /// The member.
+        node: NodeId,
+        /// Since when nothing was heard from it.
+        since: DateTime<Utc>,
+    },
+    /// The end of the absence a member is in.
+    EndAbsence {
+        /// The member.
+        node: NodeId,
+        /// The time it was back.
+        at: DateTime<Utc>,
     },
     /// A new entry of the root directory, not archived, held by the node it was created to run on.
     Root(Root),
@@ -210,6 +224,7 @@ impl Control {
                     ControlWrite::Member(MemberRecord {
                         member: founder.clone(),
                         state: MemberState::Voting,
+                        absences: Vec::new(),
                     }),
                 ],
             }),
@@ -337,6 +352,12 @@ impl Founded {
                 Decided::UpdateMember(self.update_member(*node, addresses.as_ref(), relay, *uptime))
             }
             CommandBody::SetVoters { voters } => Decided::SetVoters(self.set_voters(voters)),
+            CommandBody::BeginAbsence { node, since } => {
+                Decided::BeginAbsence(self.begin_absence(*node, *since))
+            }
+            CommandBody::EndAbsence { absence, at } => {
+                Decided::EndAbsence(self.end_absence(*absence, *at))
+            }
             CommandBody::SetSecret { name, sealed } => {
                 Decided::SetSecret(self.set_secret(name, sealed))
             }
@@ -430,6 +451,12 @@ impl Founded {
             Some(ChangeHolderRejection::NotFullNode)
         } else if now.node == to {
             Some(ChangeHolderRejection::HoldsAlready)
+        } else if let HolderChangeCause::Takeover {
+            by: TakeoverBy::Absence { absence },
+        } = cause
+            && self.absent(now.node) != Some(*absence)
+        {
+            Some(ChangeHolderRejection::HolderBack)
         } else {
             None
         };

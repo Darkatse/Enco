@@ -137,14 +137,14 @@ fn a_roam_is_unsettled_until_its_end_or_what_supersedes_it() {
 /// came up later.
 #[test]
 fn a_failure_reads_back_as_it_was_recorded() {
-    let no_reply_model = RoamObstacle::NoReplyModel {
+    let no_reply_model = HoldObstacle::NoReplyModel {
         session: "main/research".parse().unwrap(),
         profile: "default".parse().unwrap(),
     };
     for (failure, kind) in [
         (RoamFailure::CopyIncomplete, "copy_incomplete"),
         (RoamFailure::NotRecorded, "not_recorded"),
-        (no_reply_model.into(), "no_reply_model"),
+        (RoamObstacle::from(no_reply_model).into(), "no_reply_model"),
         (
             RoamObstacle::ControlPlaneOutOfReach {
                 nodes: vec!["vps".parse().unwrap(), "homelab".parse().unwrap()],

@@ -1,6 +1,6 @@
 //! How the control plane decides a command: what each comes to, and what is recorded of it.
 use crate::ControlWrite;
-use enco_core::{MemoryId, NodeId, RegistrationId, RelayUrl, SessionId};
+use enco_core::{AbsenceId, MemoryId, NodeId, RegistrationId, RelayUrl, SessionId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -77,6 +77,8 @@ pub enum ChangeHolderRejection {
     NotFullNode,
     /// The node that was to hold the tree holds it already.
     HoldsAlready,
+    /// The node that holds the tree is not in the absence that the takeover goes by: it is back.
+    HolderBack,
 }
 
 /// Why a registration offered to the control plane was rejected.
@@ -171,6 +173,26 @@ pub enum SetVotersRejection {
     TooManyWitnesses,
 }
 
+/// Why a member was not recorded as absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeginAbsenceRejection {
+    /// No member has the identity.
+    UnknownMember,
+    /// The member's latest absence has not ended, so there is nothing to add.
+    AbsentAlready,
+}
+
+/// Why a member was not recorded as back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndAbsenceRejection {
+    /// No member has the identity.
+    UnknownMember,
+    /// It is not in that absence, which has ended or never was.
+    NotAbsent,
+}
+
 /// Why a request to set a Space secret was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -241,6 +263,10 @@ pub enum Decided {
     UpdateMember(Outcome<(), UpdateMemberRejection>),
     /// Naming the members that vote, with a row for each that votes now or no longer does.
     SetVoters(Outcome<(), SetVotersRejection>),
+    /// Recording a member as absent: the absence, with the row that begins it.
+    BeginAbsence(Outcome<AbsenceId, BeginAbsenceRejection>),
+    /// Recording a member as back, with the row that ends its absence.
+    EndAbsence(Outcome<(), EndAbsenceRejection>),
     /// Setting a Space secret: the version the value has, with the name's new record.
     SetSecret(Outcome<u64, SetSecretRejection>),
     /// Removing a Space secret's value, with the name's record that holds none.
@@ -295,6 +321,14 @@ impl Decided {
                 let (result, writes) = outcome.into_parts();
                 (Decision::SetVoters(result), writes)
             }
+            Self::BeginAbsence(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::BeginAbsence(result), writes)
+            }
+            Self::EndAbsence(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::EndAbsence(result), writes)
+            }
             Self::SetSecret(outcome) => {
                 let (result, writes) = outcome.into_parts();
                 (Decision::SetSecret(result), writes)
@@ -348,6 +382,10 @@ pub enum Decision {
     UpdateMember(Result<(), UpdateMemberRejection>),
     /// Naming the members that vote, which may have changed nothing.
     SetVoters(Result<(), SetVotersRejection>),
+    /// Recording a member as absent: the absence.
+    BeginAbsence(Result<AbsenceId, BeginAbsenceRejection>),
+    /// Recording a member as back.
+    EndAbsence(Result<(), EndAbsenceRejection>),
     /// Setting a Space secret: the version the value has, one more than the name's latest,
     /// starting at one.
     SetSecret(Result<u64, SetSecretRejection>),

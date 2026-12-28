@@ -41,7 +41,7 @@ async fn founder_second_and_witness() -> (Mesh, Node, Node, Arc<SpaceStore>, tem
     space::join_as_witness(&mesh, &first, home.path(), "witness").await;
     let opened = SpaceStore::open(space::paths(home.path())).await.unwrap();
     let link = mesh.link(opened.member().node);
-    let witness = opened.serve(link).await.unwrap();
+    let witness = opened.serve(link, runtime_clock()).await.unwrap();
     second.follows(&first).await;
     (mesh, first, second, witness, home)
 }

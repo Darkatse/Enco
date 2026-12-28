@@ -12,8 +12,6 @@ impl SessionActor {
             action,
             deliveries,
         } = self.resolve(returned).await?;
-        // The Scheduler reads the schedules again once a change to them is committed.
-        let changes_schedules = matches!(action, Some(CallAction::Schedule(_)));
         let settled = EntryBody::ToolCallSettled {
             call,
             result,
@@ -21,12 +19,7 @@ impl SessionActor {
         };
         let committed = self.commit_checked(vec![settled], None, deliveries).await?;
         match committed {
-            CommitOutcome::Committed => {
-                if changes_schedules {
-                    self.deps.scheduler.changed.notify_one();
-                }
-                Ok(())
-            }
+            CommitOutcome::Committed => Ok(()),
             CommitOutcome::Rejected(reason) => self.reject_settlement(call, reason).await,
         }
     }

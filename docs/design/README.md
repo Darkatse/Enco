@@ -74,7 +74,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 
 ### 自动机制只做有证据的事
 
-决定交给掌握证据的一方：宿主看得到 trap 与契约违规，Agent 看得到任务是否完成，主人拥有权限。代际的回退与撤销按这条分担；宿主切换、采纳外来代码时的扩权与接管，由主人确认。
+决定交给掌握证据的一方：宿主看得到 trap 与契约违规，Agent 看得到任务是否完成，主人拥有权限。代际的回退与撤销按这条分担；宿主切换与采纳外来代码时的扩权由主人确认；接管由主人确认，或在能够证明原来的持有者已经停下时自动进行。
 
 ### 概念少而一致
 
@@ -95,9 +95,9 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | Host | 节点提供的机制：fs、exec、http、连接、定时、状态、blob、检索索引 |
 | Node | Space 的一个成员，运行着 Enco：完整节点与 Edge 节点有内核及其 Host，见证者只有控制平面的副本 |
 | Space | 主人全部节点的集合；控制平面（成员、根目录、期望状态、Binding）由共识维护 |
-| Binding | `key → (node, epoch)`，单写者资源的所有权：一棵树是粘滞所有权，记在它的根上；渠道是租约 |
+| Binding | `key → (node, epoch)`，单写者资源的所有权，按租约持有：一棵树的记在它的根上，渠道的记在账号上 |
 
-其余固定的词：Inbox、Run、Attempt、Entry、Transcript、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、树（一个根连同它下面的全部子 Session）、持有者（Holder，执行一棵树的节点）、任（hold，一个持有者连续持有一棵树的一段，epoch 说的是第几任）、漫游（roam，一棵树换到别的节点继续）、接管（takeover，持有者够不着时，主人让另一个节点接着它的树）、主线与分叉（fork，接管之后旧的持有者多写的那一段，不在主线上）、副本（copy，别的节点持有的树在本节点的一份）、转送（forwarding，接纳了一条输入的节点把它交给持有者）、工作目录、主人上下文（OwnerContext）、常驻说明、角色说明、节点的 README、节点的介绍（introduction，一个节点替别处的 Session 做事之前，先说自己是一台怎样的机器）；草稿、基准、追上、落后；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Secret（密钥）、密钥库；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；Member（成员）、Ticket（票据）、link（两个成员之间的那一条，渠道的才叫连接）、Relay（中继）；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）；出厂代码写明是本宿主的还是另一个宿主的，本节点自己的登记写成节点名加序号（"mac:3"）。
+其余固定的词：Inbox、Run、Attempt、Entry、Transcript、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、树（一个根连同它下面的全部子 Session）、持有者（Holder，执行一棵树的节点）、任（hold，一个持有者连续持有一棵树的一段，epoch 说的是第几任）、漫游（roam，一棵树换到别的节点继续）、接管（takeover，持有者够不着时，另一个节点接着它的树，由主人确认，或在它断开期满之后自动进行）、租约（lease，一个节点承诺只在得到控制平面确认之后的一段时间里写它持有的东西）、断开（absence，控制平面记下的一次听不到某个节点，回来时由它自己了结）、常驻的节点与会离线的节点（always on、often offline，由主人写明）、投票的节点、见证者（witness，只投票的成员）、主线与分叉（fork，接管之后旧的持有者多写的那一段，不在主线上）、副本（copy，别的节点持有的树在本节点的一份）、转送（forwarding，接纳了一条输入的节点把它交给持有者）、工作目录、主人上下文（OwnerContext）、常驻说明、角色说明、节点的 README、节点的介绍（introduction，一个节点替别处的 Session 做事之前，先说自己是一台怎样的机器）；草稿、基准、追上、落后；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Secret（密钥）、密钥库；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；Member（成员）、Ticket（票据）、link（两个成员之间的那一条，渠道的才叫连接）、Relay（中继）；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）；出厂代码写明是本宿主的还是另一个宿主的，本节点自己的登记写成节点名加序号（"mac:3"）。
 
 扩展只有两种形态：
 
@@ -116,7 +116,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | home 中各单元的基准 | home 的归属者（宿主的 `development`） | 登记与跟随 |
 | 本节点自己的密钥，本节点打得开的那一组值 | 密钥库（宿主） | 发布 |
 | 定时 | Session actor；Scheduler 只读它，产出提醒 | Round |
-| 成员（是哪一种、钥匙、怎样够着、常驻还是会离线、是否投票或已移除）、根目录与根的归档、已登记的意图、Space 的密钥、记忆、Binding 与租约 | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
+| 成员（是哪一种、钥匙、怎样够着、常驻还是会离线、是否投票或已移除）与它们的断开记录、根目录与根的归档、已登记的意图、Space 的密钥、记忆、Binding | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
 
 路由只有五条规则：
 
@@ -180,7 +180,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | [插件](plugins.md) | 边界与契约、参数 schema、插件只响应调用、Store、命名与身份、接线与准入、外部的映射与定本、配置与密钥、原生能力 |
 | [渠道](channels.md) | 连接 actor、事件的转移、投递的结算 |
 | [记忆](memory.md) | 由控制平面排序的权威与各节点的派生索引、索引提名而权威裁决、相关性过滤 |
-| [多节点](space.md) | CP、控制平面、节点的输入与亲和、成员的身份、加入与移除、link 与中继、粘滞所有权与租约、invoke 与 roam、两种同步、移动端 |
+| [多节点](space.md) | CP、控制平面、节点的输入与亲和、成员的身份、加入与移除、link 与中继、租约与断开、invoke、漫游与接管、两种同步、移动端 |
 | [工程](engineering.md) | crate 边界、错误、禁止的结构、常量、构建、固定的工具链与文档门禁 |
 | [验证](verification.md) | 测试哲学、计时器、门禁、评测 |
 

@@ -5,19 +5,20 @@
 //! is of the tree and takes it over. Whichever way it came, the node that holds the tree then reads
 //! where it was.
 use super::{
-    FullNodeStore, StoreError,
-    control::{self, members},
+    FullNodeStore, StoreError, accept,
+    control::{self, absences, members},
     exchange::ASK_AGAIN_PAUSE,
     session_exchange::{HoldQuestion, TreeProfiles},
     sessions, tree_commits,
 };
 use crate::link::is_connected;
 use enco_core::{
-    ArrivalCause, CommandId, Epoch, HolderChangeCause, NodeId, RoamFailure, RoamObstacle, SessionId,
+    ArrivalCause, CommandId, Epoch, HolderChangeCause, NodeId, RoamFailure, RoamObstacle,
+    SessionId, TakeoverBy,
 };
 use enco_kernel::{
     Arrival, BeforeTakeover, ControlError, HolderChangeOutcome, Missing, MissingNode,
-    SessionArchived, SubmitError, Unavailable,
+    SessionArchived, Store, SubmitError, Unavailable,
 };
 use enco_space::{ChangeHolderRejection, CommandBody};
 use rusqlite::Connection;
@@ -55,12 +56,16 @@ pub(super) fn arrival(
     };
     let cause = match &change.cause {
         HolderChangeCause::Roam { by } => ArrivalCause::Roam { by: by.clone() },
-        HolderChangeCause::Takeover => {
+        HolderChangeCause::Takeover { by } => {
             // The holder before is out of reach, whichever node the Log was last written at.
             let before = holder_in(Epoch(change.binding.epoch.0 - 1))?;
             ArrivalCause::Takeover {
                 holder: members::node_ref(connection, before)?,
                 removed: members::holder(connection, before)?.removed,
+                absent_since: match by {
+                    TakeoverBy::Owner => None,
+                    TakeoverBy::Absence { absence } => Some(absences::since(connection, *absence)?),
+                },
             }
         }
     };
@@ -73,8 +78,8 @@ pub(super) fn arrival(
 /// How the tree of `root` stands for being taken over by this node, whose copy first takes what
 /// more of it the connected members have.
 ///
-/// It takes nothing when this node holds the tree, or is connected with the one that does. Either
-/// may come to be so while it takes some, and that is the answer then.
+/// It takes nothing when this node holds the tree, or the tree can come by itself. Either may come
+/// to be so while it takes some, and that is the answer then.
 pub(super) async fn prepare_takeover(
     store: &FullNodeStore,
     root: SessionId,
@@ -91,11 +96,14 @@ pub(super) async fn prepare_takeover(
             holder,
             until,
         },
-        here_or_connected => here_or_connected,
+        here_or_comes => here_or_comes,
     })
 }
 
 /// How the tree of `root` stands now for being taken over by this node.
+///
+/// A tree can come by itself from a node that is connected with this one, unless that node is
+/// absent: the control plane does not confirm it, so it goes nowhere.
 async fn before_takeover(
     store: &FullNodeStore,
     root: SessionId,
@@ -107,7 +115,8 @@ async fn before_takeover(
             return Ok(BeforeTakeover::Here);
         }
         let holder = members::holder(connection, binding.node)?;
-        if is_connected(&links, binding.node) {
+        let is_absent = absences::of(connection, binding.node)?.is_some();
+        if is_connected(&links, binding.node) && !is_absent {
             return Ok(BeforeTakeover::Connected(holder.name));
         }
         Ok(BeforeTakeover::Ready {
@@ -119,23 +128,28 @@ async fn before_takeover(
     store.database.read(read).await
 }
 
-/// Have the control plane give the tree of `root` to this node, unless the hold `held` has ended.
+/// Have the control plane give the tree of `root` to this node, which `by` allows, unless the hold
+/// `held` has ended or the node that holds the tree is back.
 pub(super) async fn take_over(
     store: &FullNodeStore,
     root: SessionId,
     held: Epoch,
+    by: TakeoverBy,
 ) -> Result<Result<(), SessionArchived>, SubmitError> {
     let body = CommandBody::ChangeHolder {
         root,
         held,
         to: store.member().node,
-        cause: HolderChangeCause::Takeover,
+        cause: HolderChangeCause::Takeover { by },
     };
     let decided = move |connection: &Connection, command| {
         Ok(
             match control::change_holder_decision(connection, command)? {
-                // That hold has ended, by this command or by one before it.
-                Some(Ok(()) | Err(ChangeHolderRejection::AnotherHold)) => Ok(()),
+                // That hold has ended, by this command or by one before it, or its node is back.
+                Some(
+                    Ok(())
+                    | Err(ChangeHolderRejection::AnotherHold | ChangeHolderRejection::HolderBack),
+                ) => Ok(()),
                 Some(Err(ChangeHolderRejection::Archived)) => {
                     let root = sessions::recorded(connection, root)?;
                     Err(SessionArchived::here(root.reference()))
@@ -183,16 +197,21 @@ pub(super) async fn prepare_holder(
 }
 
 /// Wait until `to` has every commit to the tree of `root`, and every input that waits here for it.
+///
+/// It asks for them as any node that keeps a copy does.
 async fn complete_copy(
     store: &FullNodeStore,
     root: SessionId,
     to: NodeId,
 ) -> Result<(), StoreError> {
-    let last = move |connection: &_| tree_commits::last(connection, root);
-    if let Some(end) = store.database.read(last).await? {
-        store.sessions.until_copied(to, root, end).await;
-    }
-    store.forwarding.bring_inputs(to, root).await
+    let here = move |connection: &_| {
+        let waiting = accept::waiting_inputs(connection, root, None, Some(to))?;
+        let input = waiting.last().map(|(number, _)| *number);
+        Ok((tree_commits::last(connection, root)?, input))
+    };
+    let (end, input) = store.database.read(here).await?;
+    store.sessions.until_copied(to, root, end, input).await;
+    Ok(())
 }
 
 /// What stands in the way now of the tree of `root`, which uses `profiles`, going to `to`; none
@@ -213,10 +232,14 @@ pub(super) async fn obstacle(
     if !is_connected(&links, to) {
         return Ok(Some(RoamObstacle::NotConnected));
     }
+    // The node itself may not know so yet.
+    if store.space.applied_nodes().absent.contains_key(&to) {
+        return Ok(Some(RoamObstacle::OutOfContact));
+    }
     let question = HoldQuestion { root, profiles };
     let asked = store.sessions.ask_if_it_can_hold(to, &question);
     Ok(match tokio::time::timeout(HOLD_ANSWER_WAIT, asked).await {
-        Ok(Ok(obstacle)) => obstacle,
+        Ok(Ok(obstacle)) => obstacle.map(RoamObstacle::CannotHold),
         // One that gives no answer is as good as not connected.
         Ok(Err(_)) | Err(_) => Some(RoamObstacle::NotConnected),
     })
@@ -288,7 +311,9 @@ fn outcome(
         // Only a full node is asked to hold a tree, so it was removed since.
         Some(Err(ChangeHolderRejection::NotFullNode)) => RoamObstacle::NotMember.into(),
         Some(Err(
-            rejected @ (ChangeHolderRejection::UnknownRoot | ChangeHolderRejection::HoldsAlready),
+            rejected @ (ChangeHolderRejection::UnknownRoot
+            | ChangeHolderRejection::HoldsAlready
+            | ChangeHolderRejection::HolderBack),
         )) => {
             return Err(StoreError::backend(format!(
                 "the tree this node holds was not given to another: {rejected:?}"

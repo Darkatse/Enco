@@ -1,14 +1,17 @@
+mod contact_notices;
 mod following;
 mod input;
 mod lifecycle;
 mod overview;
 mod serving;
+mod succession;
 mod takeover;
 pub use input::RoamRequested;
 pub use lifecycle::{ConversationRoot, Halted, RootOnly};
 pub use overview::{
     ContextUsage, LastRequest, NoReplyModel, ReplyModel, RunOverview, RunState, SessionOverview,
 };
+pub use succession::HolderAbsence;
 pub use takeover::Takeover;
 
 use crate::{
@@ -45,8 +48,8 @@ pub struct KernelDeps {
 /// Single-node execution owner. Sessions serialize their own Log writes.
 pub struct Kernel {
     scheduler: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// The task that follows what changes in the store.
-    following: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The tasks that act on what changes in the store.
+    following: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     pub(crate) deps: Arc<SessionDeps>,
 }
 
@@ -75,6 +78,8 @@ pub struct SessionStatus {
     /// Where it runs, with what its actor is doing when that is here.
     #[serde(flatten)]
     pub place: Place<ActorState>,
+    /// How the node that holds it is absent; none while it is there, or is this node.
+    pub holder_absence: Option<HolderAbsence>,
 }
 
 /// What a Session's actor on this node is doing now: one of these, the first that holds.
@@ -260,7 +265,7 @@ impl Kernel {
         let inputs = deps.store.inbox_changes();
         let kernel = Self {
             scheduler: Mutex::new(None),
-            following: Mutex::new(None),
+            following: Mutex::new(Vec::new()),
             deps: Arc::new(SessionDeps {
                 home: deps.home,
                 machine: deps.machine,
@@ -272,11 +277,15 @@ impl Kernel {
                 shutdown: CancellationToken::new(),
                 trees: HeldTrees::default(),
                 slots: Arc::default(),
-                scheduler: crate::scheduler::SchedulerLink::default(),
+                scheduler_stopped: Mutex::default(),
             }),
         };
         kernel.deps.update_actors().await?;
-        *lock(&kernel.following) = Some(following::start(kernel.deps.clone(), inputs, applied));
+        *lock(&kernel.following) = vec![
+            following::start(kernel.deps.clone(), inputs, applied),
+            succession::start(kernel.deps.clone()),
+            contact_notices::start(kernel.deps.clone()),
+        ];
         *lock(&kernel.scheduler) = Some(crate::scheduler::start(kernel.deps.clone()));
         Ok(kernel)
     }
@@ -407,10 +416,13 @@ impl Kernel {
     /// Every Session this node knows, archived ones included, in name order: those it holds, and
     /// its copies of those that other nodes hold.
     pub async fn sessions(&self) -> Result<Vec<SessionStatus>, KernelError> {
-        let known = self.deps.store.sessions().await?.into_iter();
+        let known = self.deps.store.sessions().await?;
+        let absences = self.holder_absences(&known).await?;
         let mut sessions: Vec<_> = known
+            .into_iter()
             .map(|KnownSession { session, elsewhere }| SessionStatus {
                 place: self.place(&session, elsewhere),
+                holder_absence: absences.get(&session.root).cloned(),
                 session,
             })
             .collect();
@@ -460,13 +472,13 @@ impl Kernel {
         {
             failure = Some(KernelError::TaskFailed(format!("Scheduler: {error}")));
         }
-        let following = lock(&self.following).take();
-        if let Some(task) = following
-            && let Err(error) = task.await
-        {
-            failure = Some(KernelError::TaskFailed(format!(
-                "following the store: {error}"
-            )));
+        let following = std::mem::take(&mut *lock(&self.following));
+        for task in following {
+            if let Err(error) = task.await {
+                failure = Some(KernelError::TaskFailed(format!(
+                    "following the store: {error}"
+                )));
+            }
         }
         match failure {
             Some(error) => Err(error),

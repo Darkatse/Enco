@@ -6,6 +6,8 @@
 Durable vocabulary shared by the kernel, host and local protocol.
 
 - module `code` — Stable failure codes shared with WIT plugins.
+- struct `Absence` — One time that a node was out of contact with the rest of its Space.
+- struct `AbsenceId` — Which absence one is: the node that was away, and how many times it had been by then, this one included.
 - struct `ActiveCode` — The registered behavior a Round ran with: the active configuration, the configuration of the node it ran on, and each running plugin's code.
 - struct `Addresses` — Where the other members can dial a node directly: socket addresses that share one port in each address family; none when they cannot.
 - struct `Archive` — An archive as it was recorded: every halt it brings follows from it.
@@ -28,6 +30,8 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `CommandId` — Identity of one command to the control plane; every node finds its decision by it.
 - enum `CommandOn` — What a command acts on, which decides when it takes effect.
 - struct `Configuration` — The content of one configuration file, `config.toml` or a node's `node/config.toml`.
+- enum `ContactChange` — What became of a node's contact with the rest of the Space.
+- struct `ContactNotice` — What a root is told of a node's contact with the rest of the Space.
 - struct `ContentHash` — BLAKE3 address of immutable bytes, encoded as lowercase hexadecimal.
 - struct `ContextPlan` — The complete request plan, recorded by content address before sending.
 - struct `Creation` — What the authority over a Session's name records when it creates the Session: its identity and where it starts.
@@ -63,6 +67,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `GenerationId` — A plugin generation's identity: the registration that gave the plugin settings, and the plugin.
 - struct `Halt` — A stop of a whole Session subtree.
 - enum `Health` — How a generation fares on one node; another node may judge the same content differently.
+- enum `HoldObstacle` — What keeps a node from going on with a tree, as the node itself says.
 - enum `HolderChangeCause` — Why a tree changed its holder.
 - struct `Home` — The Enco home of a node: an absolute UTF-8 directory path.
 - struct `IdentityKey` — The public half of the key pair a member proves itself with on a connection, as text.
@@ -173,6 +178,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `Statement` — What a memory says: a nonempty text of bounded length, with no whitespace around it.
 - enum `StopReason` — Provider-reported completion boundary.
 - struct `StoredOutcome` — An `Outcome` as the settlement of the call records it: the text the model reads, and what is long by address, in the store of the node that has it.
+- enum `TakeoverBy` — What allows a tree to be taken over from the node that holds it.
 - struct `TextTooLong` — A text longer than a registration carries.
 - struct `ToolCall` — A proposed invocation; arguments are normalized only when dispatched.
 - enum `ToolCode` — The code behind a tool call: a plugin's, or the host's own.
@@ -208,6 +214,69 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - const `REASON_PLACEHOLDER` — Reserved marker in suggested calls; it is never an acceptable registration reason.
 
 Re-exports `chrono::DateTime`, `chrono::FixedOffset`, `chrono::Utc`, `chrono_tz::Tz`.
+
+## struct `Absence`
+
+`src/absence.rs`
+
+```rust
+pub struct Absence {
+    pub since: chrono::DateTime<chrono::Utc>,
+    pub back_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+```
+
+One time that a node was out of contact with the rest of its Space.
+
+The record stays once the node is back: it says since when a tree that was taken over had no
+one, and which absence a Session was told of.
+
+- `since` — Since when nothing was heard from the node, by the clock of the node that noticed.
+- `back_at` — When the node was back, by its own clock; none while it is not.
+
+Implements:
+
+```rust
+impl Clone for Absence
+impl Debug for Absence
+impl<'de> Deserialize<'de> for Absence
+impl Eq for Absence
+impl Hash for Absence
+impl PartialEq for Absence
+impl Serialize for Absence
+```
+
+## struct `AbsenceId`
+
+`src/absence.rs`
+
+```rust
+pub struct AbsenceId {
+    pub node: crate::NodeId,
+    pub number: u64,
+}
+```
+
+Which absence one is: the node that was away, and how many times it had been by then, this one
+included.
+
+- `node` — The node that was away.
+- `number` — Which of its absences this is, counted from one.
+
+Implements:
+
+```rust
+impl Clone for AbsenceId
+impl Copy for AbsenceId
+impl Debug for AbsenceId
+impl<'de> Deserialize<'de> for AbsenceId
+impl Eq for AbsenceId
+impl Hash for AbsenceId
+impl Ord for AbsenceId
+impl PartialEq for AbsenceId
+impl PartialOrd for AbsenceId
+impl Serialize for AbsenceId
+```
 
 ## struct `ActiveCode`
 
@@ -433,6 +502,7 @@ pub enum ArrivalCause {
     Takeover {
         holder: crate::NodeRef,
         removed: bool,
+        absent_since: Option<crate::DateTime<crate::Utc>>,
     },
 }
 ```
@@ -441,12 +511,14 @@ Why a Session goes on at another node than the one its Log was last written at.
 
 - `Roam` — Its root went there, and every Session under it went along.
   - `by` — The root, when it decided to go; absent when the owner asked it to.
-- `Takeover` — The owner had the tree taken over there.
+- `Takeover` — The tree was taken over there.
 
   Whatever the node that held it had done and the other had not received is missing before
   this.
   - `holder` — The node the tree was taken over from.
   - `removed` — Whether that node was no member of the Space any more.
+  - `absent_since` — Since when that node was out of contact, where that alone had the tree taken over; none
+    where the owner did.
 
 Implements:
 
@@ -1071,6 +1143,71 @@ impl Eq for Configuration
 impl Hash for Configuration
 impl PartialEq for Configuration
 impl Serialize for Configuration
+```
+
+## enum `ContactChange`
+
+`src/absence.rs`
+
+```rust
+pub enum ContactChange {
+    Gone {
+        since: chrono::DateTime<chrono::Utc>,
+        only_votes: bool,
+    },
+    Lost {
+        at: chrono::DateTime<chrono::Utc>,
+    },
+    Back,
+}
+```
+
+What became of a node's contact with the rest of the Space.
+
+- `Gone` — It was lost, and has been for so long that the owner may want to know. The other nodes say
+  so.
+  - `since` — Since when nothing was heard from the node.
+  - `only_votes` — Whether the node only votes, so that no work waits on it.
+- `Lost` — It was lost while the root was on the node, which says so itself.
+  - `at` — When.
+- `Back` — It is back, after the root was told that it was lost.
+
+Implements:
+
+```rust
+impl Clone for ContactChange
+impl Debug for ContactChange
+impl<'de> Deserialize<'de> for ContactChange
+impl Eq for ContactChange
+impl PartialEq for ContactChange
+impl Serialize for ContactChange
+```
+
+## struct `ContactNotice`
+
+`src/absence.rs`
+
+```rust
+pub struct ContactNotice {
+    pub node: crate::NodeRef,
+    pub change: ContactChange,
+}
+```
+
+What a root is told of a node's contact with the rest of the Space.
+
+- `node` — The node whose contact changed, under the name it had then.
+- `change` — What became of its contact.
+
+Implements:
+
+```rust
+impl Clone for ContactNotice
+impl Debug for ContactNotice
+impl<'de> Deserialize<'de> for ContactNotice
+impl Eq for ContactNotice
+impl PartialEq for ContactNotice
+impl Serialize for ContactNotice
 ```
 
 ## struct `ContentHash`
@@ -1900,6 +2037,21 @@ A deduplicated input delivered through the Inbox.
 - `body` — Content that needs a Session Run.
 - `received_at` — Reception time for display, not Inbox ordering.
 
+### `Event::canonical_message`
+
+`src/event/message.rs`
+
+```rust
+pub fn canonical_message(&self) -> Message
+```
+
+The sole mapping from input to a model message: its own text, quoted pictures, then its own
+pictures.
+
+The composer narrates the circumstances, such as arrival and planned times. Input without
+text, such as a photo alone or a backtrack, has no text part; nor has one whose text is
+blank, which says nothing and which some services refuse.
+
 ### `Event::blobs`
 
 ```rust
@@ -1957,19 +2109,6 @@ pub fn reply_destination(&self) -> Option<ReplyDestination>
 
 The destination selected by this input, absent when it does not ask for a reply.
 
-### `Event::canonical_message`
-
-```rust
-pub fn canonical_message(&self) -> Message
-```
-
-The sole mapping from input to a model message: its own text, quoted pictures, then its own
-pictures.
-
-The composer narrates the circumstances, such as arrival and planned times. Input without
-text, such as a photo alone or a backtrack, has no text part; nor has one whose text is
-blank, which says nothing and which some services refuse.
-
 Implements:
 
 ```rust
@@ -2011,6 +2150,10 @@ pub enum EventBody {
         end: crate::RunEnd,
     },
     Fork(crate::ForkNotice),
+    WorkCutOff {
+        on: crate::NodeRef,
+    },
+    Contact(crate::ContactNotice),
     Compact,
     Halt(Halt),
     SetProfile {
@@ -2053,6 +2196,10 @@ Input to a Session, consumed in Inbox order.
 - `ChildRunEnded` — A child's Run that ended without completing.
   - `end` — Recorded terminal result, distinct from the child's own words.
 - `Fork` — What the tree's former holder had done that is not in the Logs.
+- `WorkCutOff` — The Session's work was cut off, for its node was away until another went on with the tree,
+  and no one has asked for anything new.
+  - `on` — The node it was working on.
+- `Contact` — A node of the Space lost contact with the rest, or has it again.
 - `Compact` — The owner asked for the conversation to be compacted before the next Run's reply.
 - `Halt` — A command stopping this Session's subtree without moving its reply destination.
 - `SetProfile` — The owner selected the profile the Session uses from its next Round.
@@ -2206,6 +2353,34 @@ The identity that `halt`, which halts the subtree under `top`, has at `session`:
 Whoever gives a Session of the subtree the halt derives the same identity, so the Inbox
 accepts it once however often it is given.
 
+### `EventId::of_absence`
+
+```rust
+pub fn of_absence(absence: crate::AbsenceId, session: SessionId) -> Self
+```
+
+The identity of what `session` is told of a node that is gone in `absence`.
+
+Every node that tells it derives the same identity, so the Inbox accepts it once.
+
+### `EventId::of_lost_contact`
+
+```rust
+pub fn of_lost_contact(node: NodeId, since: crate::DateTime<crate::Utc>, session: SessionId) -> Self
+```
+
+The identity of what `session` is told on `node` itself, which is out of contact `since`
+then.
+
+### `EventId::once_back`
+
+```rust
+pub fn once_back(self) -> Self
+```
+
+The identity of what the same Session is told once the node is back that this one says is
+away.
+
 Implements:
 
 ```rust
@@ -2247,6 +2422,7 @@ pub enum EventSource {
     Parent,
     Child(crate::SessionRef),
     FormerHolder(crate::NodeRef),
+    Enco,
 }
 ```
 
@@ -2270,6 +2446,8 @@ The producer of an Inbox input.
   this Session's own archive, whoever asked for it.
 - `Child` — A child Session's report, with its fixed identity and full name.
 - `FormerHolder` — The node that held the tree before another took it over.
+- `Enco` — Enco itself, which writes to a Session when something happened around it that no one else
+  would tell it of.
 
 Implements:
 
@@ -2742,6 +2920,39 @@ impl PartialEq for Health
 impl Serialize for Health
 ```
 
+## enum `HoldObstacle`
+
+`src/roam.rs`
+
+```rust
+pub enum HoldObstacle {
+    NoReplyModel {
+        session: crate::SessionName,
+        profile: crate::ProfileName,
+    },
+    CopyStopped,
+}
+```
+
+What keeps a node from going on with a tree, as the node itself says.
+
+- `NoReplyModel` — It can use none of the reply models of a profile that the tree uses.
+  - `session` — A Session of the tree that uses the profile.
+  - `profile` — The profile none of whose reply models can be used there.
+- `CopyStopped` — Its copy of the tree stopped, until Enco restarts there.
+
+Implements:
+
+```rust
+impl Clone for HoldObstacle
+impl Debug for HoldObstacle
+impl<'de> Deserialize<'de> for HoldObstacle
+impl Eq for HoldObstacle
+impl From<HoldObstacle> for RoamObstacle
+impl PartialEq for HoldObstacle
+impl Serialize for HoldObstacle
+```
+
 ## enum `HolderChangeCause`
 
 `src/roam.rs`
@@ -2751,7 +2962,9 @@ pub enum HolderChangeCause {
     Roam {
         by: Option<crate::SessionRef>,
     },
-    Takeover,
+    Takeover {
+        by: TakeoverBy,
+    },
 }
 ```
 
@@ -2759,7 +2972,8 @@ Why a tree changed its holder.
 
 - `Roam` — Its root went to another node, and every Session under it went along.
   - `by` — The root, when it decided to go; absent when the owner asked it to.
-- `Takeover` — The owner had another node take the tree over, for the one that held it was out of reach.
+- `Takeover` — Another node took the tree over, for the one that held it was out of reach.
+  - `by` — What allowed it.
 
 Implements:
 
@@ -5639,15 +5853,12 @@ impl Serialize for RoamFailure
 pub enum RoamObstacle {
     NotMember,
     NotConnected,
-    NoReplyModel {
-        session: crate::SessionName,
-        profile: crate::ProfileName,
-    },
-    CopyStopped,
+    OutOfContact,
     ControlPlaneOutOfReach {
         nodes: Vec<crate::NodeName>,
     },
     ControlPlaneStopped,
+    CannotHold(HoldObstacle),
 }
 ```
 
@@ -5655,14 +5866,13 @@ What stands in the way of a tree that is to go to another node.
 
 - `NotMember` — The other node is no member of the Space.
 - `NotConnected` — The node that holds the tree is not connected with the other.
-- `NoReplyModel` — The other node can use none of the reply models of a profile that the tree uses.
-  - `session` — A Session of the tree that uses the profile.
-  - `profile` — The profile none of whose reply models can be used there.
-- `CopyStopped` — The other node's copy of the tree stopped, until Enco restarts there.
+- `OutOfContact` — The other node is out of contact with the rest of the Space, so nothing it did would be
+  recorded.
 - `ControlPlaneOutOfReach` — The node that holds the tree is not connected with nodes that it takes to record where the
   tree goes.
   - `nodes` — The nodes it is not connected with, at least one.
 - `ControlPlaneStopped` — The control plane stopped on the node that holds the tree, until Enco restarts there.
+- `CannotHold` — The other node could not go on with the tree.
 
 Implements:
 
@@ -5671,6 +5881,7 @@ impl Clone for RoamObstacle
 impl Debug for RoamObstacle
 impl<'de> Deserialize<'de> for RoamObstacle
 impl Eq for RoamObstacle
+impl From<HoldObstacle> for RoamObstacle
 impl From<RoamObstacle> for RoamFailure
 impl PartialEq for RoamObstacle
 impl Serialize for RoamObstacle
@@ -6850,6 +7061,38 @@ impl Debug for StoredOutcome
 impl<'de> Deserialize<'de> for StoredOutcome
 impl PartialEq for StoredOutcome
 impl Serialize for StoredOutcome
+```
+
+## enum `TakeoverBy`
+
+`src/roam.rs`
+
+```rust
+pub enum TakeoverBy {
+    Owner,
+    Absence {
+        absence: crate::AbsenceId,
+    },
+}
+```
+
+What allows a tree to be taken over from the node that holds it.
+
+- `Owner` — The owner confirmed it. That node may be going on with the tree all the while.
+- `Absence` — That node was away for so long that it goes on with nothing any more.
+  - `absence` — The absence, which had not ended.
+
+Implements:
+
+```rust
+impl Clone for TakeoverBy
+impl Copy for TakeoverBy
+impl Debug for TakeoverBy
+impl<'de> Deserialize<'de> for TakeoverBy
+impl Eq for TakeoverBy
+impl Hash for TakeoverBy
+impl PartialEq for TakeoverBy
+impl Serialize for TakeoverBy
 ```
 
 ## struct `TextTooLong`

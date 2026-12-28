@@ -1,5 +1,6 @@
 use super::*;
 mod channel;
+mod contact;
 mod delegation;
 mod images;
 mod instructions;
@@ -64,6 +65,7 @@ fn input() -> ComposeInput {
             instructions: None,
             memories: vec![],
         }),
+        lost_contact: None,
         profile_instructions: None,
         omitted: vec![],
         tools: vec![],

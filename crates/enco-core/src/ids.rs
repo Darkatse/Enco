@@ -159,6 +159,42 @@ impl EventId {
     }
 }
 
+impl EventId {
+    /// The identity of what `session` is told of a node that is gone in `absence`.
+    ///
+    /// Every node that tells it derives the same identity, so the Inbox accepts it once.
+    pub fn of_absence(absence: crate::AbsenceId, session: SessionId) -> Self {
+        let mut hasher = blake3::Hasher::new_derive_key("enco event: an absence, told to a root");
+        hasher.update(&absence.node.0.to_bytes());
+        hasher.update(&absence.number.to_le_bytes());
+        hasher.update(&session.0.to_bytes());
+        Self(derived(&hasher))
+    }
+
+    /// The identity of what `session` is told on `node` itself, which is out of contact `since`
+    /// then.
+    pub fn of_lost_contact(
+        node: NodeId,
+        since: crate::DateTime<crate::Utc>,
+        session: SessionId,
+    ) -> Self {
+        let mut hasher =
+            blake3::Hasher::new_derive_key("enco event: contact lost, told on the node");
+        hasher.update(&node.0.to_bytes());
+        hasher.update(&since.timestamp_micros().to_le_bytes());
+        hasher.update(&session.0.to_bytes());
+        Self(derived(&hasher))
+    }
+
+    /// The identity of what the same Session is told once the node is back that this one says is
+    /// away.
+    pub fn once_back(self) -> Self {
+        let mut hasher = blake3::Hasher::new_derive_key("enco event: a node is back");
+        hasher.update(&self.0.to_bytes());
+        Self(derived(&hasher))
+    }
+}
+
 impl RoundId {
     /// The full Round identity used to seed deterministic composition randomness.
     pub fn as_u128(self) -> u128 {

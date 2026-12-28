@@ -20,10 +20,9 @@ impl Connection {
             Err(receipt) => return self.receipt(state, key, receipt).await,
         };
         let overview = self.kernel.session_overview(session).await?;
-        let node = self.kernel.status().await?;
-        let mut lines = self.session_lines(&overview, node.timezone);
+        let mut lines = self.session_lines(&overview);
         if kind.private() {
-            lines.extend(self.node_overview.lines(&node));
+            lines.extend(self.node_overview.lines().await?);
         }
         let receipt = conversation::with_notice(notice, &lines.join("\n"));
         self.receipt(state, key, receipt).await
@@ -31,8 +30,8 @@ impl Connection {
 
     /// A Session as `overview` has it. One that another node holds has no model and no Run to show
     /// here, and says where it is instead.
-    fn session_lines(&self, overview: &SessionOverview, timezone: Tz) -> Vec<String> {
-        let session = &overview.session;
+    fn session_lines(&self, overview: &SessionOverview) -> Vec<String> {
+        let (session, timezone) = (&overview.session, self.node_overview.timezone());
         let named = format!("{} · profile {}", session.name, session.profile);
         let mut dir = format!("Working directory: {}", session.working_dir.path_str());
         match overview.children {
@@ -54,7 +53,8 @@ impl Connection {
             }
             Place::Elsewhere(elsewhere) => {
                 let node = &self.node_overview;
-                let whereabouts = node.whereabouts(session, elsewhere, timezone);
+                let whereabouts =
+                    node.whereabouts(session, elsewhere, overview.holder_absence.as_ref());
                 vec![
                     format!("{named} · {whereabouts}"),
                     context_line(&overview.context, None),

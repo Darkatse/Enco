@@ -191,7 +191,6 @@ impl Kernel {
         };
         let command = self.command(owner, EventBody::CancelSchedule { schedule });
         let accepted = self.accept(std::slice::from_ref(&command), None).await?;
-        self.deps.scheduler.changed.notify_one();
         if accepted[0].refused() {
             // Cancelled, reminded for the last time, or archived since it was read.
             return Ok(None);
@@ -236,7 +235,7 @@ impl Kernel {
             safe_mode,
             profiles: view.config.kernel.profiles.keys().cloned().collect(),
             sessions,
-            scheduler_stopped: lock(&self.deps.scheduler.stopped).clone(),
+            scheduler_stopped: lock(&self.deps.scheduler_stopped).clone(),
         })
     }
 

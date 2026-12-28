@@ -45,10 +45,13 @@ pub(super) async fn decide(
         Some(RoamObstacle::NotConnected) => {
             format!("You cannot get to `{there}` now: `{here}` is not connected with it.")
         }
-        Some(RoamObstacle::NoReplyModel {
+        Some(RoamObstacle::OutOfContact) => format!(
+            "You cannot go to `{there}` now: it is itself out of contact with the rest of your Space."
+        ),
+        Some(RoamObstacle::CannotHold(HoldObstacle::NoReplyModel {
             session: unable,
             profile,
-        }) => {
+        })) => {
             let who = match unable.strip_prefix(session.name.as_str()) {
                 Some(below) if !below.is_empty() => {
                     format!("Your child Session `{}`", below.trim_start_matches('/'))
@@ -59,7 +62,7 @@ pub(super) async fn decide(
                 "{who} could not work on `{there}`: none of the reply models of profile `{profile}` is available there."
             )
         }
-        Some(RoamObstacle::CopyStopped) => format!(
+        Some(RoamObstacle::CannotHold(HoldObstacle::CopyStopped)) => format!(
             "You cannot go to `{there}` now: its copy of your history has stopped, and goes on only after Enco restarts there."
         ),
         Some(RoamObstacle::ControlPlaneOutOfReach { nodes }) => format!(

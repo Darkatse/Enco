@@ -1,6 +1,6 @@
 //! The owner having this node take a tree over from one that is out of reach.
 use super::*;
-use crate::BeforeTakeover;
+use crate::{AbsentNode, BeforeTakeover};
 
 /// What came of the owner's request to take a tree over.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +14,11 @@ pub enum Takeover {
         /// The time of the last thing here that the tree would go on from; none when nothing of it
         /// is here.
         until: Option<DateTime<Utc>>,
+        /// How that node is absent; none when the two nodes are only not connected with each other.
+        ///
+        /// Once it is gone, the tree is taken over without the owner as soon as there is something
+        /// to do in it.
+        absence: Option<AbsentNode>,
     },
     /// This node holds the tree now.
     Done,
@@ -51,10 +56,17 @@ impl Kernel {
                 });
             }
             BeforeTakeover::Ready { holder, until, .. } if !confirmed => {
-                Takeover::Unconfirmed { holder, until }
+                // The tree may have come to another holder since the root was found.
+                let node = self.session(root.id).await?.binding.node;
+                let absence = store.contact().borrow().absence_of(node).cloned();
+                Takeover::Unconfirmed {
+                    holder,
+                    until,
+                    absence,
+                }
             }
             BeforeTakeover::Ready { held, .. } => {
-                store.take_over(root.id, held).await??;
+                store.take_over(root.id, held, TakeoverBy::Owner).await??;
                 if let Some(elsewhere) = store.elsewhere(root.id).await? {
                     return Err(KernelError::TakenElsewhere {
                         root: root.name,

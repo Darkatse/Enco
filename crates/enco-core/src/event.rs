@@ -1,9 +1,10 @@
 use crate::{
-    Attachment, ContentHash, DateTime, EarlierQuote, EventId, ForkNotice, LogPos, MappingOrigin,
-    Message, NodeRef, Part, Quote, Role, RolledBack, RunEnd, ScheduleId, SessionId, Unviewable,
-    Utc,
+    Attachment, ContactNotice, ContentHash, DateTime, EarlierQuote, EventId, ForkNotice, LogPos,
+    MappingOrigin, NodeRef, Quote, RolledBack, RunEnd, ScheduleId, SessionId, Unviewable, Utc,
 };
 use serde::{Deserialize, Serialize};
+
+mod message;
 
 /// A deduplicated input delivered through the Inbox.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,6 +60,9 @@ pub enum EventSource {
     Child(crate::SessionRef),
     /// The node that held the tree before another took it over.
     FormerHolder(NodeRef),
+    /// Enco itself, which writes to a Session when something happened around it that no one else
+    /// would tell it of.
+    Enco,
 }
 
 /// Input to a Session, consumed in Inbox order.
@@ -114,6 +118,14 @@ pub enum EventBody {
     },
     /// What the tree's former holder had done that is not in the Logs.
     Fork(ForkNotice),
+    /// The Session's work was cut off, for its node was away until another went on with the tree,
+    /// and no one has asked for anything new.
+    WorkCutOff {
+        /// The node it was working on.
+        on: NodeRef,
+    },
+    /// A node of the Space lost contact with the rest, or has it again.
+    Contact(ContactNotice),
     /// The owner asked for the conversation to be compacted before the next Run's reply.
     Compact,
     /// A command stopping this Session's subtree without moving its reply destination.
@@ -217,7 +229,9 @@ impl EventBody {
             | Self::Reminder { .. }
             | Self::SessionMessage(..)
             | Self::ChildRunEnded { .. }
-            | Self::Fork(..) => None,
+            | Self::Fork(..)
+            | Self::WorkCutOff { .. }
+            | Self::Contact(..) => None,
         }
     }
 
@@ -237,6 +251,8 @@ impl EventBody {
             | Self::SessionMessage(..)
             | Self::ChildRunEnded { .. }
             | Self::Fork(..)
+            | Self::WorkCutOff { .. }
+            | Self::Contact(..)
             | Self::Compact
             | Self::Halt(..)
             | Self::SetProfile { .. }
@@ -269,6 +285,8 @@ impl EventBody {
             | Self::SessionMessage(..)
             | Self::ChildRunEnded { .. }
             | Self::Fork(..)
+            | Self::WorkCutOff { .. }
+            | Self::Contact(..)
             | Self::Compact
             | Self::SetProfile { .. }
             | Self::SetWorkingDir { .. }
@@ -309,6 +327,8 @@ impl EventBody {
             | Self::SessionMessage(..)
             | Self::ChildRunEnded { .. }
             | Self::Fork(..)
+            | Self::WorkCutOff { .. }
+            | Self::Contact(..)
             | Self::Compact
             | Self::Roam { .. } => false,
         }
@@ -380,11 +400,12 @@ impl Event {
     /// The destination selected by this input, absent when it does not ask for a reply.
     pub fn reply_destination(&self) -> Option<ReplyDestination> {
         use EventBody::{
-            Backtrack, CancelSchedule, ChildRunEnded, Compact, Fork, Halt, PluginRolledBack,
-            Reminder, Roam, SessionMessage, SetProfile, SetWorkingDir, UserMessage,
+            Backtrack, CancelSchedule, ChildRunEnded, Compact, Contact, Fork, Halt,
+            PluginRolledBack, Reminder, Roam, SessionMessage, SetProfile, SetWorkingDir,
+            UserMessage, WorkCutOff,
         };
         use EventSource::{
-            Channel, Child, Cli, ControlPlane, FormerHolder, Parent, Registry, Scheduler,
+            Channel, Child, Cli, ControlPlane, Enco, FormerHolder, Parent, Registry, Scheduler,
         };
         match (&self.source, &self.body) {
             (Cli, UserMessage { .. } | Backtrack { .. }) => Some(ReplyDestination::Cli),
@@ -409,6 +430,8 @@ impl Event {
                 | SessionMessage(..)
                 | ChildRunEnded { .. }
                 | Fork(..)
+                | WorkCutOff { .. }
+                | Contact(..)
                 | Halt(..)
                 | Compact
                 | SetProfile { .. }
@@ -424,6 +447,8 @@ impl Event {
                 | Reminder { .. }
                 | ChildRunEnded { .. }
                 | Fork(..)
+                | WorkCutOff { .. }
+                | Contact(..)
                 | Halt(..)
                 | Compact
                 | SetProfile { .. }
@@ -432,7 +457,7 @@ impl Event {
                 | Roam { .. },
             )
             | (
-                Scheduler | Registry | ControlPlane | Child(..) | FormerHolder(..),
+                Scheduler | Registry | ControlPlane | Child(..) | FormerHolder(..) | Enco,
                 UserMessage { .. }
                 | Backtrack { .. }
                 | PluginRolledBack { .. }
@@ -440,6 +465,8 @@ impl Event {
                 | SessionMessage(..)
                 | ChildRunEnded { .. }
                 | Fork(..)
+                | WorkCutOff { .. }
+                | Contact(..)
                 | Halt(..)
                 | Compact
                 | SetProfile { .. }
@@ -447,51 +474,6 @@ impl Event {
                 | CancelSchedule { .. }
                 | Roam { .. },
             ) => None,
-        }
-    }
-
-    /// The sole mapping from input to a model message: its own text, quoted pictures, then its own
-    /// pictures.
-    ///
-    /// The composer narrates the circumstances, such as arrival and planned times. Input without
-    /// text, such as a photo alone or a backtrack, has no text part; nor has one whose text is
-    /// blank, which says nothing and which some services refuse.
-    pub fn canonical_message(&self) -> Message {
-        let (text, quote, attachments) = match &self.body {
-            EventBody::UserMessage {
-                text,
-                quote,
-                attachments,
-                ..
-            } => (text.as_str(), quote.as_ref(), attachments.as_slice()),
-            EventBody::PluginRolledBack { text, .. } | EventBody::Reminder { text, .. } => {
-                (text.as_str(), None, &[][..])
-            }
-            EventBody::SessionMessage(message) => (message.text.as_str(), None, &[][..]),
-            EventBody::Fork(notice) => (notice.text.as_str(), None, &[][..]),
-            EventBody::Backtrack { .. }
-            | EventBody::ChildRunEnded { .. }
-            | EventBody::Halt(..)
-            | EventBody::Compact
-            | EventBody::SetProfile { .. }
-            | EventBody::SetWorkingDir { .. }
-            | EventBody::CancelSchedule { .. }
-            | EventBody::Roam { .. } => ("", None, &[][..]),
-        };
-        let text = (!text.trim().is_empty()).then(|| Part::Text { text: text.into() });
-        Message {
-            role: Role::User,
-            parts: text
-                .into_iter()
-                .chain(
-                    quote
-                        .into_iter()
-                        .flat_map(Quote::images)
-                        .chain(attachments.iter().filter_map(Attachment::image))
-                        .cloned()
-                        .map(Part::Image),
-                )
-                .collect(),
         }
     }
 }

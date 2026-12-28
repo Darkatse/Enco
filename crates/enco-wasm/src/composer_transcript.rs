@@ -69,11 +69,17 @@ fn item(
                     }))
                 }
                 // The node the Log was last written at may be one before the holder.
-                ArrivalCause::Takeover { holder, removed } => {
+                ArrivalCause::Takeover {
+                    holder,
+                    removed,
+                    absent_since,
+                } => {
+                    let absent_since = absent_since.map(event::datetime).transpose()?;
                     wire::HolderChange::Takeover(names_nodes.then(|| wire::Takeover {
                         from: holder.name.to_string(),
                         removed: *removed,
                         to: to.to_string(),
+                        absent_since,
                     }))
                 }
             })
@@ -111,18 +117,19 @@ fn roam_failure(failure: &RoamFailure) -> wire::RoamFailure {
         RoamFailure::Obstacle(obstacle) => match obstacle {
             RoamObstacle::NotMember => wire::RoamFailure::NotMember,
             RoamObstacle::NotConnected => wire::RoamFailure::NotConnected,
-            RoamObstacle::NoReplyModel { session, profile } => {
-                wire::RoamFailure::NoReplyModel(wire::UnusableProfile {
-                    session: session.to_string(),
-                    profile: profile.to_string(),
-                })
-            }
-            RoamObstacle::CopyStopped => wire::RoamFailure::CopyStopped,
+            RoamObstacle::OutOfContact => wire::RoamFailure::OutOfContact,
             RoamObstacle::ControlPlaneOutOfReach { nodes } => {
                 let nodes = nodes.iter().map(ToString::to_string);
                 wire::RoamFailure::ControlPlaneOutOfReach(nodes.collect())
             }
             RoamObstacle::ControlPlaneStopped => wire::RoamFailure::ControlPlaneStopped,
+            RoamObstacle::CannotHold(HoldObstacle::NoReplyModel { session, profile }) => {
+                wire::RoamFailure::NoReplyModel(wire::UnusableProfile {
+                    session: session.to_string(),
+                    profile: profile.to_string(),
+                })
+            }
+            RoamObstacle::CannotHold(HoldObstacle::CopyStopped) => wire::RoamFailure::CopyStopped,
         },
     }
 }

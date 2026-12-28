@@ -4,7 +4,8 @@
 //! showed. The head holds what stays true wherever the Session is; what may change while the
 //! conversation goes on is told here.
 use crate::composer::*;
-use crate::{context::can_delegate, failure_value, node};
+use crate::{contact, context::can_delegate, failure_value, node};
+use chrono_tz::Tz;
 use enco_sdk::types::{Failure, Role};
 
 /// What one composition has to tell, fixed before its history is chosen.
@@ -24,7 +25,11 @@ impl Status {
     /// How things stand as `input` gives them; what does not fit is recorded in `omitted`.
     ///
     /// Safe mode tells what a repair needs: where it runs, and what cannot be used there.
-    pub(super) fn of(input: &ComposeInput, omitted: &mut Vec<Omission>) -> Self {
+    pub(super) fn of(
+        input: &ComposeInput,
+        timezone: Tz,
+        omitted: &mut Vec<Omission>,
+    ) -> Result<Self, Failure> {
         let fact = |id, text| Fact {
             id,
             text,
@@ -32,6 +37,12 @@ impl Status {
         };
         let mut facts = vec![
             fact("node", Some(node::here(input, omitted))),
+            Fact {
+                cleared: Some(
+                    "The node you are on is in contact with the rest of your Space again.",
+                ),
+                ..fact("contact", contact::lost(input, timezone)?)
+            },
             Fact {
                 cleared: Some("Every plugin can run here now."),
                 ..fact("plugins", plugins(input))
@@ -49,7 +60,7 @@ impl Status {
             facts.push(fact("children", children(input)));
             facts.push(fact("profiles", profiles(input)));
         }
-        Self(facts)
+        Ok(Self(facts))
     }
 
     /// The notes on what differs from what `shown`, the request so far, last told of it.

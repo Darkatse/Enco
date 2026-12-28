@@ -1,7 +1,7 @@
 //! Whether another member can hold a tree that this node holds, as its host says.
 use super::{Kind, SessionExchange, unread};
 use crate::{link::Unreached, store::encode};
-use enco_core::{NodeId, ProfileName, RoamObstacle, SessionId, SessionName};
+use enco_core::{HoldObstacle, NodeId, ProfileName, SessionId, SessionName};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -38,7 +38,7 @@ impl SessionExchange {
         &self,
         member: NodeId,
         question: &HoldQuestion,
-    ) -> Result<Option<RoamObstacle>, Unreached> {
+    ) -> Result<Option<HoldObstacle>, Unreached> {
         let question = encode(question).map_err(|error| Unreached::Unanswered {
             reason: error.to_string(),
         })?;

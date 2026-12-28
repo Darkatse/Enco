@@ -14,8 +14,8 @@ use super::{model::Model, script::Script, *};
 use crate::store::{consensus::Entry, registry, subtree};
 use enco_kernel::Replaced;
 use enco_space::{
-    CommandBody, Control, Decision, JoinRejection, Joined, RegisterRejection, ResealRejection,
-    SetSecretRejection, violations,
+    ChangeHolderRejection, CommandBody, Control, Decision, JoinRejection, Joined,
+    RegisterRejection, ResealRejection, SetSecretRejection, violations,
 };
 use met::Met;
 use openraft::{
@@ -208,56 +208,7 @@ impl Run {
                 EntryPayload::Blank
             } else {
                 let command = self.script.command(&self.model, &self.sent);
-                let removed = |name| {
-                    let secret = self.model.control.secret(name);
-                    secret.is_some_and(|secret: &SecretRecord| secret.sealed.is_none())
-                };
-                let after_removal = matches!(
-                    &command.body,
-                    CommandBody::SetSecret { name, .. } if removed(name)
-                );
-                match self.model.apply(&command) {
-                    None => self.met.repeated_command = true,
-                    Some(Decision::Register(Err(RegisterRejection::NotNext { .. }))) => {
-                        self.met.rejected_registration = true;
-                    }
-                    Some(Decision::SetSecret(Err(SetSecretRejection::RecipientsMismatch))) => {
-                        self.met.rejected_secret = true;
-                    }
-                    Some(Decision::SetSecret(Ok(_))) => {
-                        self.met.secret_set_after_removal |= after_removal;
-                    }
-                    Some(Decision::UpdateMemory(Ok(()))) => self.met.memory_corrected = true,
-                    Some(Decision::ForgetMemory(Ok(()))) => self.met.memory_forgotten = true,
-                    Some(Decision::Join(Ok(Joined::Now))) => {
-                        self.met.value_sealed_anew |= matches!(
-                            &command.body,
-                            CommandBody::Join { secrets, .. } if !secrets.is_empty()
-                        );
-                        let mut held = self.model.control.secrets();
-                        let is_held = held.any(|secret| secret.sealed.is_some());
-                        self.met.witness_joined |= matches!(
-                            &command.body,
-                            CommandBody::Join { member, .. } if member.as_full().is_none()
-                        ) && is_held;
-                    }
-                    Some(Decision::UpdateMember(Ok(()))) => {
-                        self.met.often_offline |= matches!(
-                            &command.body,
-                            CommandBody::UpdateMember {
-                                uptime: Some(Uptime::OftenOffline),
-                                ..
-                            }
-                        );
-                    }
-                    Some(Decision::Join(Err(JoinRejection::Reseal(
-                        ResealRejection::SecretsChanged,
-                    )))) => {
-                        self.met.rejected_join = true;
-                    }
-                    Some(Decision::Withdrawn) => self.met.withdrawn_command = true,
-                    Some(_) => {}
-                }
+                self.decide(&command);
                 self.sent.push(command.clone());
                 EntryPayload::Normal(Proposal::logged(command.into()))
             };
@@ -290,6 +241,73 @@ impl Run {
             }
         }
         self.check(context);
+    }
+
+    /// Have the model decide `command`, and note what that shows.
+    fn decide(&mut self, command: &Command) {
+        let removed = |name| {
+            let secret = self.model.control.secret(name);
+            secret.is_some_and(|secret: &SecretRecord| secret.sealed.is_none())
+        };
+        let after_removal = matches!(
+            &command.body,
+            CommandBody::SetSecret { name, .. } if removed(name)
+        );
+        match self.model.apply(command) {
+            None => self.met.repeated_command = true,
+            Some(Decision::Register(Err(RegisterRejection::NotNext { .. }))) => {
+                self.met.rejected_registration = true;
+            }
+            Some(Decision::SetSecret(Err(SetSecretRejection::RecipientsMismatch))) => {
+                self.met.rejected_secret = true;
+            }
+            Some(Decision::SetSecret(Ok(_))) => {
+                self.met.secret_set_after_removal |= after_removal;
+            }
+            Some(Decision::UpdateMemory(Ok(()))) => self.met.memory_corrected = true,
+            Some(Decision::ForgetMemory(Ok(()))) => self.met.memory_forgotten = true,
+            Some(Decision::Join(Ok(Joined::Now))) => {
+                self.met.value_sealed_anew |= matches!(
+                    &command.body,
+                    CommandBody::Join { secrets, .. } if !secrets.is_empty()
+                );
+                let mut held = self.model.control.secrets();
+                let is_held = held.any(|secret| secret.sealed.is_some());
+                self.met.witness_joined |= matches!(
+                    &command.body,
+                    CommandBody::Join { member, .. } if member.as_full().is_none()
+                ) && is_held;
+            }
+            Some(Decision::UpdateMember(Ok(()))) => {
+                self.met.often_offline |= matches!(
+                    &command.body,
+                    CommandBody::UpdateMember {
+                        uptime: Some(Uptime::OftenOffline),
+                        ..
+                    }
+                );
+            }
+            Some(Decision::Join(Err(JoinRejection::Reseal(ResealRejection::SecretsChanged)))) => {
+                self.met.rejected_join = true;
+            }
+            Some(Decision::EndAbsence(Ok(()))) => self.met.back_from_absence = true,
+            Some(Decision::ChangeHolder(Ok(()))) => {
+                self.met.taken_over_from_absent |= matches!(
+                    &command.body,
+                    CommandBody::ChangeHolder {
+                        cause: HolderChangeCause::Takeover {
+                            by: TakeoverBy::Absence { .. }
+                        },
+                        ..
+                    }
+                );
+            }
+            Some(Decision::ChangeHolder(Err(ChangeHolderRejection::HolderBack))) => {
+                self.met.holder_was_back = true;
+            }
+            Some(Decision::Withdrawn) => self.met.withdrawn_command = true,
+            Some(_) => {}
+        }
     }
 
     /// The entry at `index` of the log this node's replica wrote.
@@ -383,10 +401,11 @@ impl Run {
     /// a delegation creates a child and a child is archived in a tree the node holds, and the
     /// node follows a registration.
     fn change_local_facts(&mut self) {
+        let node = self.script.node;
         let sessions: Vec<_> = sessions::all(self.stepping.connection())
             .unwrap()
             .into_iter()
-            .filter(|row| row.binding.node == self.script.node && row.archived_at.is_none())
+            .filter(|row| row.binding.node == node && row.archived_at.is_none())
             .collect();
         let at = self.script.time();
         if let Some(parent) = self.script.pick(&sessions).cloned()
@@ -414,11 +433,17 @@ impl Run {
             .into_iter()
             .filter(|row| row.parent.is_some())
             .collect();
+        // A node that reads that it is absent writes nothing to a tree.
+        let own = self.model.control.member_record(node);
+        let absent = own.is_some_and(|own| own.absent().is_some());
         if self.script.rng.random_bool(0.3)
+            && !absent
             && let Some(child) = self.script.pick(&children)
         {
+            let lease = OwnLease::just_confirmed();
             for replica in [&mut self.applying, &mut self.stepping] {
-                let archived = subtree::archive_child(replica.database(), child.id, None, at);
+                let database = replica.database();
+                let archived = subtree::archive_child(database, &lease, child.id, None, at);
                 archived.unwrap().unwrap();
             }
         }

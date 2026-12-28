@@ -2,6 +2,7 @@
 // A harness starts a whole node in one async fn; laying out that future nests more queries than
 // the default limit of 128 allows.
 #![recursion_limit = "256"]
+mod absence;
 mod aligning;
 mod backtrack;
 mod catching_up;

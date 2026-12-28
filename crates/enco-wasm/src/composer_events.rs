@@ -64,7 +64,7 @@ pub(super) fn event(
         received_at: datetime(*received_at)?,
         interactive: event.is_interactive(),
         source: event_source(source, names_nodes),
-        body: event_body(body, paths, factory)?,
+        body: event_body(body, paths, factory, names_nodes)?,
     })
 }
 
@@ -98,6 +98,7 @@ fn event_source(source: &EventSource, names_nodes: bool) -> wire::EventSource {
         EventSource::FormerHolder(node) => {
             wire::EventSource::FormerHolder(names_nodes.then(|| node.name.to_string()))
         }
+        EventSource::Enco => wire::EventSource::Enco,
     }
 }
 
@@ -105,6 +106,7 @@ fn event_body(
     body: &EventBody,
     paths: &HashMap<ContentHash, String>,
     factory: &BTreeMap<PluginId, ContentHash>,
+    names_nodes: bool,
 ) -> Result<wire::EventBody, Failure> {
     let body = match body {
         EventBody::UserMessage {
@@ -180,6 +182,15 @@ fn event_body(
             text: text.clone(),
             by_children: *by_children,
         }),
+        EventBody::WorkCutOff { on } => {
+            wire::EventBody::WorkCutOff(names_nodes.then(|| on.name.to_string()))
+        }
+        EventBody::Contact(ContactNotice { node, change }) => {
+            wire::EventBody::Contact(wire::ContactNotice {
+                node: names_nodes.then(|| node.name.to_string()),
+                change: contact_change(change)?,
+            })
+        }
         EventBody::Halt(value) => wire::EventBody::Halt(halt(value)),
         EventBody::Backtrack { to } => wire::EventBody::Backtrack(to.map(pos)),
         EventBody::Compact => {
@@ -197,6 +208,17 @@ fn event_body(
         }
     };
     Ok(body)
+}
+
+fn contact_change(change: &ContactChange) -> Result<wire::ContactChange, Failure> {
+    Ok(match change {
+        ContactChange::Gone { since, only_votes } => wire::ContactChange::Gone(wire::GoneNode {
+            since: datetime(*since)?,
+            only_votes: *only_votes,
+        }),
+        ContactChange::Lost { at } => wire::ContactChange::Lost(datetime(*at)?),
+        ContactChange::Back => wire::ContactChange::Back,
+    })
 }
 
 fn earlier_message(item: &EarlierMessage) -> Result<wire::EarlierMessage, Failure> {

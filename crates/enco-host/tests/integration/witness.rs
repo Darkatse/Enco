@@ -32,6 +32,7 @@ async fn with_witness() -> (Mesh, space::Node, TempDir) {
 
 /// A witness that serves, as `enco serve` composes one.
 struct Witness {
+    link: Arc<MeshLink>,
     space: Arc<SpaceStore>,
     reporting: Following,
 }
@@ -40,13 +41,18 @@ impl Witness {
     async fn start(mesh: &Mesh, home: &Path) -> Self {
         let opened = SpaceStore::open(space::paths(home)).await.unwrap();
         let link = mesh.link(opened.member().node);
-        let space = opened.serve(link).await.unwrap();
+        let space = opened.serve(link.clone(), runtime_clock()).await.unwrap();
         let reporting = give_reports(space.clone(), None, machine());
-        Self { space, reporting }
+        Self {
+            link,
+            space,
+            reporting,
+        }
     }
 
     async fn stop(self) {
         self.reporting.shutdown().await.unwrap();
+        self.link.close().await;
         self.space.close().await.unwrap();
     }
 }
@@ -105,7 +111,7 @@ async fn a_witness_holds_the_control_plane_and_nothing_else() {
     assert!(document.contains(&line), "{document}");
     let host = &page.node.member.host;
     let status = WitnessStatus::read(host, &witness.space).await.unwrap();
-    let document = status.document();
+    let document = status.document(Tz::UTC);
     assert!(document.contains("Nothing needs attention."), "{document}");
     assert!(
         document.contains("- `witness` (this node) · only votes"),

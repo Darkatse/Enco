@@ -8,8 +8,8 @@ use crate::{
 };
 use enco_core::*;
 use enco_kernel::{
-    Budget, CompactionTarget, ComposeInput, Overflowed, OwnerContext, PassedOver, ReplyTarget,
-    SafeMode,
+    Budget, CompactionTarget, ComposeInput, LostContact, Overflowed, OwnerContext, PassedOver,
+    ReplyTarget, SafeMode,
 };
 
 pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure> {
@@ -28,6 +28,7 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         previous_plan,
         compaction_requested,
         owner_context,
+        lost_contact,
         profile_instructions,
         omitted,
         unavailable,
@@ -50,6 +51,7 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
             .as_ref()
             .map(owner_context_record)
             .transpose()?,
+        lost_contact: lost_contact.as_ref().map(self::lost_contact).transpose()?,
         profile_instructions: profile_instructions.as_ref().map(registered_text),
         omitted: omitted.iter().map(omission).collect(),
         tools: tools.iter().map(tool_spec).collect(),
@@ -67,6 +69,19 @@ pub(super) fn input(input: &ComposeInput) -> Result<wire::ComposeInput, Failure>
         }),
         reply: reply_target(reply),
         compaction: compaction.as_ref().map(compaction_target),
+    })
+}
+
+fn lost_contact(lost: &LostContact) -> Result<wire::LostContact, Failure> {
+    let LostContact {
+        since,
+        until,
+        // Nothing is composed by then.
+        trees_wait: _,
+    } = lost;
+    Ok(wire::LostContact {
+        since: event::datetime(*since)?,
+        until: event::datetime(*until)?,
     })
 }
 

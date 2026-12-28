@@ -1,19 +1,19 @@
 //! Forwarding the inputs this node accepted for Sessions that other nodes hold.
 //!
 //! An input waits in this node's Inbox until this node's copy of its Session shows it consumed.
-//! Until then the node hands it to whoever holds the Session. The inputs of a tree that wait are
-//! handed over together, in the order they were accepted, and those accepted meanwhile go next; no
-//! tree waits for another. How far a holder has answered for them is remembered in memory alone:
-//! after a restart, and to another holder, all that still wait are handed over again, and a holder
-//! takes each once.
+//! Until then the node hands it to whoever holds the Session, unless it came from there. The inputs
+//! of a tree that wait are handed over together, in the order they were accepted, and those accepted
+//! meanwhile go next; no tree waits for another. How far a holder has answered for them is
+//! remembered in memory alone: after a restart, and to another holder, all that still wait are
+//! handed over again, and a holder takes each once.
 //!
 //! With them goes where this node's copy of the tree ends, on which it accepted them. A holder
 //! takes none while that copy has something it does not: a takeover left that out, what waits may
 //! point at it, and the tree is to be told of it together with what waits. Once this node has heard
 //! where the tree goes on, and cut that, they are taken.
 //!
-//! A node that is to hold a tree gets the inputs that wait for it before it does, as any node may
-//! accept them: an answer that a child gave just before the tree left is then there with it.
+//! The other way round, the holder tells the nodes that keep copies of a tree of the inputs that
+//! wait for it, as they ask for what follows its commits.
 use super::{
     Database, SpaceStore, StoreError,
     accept::{self, WaitingInputs},
@@ -48,14 +48,15 @@ struct HandOver {
 }
 
 impl HandOver {
-    /// What waits here for the tree of `root` after the input numbered `after`, or from the first;
-    /// none when nothing does.
+    /// What waits here for the tree of `root`, which `member` holds, after the input numbered
+    /// `after`, or from the first; none when nothing does that it lacks.
     fn of_tree(
         connection: &Connection,
+        member: NodeId,
         root: SessionId,
         after: Option<u64>,
     ) -> Result<Option<Self>, StoreError> {
-        let inputs = accept::waiting_inputs(connection, root, after)?;
+        let inputs = accept::waiting_inputs(connection, root, after, Some(member))?;
         if inputs.is_empty() {
             return Ok(None);
         }
@@ -188,7 +189,7 @@ impl Forwarding {
                 let record = record.ok_or(StoreError::UnknownSession(root))?;
                 let after = answered.get(&root).copied();
                 let to_hand_over = if record.held_by(member) {
-                    HandOver::of_tree(connection, root, after)?
+                    HandOver::of_tree(connection, member, root, after)?
                 } else {
                     None
                 };
@@ -244,31 +245,6 @@ impl Forwarding {
             last = Some(*number);
         }
         Ok(last)
-    }
-
-    /// Hand `member` every input that waits here for the tree of `root`, which it does not hold
-    /// yet; returns once it answered for each, however long that takes.
-    ///
-    /// They wait here as before, until a Log shows them consumed.
-    pub(super) async fn bring_inputs(
-        &self,
-        member: NodeId,
-        root: SessionId,
-    ) -> Result<(), StoreError> {
-        let mut after = None;
-        loop {
-            let waiting = move |connection: &_| HandOver::of_tree(connection, root, after);
-            let Some(to_hand_over) = self.database.read(waiting).await? else {
-                return Ok(());
-            };
-            match self.ask_to_take(member, &to_hand_over).await {
-                Ok(answers) => {
-                    let answered = to_hand_over.inputs.iter().zip(answers).next_back();
-                    after = answered.map(|((number, _), _)| *number);
-                }
-                Err(_) => tokio::time::sleep(ASK_AGAIN_PAUSE).await,
-            }
-        }
     }
 
     /// What became of the first of the inputs at `member`, as many as go together, or why it took

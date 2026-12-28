@@ -21,8 +21,8 @@ use std::{
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-/// The first byte of a submitted command request, as the store's flat request tags define it.
-const SUBMIT_REQUEST: u8 = 1;
+/// What the body of a question to the leader's replica begins with when it submits a command.
+const SUBMIT_REQUEST: &[u8] = b"{\"kind\":\"submit\"";
 
 /// A node's link as a test taps it: it counts what the node sends, can corrupt what one member
 /// answers, can part the node from the leader once the leader holds an artifact, and can leave
@@ -89,7 +89,8 @@ impl Tapped {
 impl Link for Tapped {
     async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
         self.sent.fetch_add(1, Ordering::SeqCst);
-        if request.first() == Some(&SUBMIT_REQUEST) {
+        // The first byte says to whom a request goes.
+        if request[1..].starts_with(SUBMIT_REQUEST) {
             self.submitted.fetch_add(1, Ordering::SeqCst);
         }
         if self.unanswered_all.load(Ordering::SeqCst) {

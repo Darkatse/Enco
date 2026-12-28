@@ -27,14 +27,16 @@ pub enum HolderChangeOutcome {
 pub enum BeforeTakeover {
     /// This node holds it already.
     Here,
-    /// The node that holds it is connected with this one, so the tree can come by itself.
+    /// The node that holds it is connected with this one and in contact with the control plane, so
+    /// the tree can come by itself.
     Connected(NodeName),
     /// It can be taken over, to go on from where this node's copy ends.
     Ready {
         /// The hold that a takeover would end: the one the tree was in as this was asked, before
         /// the copy took what others have.
         held: Epoch,
-        /// The node that holds it now, which is not connected or was removed from the Space.
+        /// The node that holds it now, which is not connected or out of contact with the control
+        /// plane, or was removed from the Space.
         holder: Holder,
         /// The time of the last commit the copy has; none when it has none of the tree.
         until: Option<DateTime<Utc>>,

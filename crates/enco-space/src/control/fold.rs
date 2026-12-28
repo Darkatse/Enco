@@ -2,8 +2,8 @@
 use super::{Control, ControlWrite, Founded, InvalidControlWrite};
 use crate::{HolderChange, MemberRecord, MemberState, Removal, Root, RootRecord};
 use enco_core::{
-    Addresses, DateTime, MemberKind, Memory, MemoryId, NodeId, Registration, Relay, Sealed,
-    SecretName, SecretRecord, SessionId, Uptime, Utc,
+    Absence, Addresses, DateTime, MemberKind, Memory, MemoryId, NodeId, Registration, Relay,
+    Sealed, SecretName, SecretRecord, SessionId, Uptime, Utc,
 };
 
 impl Control {
@@ -22,7 +22,8 @@ impl Control {
     ///
     /// It keeps what the control plane's tables keep themselves: one founding, before every other
     /// row; unique node identities, unique names and relay URLs among the members now, only a
-    /// member given a vote, only one without a vote removed, and only a full node with an uptime;
+    /// member given a vote, only one without a vote removed, only a full node with an uptime, and
+    /// only a member with an absence that begins or ends, one at a time;
     /// unique root identities, each archived at most once, whose trees' holds follow one another
     /// without a gap and are held by nodes with a record; registrations in rising number order;
     /// secret versions above zero; values sealed only to members, and sealed anew only while they
@@ -53,6 +54,12 @@ impl Control {
             ) => space.fold_reachability(node, addresses, relay),
             (Some(space), ControlWrite::Uptime { node, uptime }) => space.fold_uptime(node, uptime),
             (Some(space), ControlWrite::Vote { node, votes }) => space.fold_vote(node, votes),
+            (Some(space), ControlWrite::BeginAbsence { node, since }) => {
+                space.fold_absence(node, since)
+            }
+            (Some(space), ControlWrite::EndAbsence { node, at }) => {
+                space.fold_absence_end(node, at)
+            }
             (Some(space), ControlWrite::Root(root)) => space.fold_root(root),
             (Some(space), ControlWrite::ChangeHolder { root, change }) => {
                 space.fold_holder_change(root, change)
@@ -140,6 +147,39 @@ impl Founded {
             true => MemberState::Voting,
             false => MemberState::Following,
         };
+        Ok(())
+    }
+
+    fn fold_absence(
+        &mut self,
+        node: NodeId,
+        since: DateTime<Utc>,
+    ) -> Result<(), InvalidControlWrite> {
+        let record = self.member_mut(node)?;
+        if record.absent().is_some() {
+            return Err(InvalidControlWrite::new(format!(
+                "node {node} is absent already"
+            )));
+        }
+        record.absences.push(Absence {
+            since,
+            back_at: None,
+        });
+        Ok(())
+    }
+
+    fn fold_absence_end(
+        &mut self,
+        node: NodeId,
+        at: DateTime<Utc>,
+    ) -> Result<(), InvalidControlWrite> {
+        let last = self.member_mut(node)?.absences.last_mut();
+        let Some(absence) = last.filter(|absence| absence.back_at.is_none()) else {
+            return Err(InvalidControlWrite::new(format!(
+                "node {node} is not absent"
+            )));
+        };
+        absence.back_at = Some(at);
         Ok(())
     }
 

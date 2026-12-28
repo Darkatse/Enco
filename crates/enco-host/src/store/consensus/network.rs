@@ -178,6 +178,7 @@ impl Answerer {
         let raft = &self.replica.raft;
         match decoded(body)? {
             Question::Submit(command) => encoded(&self.recorder.take(command).await),
+            Question::ReadIndex => encoded(&self.replica.read_index().await),
             Question::Vote(candidacy) => {
                 let request = VoteRequest::from(candidacy);
                 let voted = raft.vote(request.clone()).await;

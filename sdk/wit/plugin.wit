@@ -837,21 +837,50 @@ interface composer {
         parent,
         /// A Session this one delegated to.
         child(session-source),
-        /// The node this Session was on before the owner had another take it over. Only a `fork`
-        /// comes from one.
+        /// The node this Session was on before another took it over. Only a `fork` comes from one.
         ///
         /// It is named as in the Space then; without the owner's context it is not named.
         former-holder(option<string>),
+        /// Enco itself, which writes when something happened around this Session that no one else
+        /// would tell it of. Only `work-cut-off` and `contact` come from it.
+        enco,
     }
 
     /// What this Session is told that it and those under it had done on the node they were on, beyond
     /// what had arrived where they were taken over.
     record fork-notice {
         /// The list of it, in words that speak to this Session, with the file that has all of it.
-        /// It names no node.
+        /// It names no node but those that ran a call for another.
         text: string,
         /// Whether Sessions under this one did some of it.
         by-children: bool,
+    }
+
+    /// What this Session is told of a node's contact with the rest of the Space.
+    record contact-notice {
+        /// The node, by its name in the Space then; without the owner's context it is not named.
+        node: option<string>,
+        /// What became of its contact.
+        change: contact-change,
+    }
+
+    /// What became of a node's contact with the rest of the Space.
+    variant contact-change {
+        /// It was lost, and has been for so long that the owner may want to know.
+        gone(gone-node),
+        /// It was lost at this time, while this Session was on the node. The node said so itself,
+        /// and by the time this is read the Session may be on another.
+        lost(datetime),
+        /// It is back, after this Session was told that it was lost, or went on elsewhere for it.
+        back,
+    }
+
+    /// A node that has been out of contact for a while.
+    record gone-node {
+        /// Since when nothing was heard from it.
+        since: datetime,
+        /// Whether it only votes on what the Space decides, so that no work waits on it.
+        only-votes: bool,
     }
 
     /// A prior message quoted for context; it did not drive the Session.
@@ -963,6 +992,14 @@ interface composer {
         ///
         /// Its effects may be in place all the same.
         fork(fork-notice),
+        /// This Session's work was cut off as its node was away, and no one has asked for anything
+        /// new since.
+        ///
+        /// The `takeover` before it in the transcript says where the Session is now. It gives the
+        /// node by its name; without the owner's context it is not named.
+        work-cut-off(option<string>),
+        /// A node of the Space lost contact with the rest, or has it again.
+        contact(contact-notice),
         /// This Session's work and that of its children were stopped; the inputs between the end
         /// of its last Run and this halt were not answered.
         ///
@@ -1007,7 +1044,7 @@ interface composer {
         by: option<string>,
     }
 
-    /// The owner had another node take the Session over, for the one it was on was out of reach.
+    /// Another node took the Session over, for the one it was on was out of reach.
     record takeover {
         /// The node it was on, by its name in the Space then.
         ///
@@ -1018,6 +1055,9 @@ interface composer {
         removed: bool,
         /// The node it goes on at.
         to: string,
+        /// Since when the node it was on was out of contact, when the Session went on elsewhere for
+        /// that alone; absent when the owner had it taken over.
+        absent-since: option<datetime>,
     }
 
     /// How the Session came to go on at another node, with its files, programs and hardware.
@@ -1040,6 +1080,9 @@ interface composer {
         not-member,
         /// `from` was not connected with `to`.
         not-connected,
+        /// `to` was itself out of contact with the rest of the Space, so it could not go on with
+        /// the Session.
+        out-of-contact,
         /// `to` can use none of the reply models of a profile that this Session or one under it
         /// uses.
         no-reply-model(unusable-profile),
@@ -1343,8 +1386,20 @@ interface composer {
     enum uptime {
         /// It is, such as a server.
         always-on,
-        /// It is not, such as a laptop: work left there may have to wait until it is back.
+        /// It is not, such as a laptop: once it is away, another node soon goes on with work left
+        /// there.
         often-offline,
+    }
+
+    /// That the node running this Round is out of contact with the rest of the Space.
+    record lost-contact {
+        /// Since when.
+        since: datetime,
+        /// Until when the Session goes on here, unless contact is back by then.
+        ///
+        /// After that it waits, and goes on at another node if one can take it, from the last thing
+        /// that had arrived there.
+        until: datetime,
     }
 
     /// What only a Session with the owner's context is told.
@@ -1399,6 +1454,12 @@ interface composer {
         compaction-requested: bool,
         /// The owner's context; absent unless this Session's profile and every ancestor's give it.
         owner-context: option<owner-context>,
+        /// That the node running this Round is out of contact; absent while it is not, and for the
+        /// first half minute.
+        ///
+        /// Nothing this Session does then reaches the other nodes, nor, through a channel that runs
+        /// on one, the owner.
+        lost-contact: option<lost-contact>,
         /// The profile instructions: the text of `profiles/<profile>.md` for this Session's
         /// profile, as registered when this Round started.
         ///

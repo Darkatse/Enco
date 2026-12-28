@@ -9,8 +9,8 @@
 //! On one node the commits to a tree are one line, so which commit is right before another is not
 //! recorded: a node that tells of a commit reads that from the line, and says it.
 use super::{
-    BackendResult, accept, changes::SessionTransaction, encode, log, rows, schedules, sessions,
-    signed,
+    BackendResult, accept, changes::SessionTransaction, encode, log, own_lease::OwnLease, rows,
+    schedules, sessions, signed,
 };
 use crate::sqlite::{optional_document, optional_text, optional_unsigned, text, timestamp};
 use enco_core::*;
@@ -54,11 +54,13 @@ pub(super) struct ToldCommit {
 /// holder in the hold `held`.
 ///
 /// Whatever a holder writes to a tree takes its place here. Fails with `Fenced` when this node does
-/// not hold the tree, or not in that hold.
+/// not hold the tree, or not in that hold, and with `OutOfContact` when by its `lease` it is out of
+/// contact for too long to go on with what it holds.
 pub(super) fn next_as_holder(
     tx: &SessionTransaction<'_>,
     row: &SessionRecord,
     held: Epoch,
+    lease: &OwnLease,
 ) -> Result<TreePos, StoreError> {
     let binding = row.binding;
     if binding.node != tx.node() || binding.epoch != held {
@@ -67,6 +69,9 @@ pub(super) fn next_as_holder(
             binding,
             epoch: held,
         });
+    }
+    if !lease.goes_on(tx, tx.node())? {
+        return Err(StoreError::OutOfContact);
     }
     Ok(next_pos(last(tx, row.root)?, held))
 }

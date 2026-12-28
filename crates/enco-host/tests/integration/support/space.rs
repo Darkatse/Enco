@@ -10,7 +10,7 @@ use enco_host::{
     Entrant, Following, Join, JoinAs, Joining, SystemClock,
     development::{Applied, Development},
     link::Apart,
-    membership::{Applicant, Membership},
+    membership::{Applicant, Membership, OwnRecord},
     secrets::Vault,
     status::give_reports,
 };
@@ -48,6 +48,7 @@ pub struct Node {
     pub store: Arc<FullNodeStore>,
     pub development: Arc<Development>,
     pub membership: Arc<Membership>,
+    pub own_record: OwnRecord,
     pub vault: Arc<Vault>,
     pub following: Following,
     /// Keeps unedited Space units in this node's home in step with accepted registrations.
@@ -58,6 +59,7 @@ pub struct Node {
     pub reporting: Following,
     /// What the node loads code with: a scene inserts the bytes a plugin it registers has.
     pub runtime: Arc<ScriptedRuntime>,
+    link: Arc<MeshLink>,
     home: TempDir,
 }
 
@@ -91,6 +93,7 @@ impl Node {
         self.answering.shutdown().await.unwrap();
         self.reporting.shutdown().await.unwrap();
         self.following.shutdown().await.unwrap();
+        self.link.close().await;
         self.store.close().await.unwrap();
         self.home
     }
@@ -180,23 +183,21 @@ pub async fn start_on(
     let membership = Arc::new(Membership::new(
         store.clone(),
         vault.clone(),
-        link,
+        link.clone(),
         Arc::new(SystemClock),
     ));
+    let own_record = OwnRecord::new(store.space().clone(), link.clone());
     let following = vault.clone().follow();
     let deps = registry_deps(store.clone(), runtime.clone(), factory);
     let (development, registry) = open_home(root, store.clone(), deps, configuration()).await;
     let home_following = development.clone().follow(registry.clone());
-    let deps = kernel_deps(
-        root,
-        store.clone(),
-        registry,
-        None,
-        Some(development.clone()),
-    )
-    .await;
+    let development_tools = Some(development.clone());
+    let deps = KernelDeps {
+        clock: runtime_clock(),
+        ..kernel_deps(root, store.clone(), registry, None, development_tools).await
+    };
     let kernel = Arc::new(Kernel::start(deps).await.unwrap());
-    let answering = enco_host::answer_questions(kernel.clone(), store.clone());
+    let answering = enco_host::answer_questions(kernel.clone(), &store);
     let reporting = give_reports(
         store.space().clone(),
         Some(kernel.registry().clone()),
@@ -207,12 +208,14 @@ pub async fn start_on(
         store,
         development,
         membership,
+        own_record,
         vault,
         following,
         home_following,
         answering,
         reporting,
         runtime,
+        link,
         home,
     }
 }

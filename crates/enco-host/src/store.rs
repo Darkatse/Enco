@@ -9,6 +9,7 @@ mod changes;
 mod commit;
 mod connections;
 mod consensus;
+mod contact;
 mod content;
 mod control;
 mod copies;
@@ -18,6 +19,7 @@ mod evidence;
 mod exchange;
 mod forks;
 mod forwarding;
+mod heard;
 mod holder;
 mod log;
 mod lookup;
@@ -25,6 +27,7 @@ pub(crate) mod manifest;
 mod membership;
 mod memories;
 mod opening;
+mod own_lease;
 mod plans;
 mod port;
 mod registry;
@@ -48,7 +51,7 @@ pub use content::{CONTENT_MAX_BYTES, blob_path};
 use copies::Copies;
 use database::Database;
 pub use database::{CreatedTo, JoinAs};
-use enco_core::{Member, ProfileName, SessionId, SessionName, WorkingDir};
+use enco_core::{Member, WorkingDir};
 use enco_kernel::StoreError;
 pub(crate) use error::BackendResult;
 pub(in crate::store) use error::FoundedError;
@@ -65,7 +68,7 @@ pub(crate) use secrets::{Outdated, SecretRecipient, StoredSecrets};
 pub(crate) use session_exchange::{HoldQuestion, HostQuestion, TreeProfiles};
 use session_exchange::{SessionExchange, Trees};
 pub use space::SpaceStore;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 /// The store of a full node: what every member keeps of the Space, and beside it the trees of
 /// Sessions.
@@ -149,17 +152,6 @@ impl FullNodeStore {
             stopped: self.copies.stopped(),
             held_up: self.forwarding.held_up(),
         }
-    }
-
-    /// The profiles that the tree of `root` uses as this node has it, each with one of the Sessions
-    /// that use it; those that the commands waiting here name count too.
-    pub(crate) async fn profiles_in_tree(
-        &self,
-        root: SessionId,
-    ) -> Result<BTreeMap<ProfileName, SessionName>, StoreError> {
-        self.database
-            .read(move |connection| sessions::profiles_in_tree(connection, root))
-            .await
     }
 
     /// Stop what goes on between this node and the others for their trees, then close `space`.

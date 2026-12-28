@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::Result;
 use clap::Subcommand;
-use enco_core::{Addresses, NodeName, RelayUrl, Uptime};
+use enco_core::{Addresses, NodeName, RelayUrl, Tz, Uptime};
 use enco_host::{
     membership::Declaration,
     status::{SpaceView, removal_document},
@@ -130,10 +130,10 @@ pub(crate) fn command(action: NodeAction) -> Result<Command> {
     })
 }
 
-/// The Space's members as `enco node list` shows them.
-pub(crate) async fn list(base: &Base, output: Output) -> Result<Value, CommandError> {
+/// The Space's members as `enco node list` shows them, with times in `timezone`.
+pub(crate) async fn list(base: &Base, timezone: Tz, output: Output) -> Result<Value, CommandError> {
     let seen = SpaceView::read(&base.space).await.map_err(failed)?;
-    Ok(render(output, &seen, || seen.document()))
+    Ok(render(output, &seen, || seen.document(timezone)))
 }
 
 /// Remove the member `name`, as `enco node remove` asks; the removed node, with the secrets it

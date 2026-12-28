@@ -24,12 +24,14 @@ fn went(by: Option<&str>) -> TranscriptFact {
     })))
 }
 
-/// The owner had `vps` take the Session over from `mac`, which was `removed` from the Space or not.
-fn taken_over(removed: bool) -> TranscriptFact {
+/// `vps` took the Session over from `mac`, which was `removed` from the Space or not: the owner had
+/// it do so, or `mac` was away since `absent_since`.
+fn taken_over(removed: bool, absent_since: Option<&str>) -> TranscriptFact {
     TranscriptFact::HolderChanged(HolderChange::Takeover(Some(Takeover {
         from: "mac".into(),
         removed,
         to: "vps".into(),
+        absent_since: absent_since.map(datetime),
     })))
 }
 
@@ -66,16 +68,34 @@ fn the_note_on_a_change_of_node_says_who_decided_and_where_the_history_happened(
 #[test]
 fn the_note_on_a_takeover_says_what_may_be_missing_and_whether_it_comes() {
     assert_eq!(
-        note("main", taken_over(false)),
-        "`mac` could not be reached, so the owner had you carry on here, on `vps`, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, you will be told what."
+        note("main", taken_over(false, None)),
+        "`mac` could not be reached, so the owner had you carry on here, on `vps`, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, you will be told what. Files that are only on `mac` are out of reach until then."
+    );
+    let since = Some("2026-10-02T14:32:10-04:00");
+    assert_eq!(
+        note("main", taken_over(false, since)),
+        "`mac` lost contact with your Space at 2026-10-02 14:32, so you carry on here, on `vps`, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, you will be told what. Files that are only on `mac` are out of reach until then."
+    );
+    let gone = "You may have done more on `mac` after this point; what that was will not arrive, and neither will files that are only there.";
+    assert_eq!(
+        note("main", taken_over(true, None)),
+        format!(
+            "`mac` is no longer in your Space, so the owner had you carry on here, on `vps`, from the last thing that had arrived. {gone}"
+        )
     );
     assert_eq!(
-        note("main", taken_over(true)),
-        "`mac` is no longer in your Space, so the owner had you carry on here, on `vps`, from the last thing that had arrived. You may have done more on `mac` after this point; what that was will not arrive."
+        note("main", taken_over(true, since)),
+        format!(
+            "`mac` is no longer in your Space, so you carry on here, on `vps`, from the last thing that had arrived. {gone}"
+        )
     );
     assert_eq!(
-        note("main/research", taken_over(false)),
-        "`mac` could not be reached, so the owner had `main` carry on here, on `vps`, and you with it, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, `main` will be told what."
+        note("main/research", taken_over(false, None)),
+        "`mac` could not be reached, so the owner had `main` carry on here, on `vps`, and you with it, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, `main` will be told what. Files that are only on `mac` are out of reach until then."
+    );
+    assert_eq!(
+        note("main/research", taken_over(false, since)),
+        "`mac` lost contact with your Space at 2026-10-02 14:32, so `main` carries on here, on `vps`, and you with it, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, `main` will be told what. Files that are only on `mac` are out of reach until then."
     );
     let unnamed = TranscriptFact::HolderChanged(HolderChange::Takeover(None));
     let unnamed = note("main", unnamed);
@@ -100,7 +120,7 @@ fn the_rest_of_the_work_done_elsewhere_is_introduced_as_its_own() {
     };
     let alone = told(Some("mac"), false);
     assert!(
-        alone.contains("The next message is the rest of what you did on `mac`, which had not arrived when the owner had you carry on elsewhere. It is your own work, missing from the history above. Its effects may already be in place, so check before doing any of it again."),
+        alone.contains("The next message is the rest of what you did on `mac`, which had not arrived when you went on elsewhere. It is your own work, missing from the history above. Its effects may already be in place, so check before doing any of it again."),
         "{alone}"
     );
     let with_children = told(Some("mac"), true);

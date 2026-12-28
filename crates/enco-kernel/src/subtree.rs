@@ -5,7 +5,7 @@
 //! take them. Who is waited for is read from what was written: a Session that an earlier archive
 //! took was given no other halt, and is left to whoever archived it.
 use crate::{
-    Halted, KernelError, SessionArchived, StoreError,
+    Halted, KernelError, LostContact, SessionArchived, StoreError,
     session::{SessionDeps, SessionHandle},
 };
 use enco_core::*;
@@ -90,8 +90,31 @@ async fn await_halts(
     let halted = Halted {
         sessions,
         halt_pending,
+        lost_contact: None,
     };
     Ok((halted, actors))
+}
+
+/// The Sessions that `halt`, given to `top`, halted on this node, and which of them have not taken
+/// it by now, for this node `lost` contact.
+pub(crate) async fn halted_so_far(
+    deps: &SessionDeps,
+    top: SessionId,
+    halt: EventId,
+    lost: Option<LostContact>,
+) -> Result<Halted, KernelError> {
+    let sessions = deps.store.halted(top, halt).await?;
+    let mut halt_pending = Vec::new();
+    for session in &sessions {
+        if deps.store.halt_waits(session.id).await? {
+            halt_pending.push(session.clone());
+        }
+    }
+    Ok(Halted {
+        sessions,
+        lost_contact: lost.filter(|_| !halt_pending.is_empty()),
+        halt_pending,
+    })
 }
 
 /// Wait until no halt waits for `session` any more, or `actor` has ended; whether none waits.

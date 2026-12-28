@@ -4,7 +4,8 @@ CREATE TABLE meta (
 ) STRICT;
 -- Keys: node_id = <ULID>, safe_mode = '0' | '1', and, once a command has founded or joined a
 -- Space with the database, created_to = 'found' | 'join_as_full_node' | 'join_as_witness';
--- removed = '1' once the node knows that it was removed from its Space
+-- removed = '1' once the node knows that it was removed from its Space; declared_uptime = a
+-- serialized DeclaredUptime, which the node declared last: undecided until `decisions` has its command
 
 -- Consensus: this member's copy of the Raft log that orders the commands to the control plane.
 CREATE TABLE consensus_log (
@@ -60,6 +61,18 @@ CREATE TABLE members (
 ) STRICT;
 
 CREATE UNIQUE INDEX members_current_name ON members(name) WHERE removal IS NULL;
+
+-- Control plane: every time a node was out of contact with the rest of the Space. An absence that
+-- has ended keeps its row; that of a removed node never ends.
+CREATE TABLE absences (
+  node    TEXT NOT NULL REFERENCES members(node),
+  number  INTEGER NOT NULL CHECK (number > 0), -- Which of the node's absences it is, without a gap
+  since   TEXT NOT NULL,                 -- Since when nothing was heard from the node
+  back_at TEXT,                          -- When the node was back; absent while it is not
+  PRIMARY KEY (node, number)
+) STRICT;
+
+CREATE UNIQUE INDEX absences_now ON absences(node) WHERE back_at IS NULL;
 
 -- Control plane: the Space's secrets, each name's latest record. A removal keeps the row without
 -- a value, so the name's version goes on counting and never repeats.
@@ -231,7 +244,8 @@ CREATE TABLE inbox (
   order_no       INTEGER PRIMARY KEY AUTOINCREMENT,
   event_id       TEXT NOT NULL UNIQUE,
   session_id     TEXT NOT NULL REFERENCES sessions(id),
-  event          TEXT NOT NULL           -- Serialized Event, accepted here for a Session on any node
+  event          TEXT NOT NULL,          -- Serialized Event, accepted here for a Session on any node
+  came_from      TEXT                    -- The node that gave it to this one, and has it as well; absent when it was accepted here
 ) STRICT;
 CREATE INDEX inbox_pending ON inbox(session_id, order_no);
 

@@ -1,7 +1,9 @@
 //! What [`SessionExchange`] guarantees of the questions it answers: one that no one waits for any
 //! more is let go of, and a call that the host never took is refused. And of the calls it sends: an
 //! outcome counts once all its content is here.
-use super::{CommitsQuestion, HostQuestion, Kind, SessionExchange, Trees, calls::CallAnswer, wire};
+use super::{
+    HostQuestion, Kind, NextQuestion, Progress, SessionExchange, Trees, calls::CallAnswer, wire,
+};
 use crate::{
     link::{Incoming, Unreached},
     sqlite::Ordered,
@@ -47,7 +49,7 @@ fn node(
     (dir, SessionExchange::new(exchange, trees), contents)
 }
 
-/// A question for commits waits until some tree has one. When whoever asked waits no longer, the
+/// A question for trees waits until something follows one. When whoever asked waits no longer, the
 /// exchange lets go of it, which frees what its link holds open for the answer.
 #[tokio::test]
 async fn a_question_no_one_waits_for_is_let_go_of() {
@@ -57,12 +59,12 @@ async fn a_question_no_one_waits_for_is_let_go_of() {
         hold: Epoch(1),
         last: None,
     };
-    let question = CommitsQuestion {
-        copies: vec![copy],
+    let question = NextQuestion {
+        copies: vec![Progress { copy, input: None }],
         waits: true,
     };
     let question = serde_json::to_vec(&question).unwrap();
-    let question = wire::encode(Kind::Commits, &question);
+    let question = wire::encode(Kind::Next, &question);
     let (incoming, answered) = Incoming::new(NodeId::new(), Vec::new());
     let never = CancellationToken::new();
     let answering = sessions.answer(&question, incoming, &never);

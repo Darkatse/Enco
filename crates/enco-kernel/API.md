@@ -5,6 +5,8 @@
 
 Session execution through explicit ports.
 
+- enum `AbsentKind` — What the Space expects of a node that is away.
+- struct `AbsentNode` — A node that is away.
 - enum `Accepted` — How an Event was accepted on this node, whichever node holds its Session.
 - struct `Activation` — One reference on this node and where its code came from.
 - struct `ActivationWrite` — What moves this node's references without a registration: recovery, aligning by itself and the owner's rollback.
@@ -68,6 +70,8 @@ Session execution through explicit ports.
 - enum `ConfigTable` — The structural unit owned by one configuration declaration.
 - struct `ConnectionWrite` — State returned to the connection owner for atomic acceptance.
 - struct `ConsumedMessage` — Where a channel message became a Session's input.
+- struct `Contact` — How this node stands with its Space's control plane, and which others are away.
+- enum `ContactHere` — Whether this node is in contact with the control plane.
 - enum `ContentKind` — Which of the store's two kinds of content-addressed files an address is of.
 - struct `ContextError` — A context source failed to supply its authoritative content.
 - struct `ContextQuery` — Shared input to a Round's context sources.
@@ -97,11 +101,12 @@ Session execution through explicit ports.
 - struct `FollowWrite` — What one follow writes on this node: its references move to what the registrations through `through` leave registered, and the node records what they replaced.
 - struct `ForkPart` — One Session's part of a fork, as the node that did it still has it.
 - enum `Given` — What a process started on this node is given for one registered variable.
-- struct `Halted` — A halted subtree, as far as its actors could take the halt.
+- struct `Halted` — A halted subtree, as far as its Sessions could take the halt.
 - struct `HeaderPlacement` — A request header carrying a credential.
 - struct `HeldUp` — Inputs that wait on the node that accepted them, for the holder of their tree has not taken them.
 - enum `HeldUpCause` — Why a node has not taken the inputs for a tree it holds.
 - struct `Holder` — The other node that holds a tree.
+- struct `HolderAbsence` — How the node that holds a tree is absent, and what keeps this one from going on with the tree.
 - enum `HolderChangeOutcome` — What became of a tree that this node asked the control plane to give to another.
 - enum `HolderOnly` — What only the node that holds a Session does with it.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
@@ -123,6 +128,7 @@ Session execution through explicit ports.
 - struct `LocalCode` — The code a selection runs on this node.
 - enum `Location` — Where transport alone writes a credential value.
 - struct `LogReader` — A reader of one Session's Log, which gives each entry once, in order, as it is committed.
+- struct `LostContact` — Since when a node is out of contact, and what becomes of what it holds.
 - struct `MisnamedNode` — A name in the `nodes` of an entry that is no full node's.
 - struct `MisnamedNodes` — An entry of the configuration whose `nodes` name what is no full node of the Space: the entry is in effect on none of them.
 - enum `Missing` — Why a node cannot count on another one to decide a command.
@@ -255,6 +261,81 @@ Session execution through explicit ports.
 - const `PROFILE_TABLE` — Named profile entries: `[profile.<name>]`.
 - const `RECENT_REGISTRATIONS` — The bounded registration history shown with current state.
 - const `TRIAL_CALLS` — Successful trial calls required before a generation becomes a rollback target.
+
+## enum `AbsentKind`
+
+`src/ports/store/contact.rs`
+
+```rust
+pub enum AbsentKind {
+    OftenOffline,
+    AlwaysOn,
+    Witness,
+    Removed,
+}
+```
+
+What the Space expects of a node that is away.
+
+- `OftenOffline` — It is a full node that is away often, such as a laptop: nothing is wrong.
+- `AlwaysOn` — It is a full node that is meant to be there all the time.
+- `Witness` — It only votes, and is meant to be there all the time.
+- `Removed` — It was removed from the Space, and never comes back.
+
+### `AbsentKind::is_missed`
+
+```rust
+pub fn is_missed(self) -> bool
+```
+
+Whether the Space misses the node: it is meant to be there all the time, so the owner may
+want to know that it is away.
+
+Implements:
+
+```rust
+impl Clone for AbsentKind
+impl Copy for AbsentKind
+impl Debug for AbsentKind
+impl Eq for AbsentKind
+impl PartialEq for AbsentKind
+impl Serialize for AbsentKind
+```
+
+## struct `AbsentNode`
+
+`src/ports/store/contact.rs`
+
+```rust
+pub struct AbsentNode {
+    pub node: NodeRef,
+    pub absence: AbsenceId,
+    pub since: DateTime<Utc>,
+    pub until: DateTime<Utc>,
+    pub gone: bool,
+    pub kind: AbsentKind,
+}
+```
+
+A node that is away.
+
+- `node` — The node, under the name it has or had.
+- `absence` — Which of its absences this one is.
+- `since` — Since when nothing was heard from it.
+- `until` — Until when what it holds stays with it, unless it is back by then, by this node's clock.
+- `gone` — Whether that time has come: it goes on with nothing it held, and its trees may be taken
+  over.
+- `kind` — What the Space expects of it.
+
+Implements:
+
+```rust
+impl Clone for AbsentNode
+impl Debug for AbsentNode
+impl Eq for AbsentNode
+impl PartialEq for AbsentNode
+impl Serialize for AbsentNode
+```
 
 ## enum `Accepted`
 
@@ -631,11 +712,13 @@ pub enum BeforeTakeover {
 How a tree stands for being taken over by this node.
 
 - `Here` — This node holds it already.
-- `Connected` — The node that holds it is connected with this one, so the tree can come by itself.
+- `Connected` — The node that holds it is connected with this one and in contact with the control plane, so
+  the tree can come by itself.
 - `Ready` — It can be taken over, to go on from where this node's copy ends.
   - `held` — The hold that a takeover would end: the one the tree was in as this was asked, before
     the copy took what others have.
-  - `holder` — The node that holds it now, which is not connected or was removed from the Space.
+  - `holder` — The node that holds it now, which is not connected or out of contact with the control
+    plane, or was removed from the Space.
   - `until` — The time of the last commit the copy has; none when it has none of the tree.
 
 Implements:
@@ -1702,6 +1785,12 @@ An atomic append of Log facts, Inbox consumption and cross-Session inputs.
 - `plan` — A request plan accepted with the Attempt that refers to it.
 - `deliveries` — Inputs committed with these facts, in order.
 
+Implements:
+
+```rust
+impl Clone for Commit
+```
+
 ## enum `CommitOutcome`
 
 `src/ports/store/commit.rs`
@@ -1871,6 +1960,7 @@ pub struct ComposeInput {
     pub previous_plan: Option<ContextPlan>,
     pub compaction_requested: bool,
     pub owner_context: Option<OwnerContext>,
+    pub lost_contact: Option<super::LostContact>,
     pub profile_instructions: Option<RegisteredText>,
     pub omitted: Vec<Omission>,
     pub unavailable: Vec<(String, Failure)>,
@@ -1900,6 +1990,7 @@ Fixed Round inputs, with the selected budgets and recorded recovery facts for th
 - `previous_plan` — Plan of the latest completed reply request; the composer decides whether to reuse it.
 - `compaction_requested` — Whether the owner asked to compact the conversation before this Round's reply.
 - `owner_context` — The owner's context; absent unless this Session's profile and every ancestor's give it.
+- `lost_contact` — That the node running this Round was out of contact with its Space as the Round began.
 - `profile_instructions` — The registered instructions of the Session's profile; absent when none are registered
   or in safe mode.
 - `omitted` — Content the host could not supply, recorded with the plan whatever the composer returns.
@@ -2132,9 +2223,103 @@ Where a channel message became a Session's input.
 - `pos` — Its position in that Session's Log.
 - `owner` — Whether its sender was the owner when it was accepted.
 
+## struct `Contact`
+
+`src/ports/store/contact.rs`
+
+```rust
+pub struct Contact {
+    pub here: ContactHere,
+    pub absent: Vec<AbsentNode>,
+    pub back: Vec<NodeRef>,
+}
+```
+
+How this node stands with its Space's control plane, and which others are away.
+
+While this node is out of contact it says nothing of the others: what it has read of them may be
+long out of date.
+
+- `here` — Whether this node is in contact.
+- `absent` — The other nodes that are away, in the order of their identities.
+- `back` — The other nodes that were away before, and have been in contact for a while since.
+
+### `Contact::absence_of`
+
+```rust
+pub fn absence_of(&self, node: NodeId) -> Option<&AbsentNode>
+```
+
+How `node` is away; none while it is in contact, as far as this node can tell.
+
+### `Contact::is_gone`
+
+```rust
+pub fn is_gone(&self, node: NodeId) -> bool
+```
+
+Whether `node` is away for so long that its trees may be taken over.
+
+### `Contact::lost`
+
+```rust
+pub fn lost(&self) -> Option<LostContact>
+```
+
+How this node is out of contact; none while it is in contact.
+
+### `Contact::trees_wait`
+
+```rust
+pub fn trees_wait(&self) -> Option<LostContact>
+```
+
+As `Self::lost`, once the trees this node holds wait for contact.
+
+Implements:
+
+```rust
+impl Clone for Contact
+impl Debug for Contact
+impl Default for Contact
+impl Eq for Contact
+impl PartialEq for Contact
+impl Serialize for Contact
+```
+
+## enum `ContactHere`
+
+`src/ports/store/contact.rs`
+
+```rust
+pub enum ContactHere {
+    Steady,
+    Lost(LostContact),
+    Regained,
+}
+```
+
+Whether this node is in contact with the control plane.
+
+- `Steady` — It is, or was not confirmed only just now.
+- `Lost` — It lost contact a while ago, or has had none since Enco started.
+- `Regained` — It is again, and not yet for so long that it would count as steady.
+
+Implements:
+
+```rust
+impl Clone for ContactHere
+impl Copy for ContactHere
+impl Debug for ContactHere
+impl Default for ContactHere
+impl Eq for ContactHere
+impl PartialEq for ContactHere
+impl Serialize for ContactHere
+```
+
 ## enum `ContentKind`
 
-`src/ports/store.rs`
+`src/ports/store/content.rs`
 
 ```rust
 pub enum ContentKind {
@@ -2861,7 +3046,7 @@ impl From<Unobtained> for FetchError
 
 ## enum `FetchWait`
 
-`src/ports/store.rs`
+`src/ports/store/content.rs`
 
 ```rust
 pub enum FetchWait {
@@ -3121,16 +3306,19 @@ impl<'a> Debug for Given<'a>
 pub struct Halted {
     pub sessions: Vec<SessionRef>,
     pub halt_pending: Vec<SessionRef>,
+    pub lost_contact: Option<LostContact>,
 }
 ```
 
-A halted subtree, as far as its actors could take the halt.
+A halted subtree, as far as its Sessions could take the halt.
 
 - `sessions` — The Sessions halted, the top of the subtree first.
-- `halt_pending` — Those of `sessions` whose actor ended before taking the halt, after a failure or as the
-  host shut down.
+- `halt_pending` — Those of `sessions` that have not taken the halt, which stays in their Inboxes.
+- `lost_contact` — How this node is out of contact, for which those wait: they take the halt once contact is
+  back.
 
-  The halt stays in the Session's Inbox, and is taken when the host next starts.
+  None when their actors ended, after a failure or as the host shut down: they take it when
+  the host next starts.
 
 Implements:
 
@@ -3252,6 +3440,35 @@ impl Display for Holder
 impl Eq for Holder
 impl PartialEq for Holder
 impl Serialize for Holder
+```
+
+## struct `HolderAbsence`
+
+`src/kernel/succession.rs`
+
+```rust
+pub struct HolderAbsence {
+    pub holder: crate::AbsentNode,
+    pub obstacle: Option<HoldObstacle>,
+}
+```
+
+How the node that holds a tree is absent, and what keeps this one from going on with the tree.
+
+Once the holder is gone, a node that sees something to do in the tree goes on with it.
+
+- `holder` — The node that holds the tree.
+- `obstacle` — What keeps this node from going on with the tree though there is something to do in it; none
+  when nothing does, or there is nothing to do.
+
+Implements:
+
+```rust
+impl Clone for HolderAbsence
+impl Debug for HolderAbsence
+impl Eq for HolderAbsence
+impl PartialEq for HolderAbsence
+impl Serialize for HolderAbsence
 ```
 
 ## enum `HolderChangeOutcome`
@@ -3723,8 +3940,9 @@ pub async fn halted(&self, halt: &Event) -> Result<Place<Halted>, KernelError>
 What came of `halt`, which the Session at the top of a subtree was given on this node.
 
 Of a tree this node holds, this waits until each Session of the subtree has taken the halt
-or its actor has ended. Of one another node holds, it returns at once: the halt goes to that
-node as any input does, and stops the subtree there.
+or its actor has ended, but no longer than this node may write to the tree. Of one another
+node holds, it returns at once: the halt goes to that node as any input does, and stops the
+subtree there.
 
 ### `Kernel::archive`
 
@@ -3780,6 +3998,31 @@ It works in this node's default working directory, with its home and the variabl
 registered now. Once `cancel` is cancelled no tool begins, and one that has begun
 ends soon. Returns once the tool has ended; what its outcome names is in this node's store
 then.
+
+### `Kernel::hold_obstacle`
+
+`src/kernel/succession.rs`
+
+```rust
+pub async fn hold_obstacle(&self, root: SessionId, profiles: Option<BTreeMap<ProfileName, SessionName>>) -> Result<Option<HoldObstacle>, KernelError>
+```
+
+What keeps this node from going on with the tree of `root` now; none when nothing does.
+
+`profiles` are those the tree uses, each with a Session that does, as a node that has more
+of it says; none reads them from what is here. A node is asked this before a tree goes to
+it, and asks itself before it takes one over without the owner.
+
+### `Kernel::holder_absence`
+
+`src/kernel/succession.rs`
+
+```rust
+pub async fn holder_absence(&self, session: &SessionRecord) -> Result<Option<HolderAbsence>, KernelError>
+```
+
+How the node that holds `session` is absent; none while it is there, as far as this node can
+tell, or is this node, and none for an archived Session.
 
 ### `Kernel::take_over`
 
@@ -4467,6 +4710,38 @@ The next entry, once it is committed; none once the Log has ended.
 Fails with `KernelError::SessionGone` once this node has the Session no more.
 
 Dropping the future before it resolves loses no entry: the next call gives it.
+
+## struct `LostContact`
+
+`src/ports/store/contact.rs`
+
+```rust
+pub struct LostContact {
+    pub since: DateTime<Utc>,
+    pub until: DateTime<Utc>,
+    pub trees_wait: bool,
+}
+```
+
+Since when a node is out of contact, and what becomes of what it holds.
+
+- `since` — Since when, by its own clock.
+- `until` — Until when it goes on with the trees it holds, unless contact is back by then.
+- `trees_wait` — Whether that time has come: nothing is written to those trees any more, which wait until
+  contact is back or another node takes them over.
+
+Implements:
+
+```rust
+impl Clone for LostContact
+impl Copy for LostContact
+impl Debug for LostContact
+impl<'de> Deserialize<'de> for LostContact
+impl Eq for LostContact
+impl Hash for LostContact
+impl PartialEq for LostContact
+impl Serialize for LostContact
+```
 
 ## struct `MisnamedNode`
 
@@ -7102,6 +7377,12 @@ One input handed from a Session owner to another Session's Inbox.
 - `event` — Sender-assigned identity and complete input.
 - `kind` — Preconditions and whether failed delivery may leave the local facts committed.
 
+Implements:
+
+```rust
+impl Clone for SessionDelivery
+```
+
 ## enum `SessionDeliveryKind`
 
 `src/ports/store/commit.rs`
@@ -7126,6 +7407,12 @@ Meaning of a cross-Session write within its owning Session's commit.
   The child exists, or the settlement in the same commit creates it from its creation record.
   - `profile` — Supplied profile must match an existing child's effective profile.
   - `working_dir` — Supplied directory must match an existing child's effective directory.
+
+Implements:
+
+```rust
+impl Clone for SessionDeliveryKind
+```
 
 ## enum `SessionLookupError`
 
@@ -7179,6 +7466,7 @@ pub struct SessionOverview {
     pub children: usize,
     pub context: ContextUsage,
     pub place: Place<RunOverview>,
+    pub holder_absence: Option<HolderAbsence>,
 }
 ```
 
@@ -7188,6 +7476,7 @@ One Session as its owner reads it, from its actor, its Log and the running confi
 - `children` — Number of its unarchived direct children.
 - `context` — How much context its current conversation uses.
 - `place` — Where it runs, with how it does when that is here.
+- `holder_absence` — How the node that holds it is absent; none while it is there, or is this node.
 
 Implements:
 
@@ -7233,6 +7522,7 @@ impl PartialEq for SessionSelector
 pub struct SessionStatus {
     pub session: SessionRecord,
     pub place: Place<ActorState>,
+    pub holder_absence: Option<HolderAbsence>,
 }
 ```
 
@@ -7241,6 +7531,7 @@ serialize beside the record's own fields.
 
 - `session` — Durable Session metadata.
 - `place` — Where it runs, with what its actor is doing when that is here.
+- `holder_absence` — How the node that holds it is absent; none while it is there, or is this node.
 
 Implements:
 
@@ -7338,6 +7629,7 @@ pub enum StoreError {
         binding: Binding,
         epoch: Epoch,
     },
+    OutOfContact,
     OutOfOrder {
         session: SessionId,
         expected: LogPos,
@@ -7369,6 +7661,11 @@ A failed local storage operation or commit precondition of this node's store.
   - `session` — The Session written to.
   - `binding` — Who holds its tree.
   - `epoch` — The hold the writer took the tree to be in.
+- `OutOfContact` — This node holds the tree, and has been out of contact for too long to write to it: another
+  node may take it over.
+
+  Nothing was written. Once contact is back, and no other node has the tree, the same write
+  goes through.
 - `OutOfOrder` — The append would leave a gap or overwrite a fact.
   - `session` — Session being committed.
   - `expected` — Required next Log position.
@@ -7501,6 +7798,7 @@ pub enum Takeover {
     Unconfirmed {
         holder: Holder,
         until: Option<DateTime<Utc>>,
+        absence: Option<crate::AbsentNode>,
     },
     Done,
 }
@@ -7513,6 +7811,10 @@ What came of the owner's request to take a tree over.
   - `holder` — The node that holds it.
   - `until` — The time of the last thing here that the tree would go on from; none when nothing of it
     is here.
+  - `absence` — How that node is absent; none when the two nodes are only not connected with each other.
+
+    Once it is gone, the tree is taken over without the owner as soon as there is something
+    to do in it.
 - `Done` — This node holds the tree now.
 
 Implements:
@@ -8364,6 +8666,18 @@ The Sessions whose Inbox gets an input from now on, whoever wrote it.
 Whoever writes an input does nothing more: the kernel hears of it here and has the
 Session's actor look at its Inbox.
 
+### `Store::tree_changes`
+
+```rust
+fn tree_changes(&self) -> SessionChanges
+```
+
+The trees that get a commit or an input from now on, each by its root, whichever node did
+that.
+
+Whoever goes by what a tree does next, or by its schedules, hears of it here: that follows
+from its Logs and Inboxes alone.
+
 ### `Store::sessions`
 
 ```rust
@@ -8426,6 +8740,15 @@ They are read in one transaction, whichever node holds the Sessions. A Session n
 its committed view, and in each that view becomes as the Session consumes its pending
 commands, a prefix at a time.
 
+### `Store::profiles_in_tree`
+
+```rust
+async fn profiles_in_tree(&self, root: SessionId) -> Result<BTreeMap<ProfileName, SessionName>, StoreError>
+```
+
+The profiles that the tree of `root` uses as this node has it, each with one of the Sessions
+that use it; those that the commands waiting here name count too.
+
 ### `Store::look_up`
 
 ```rust
@@ -8476,6 +8799,34 @@ The index of the last log entry this node applied; none before the first.
 It changes after every transaction that applies the control plane here, whichever node
 sent the commands: whoever follows the control plane waits on it and reads the store
 again.
+
+### `Store::contact`
+
+```rust
+fn contact(&self) -> watch::Receiver<Contact>
+```
+
+Which nodes of the Space are in contact, as this node can tell now and from now on.
+
+### `Store::absences_heard_of`
+
+```rust
+async fn absences_heard_of(&self, main: Option<SessionId>) -> Result<Vec<(SessionRecord, AbsenceId)>, StoreError>
+```
+
+The absences that roots on this node have heard of, each root with the latest one of each
+node: it was told of it, or went on here for it.
+
+`main` alone is told that a node is gone.
+
+### `Store::until_in_contact`
+
+```rust
+async fn until_in_contact(&self) -> Result<(), StoreError>
+```
+
+Wait until this node may write to the trees it holds, which it may unless it is out of
+contact for too long.
 
 ### `Store::create_root`
 
@@ -8567,22 +8918,22 @@ async fn prepare_takeover(&self, root: SessionId) -> Result<BeforeTakeover, Stor
 How the tree of `root` stands for being taken over by this node, whose copy first takes what
 more of it the connected members have.
 
-It takes nothing when this node holds the tree, or is connected with the one that does.
-Either may come to be so while it takes some, and that is the answer then. A copy that
-stopped stays where it is.
+It takes nothing when this node holds the tree, or the tree can come by itself. Either may
+come to be so while it takes some, and that is the answer then. A copy that stopped stays
+where it is.
 
 ### `Store::take_over`
 
 ```rust
-async fn take_over(&self, root: SessionId, held: Epoch) -> Result<Result<(), SessionArchived>, SubmitError>
+async fn take_over(&self, root: SessionId, held: Epoch, by: TakeoverBy) -> Result<Result<(), SessionArchived>, SubmitError>
 ```
 
-Have the control plane give the tree of `root` to this node, unless the hold `held` has
-ended, or answer that the root is archived.
+Have the control plane give the tree of `root` to this node, which `by` allows, unless the
+hold `held` has ended, or answer that the root is archived.
 
-Once this returns, that hold has ended: this node holds the tree, unless another change of
-its holder came first. A decision that does not reach this node may still make it the holder
-later.
+Once this returns, that hold has ended, or `by` allows it no more. This node holds the tree
+then, unless another change of its holder came first or the node that holds it is back. A
+decision that does not reach this node may still make it the holder later.
 
 ### `Store::archive`
 
@@ -8656,11 +9007,13 @@ reading only as far back as the fold needs.
 ### `Store::commit`
 
 ```rust
-async fn commit(&self, session: SessionId, commit: Commit) -> Result<CommitOutcome, StoreError>
+async fn commit(&self, session: SessionId, commit: Arc<Commit>) -> Result<CommitOutcome, StoreError>
 ```
 
 Atomically append facts and consume their Inbox inputs after checking ownership and
 positions.
+
+Fails with `StoreError::OutOfContact` while this node may not write to the trees it holds.
 
 While a halt waits, also in the commit that consumes it, the Session starts nothing: a
 commit that creates a child or sends a message or delegation is rejected as `Halted`, and
@@ -8757,14 +9110,17 @@ The schedules of every unarchived Session, or of one, in their effective view.
 That is the committed rows with the owners' pending cancels and the pending reminders
 applied.
 
-### `Store::held_schedules`
+### `Store::schedules_given_here`
 
 ```rust
-async fn held_schedules(&self) -> Result<Vec<Schedule>, StoreError>
+async fn schedules_given_here(&self) -> Result<Vec<Schedule>, StoreError>
 ```
 
-The schedules of the unarchived Sessions this node holds, whose reminders are its to give,
-in their effective view.
+The schedules of unarchived Sessions whose reminders this node gives, in their effective
+view.
+
+They are those of the Sessions it holds, and of those whose node is gone for so long that it
+gives none. Several nodes may give one then, under one identity.
 
 ### `Store::registry`
 

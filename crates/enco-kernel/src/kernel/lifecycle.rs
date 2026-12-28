@@ -3,16 +3,19 @@
 use super::*;
 use crate::session::{Doubt, NotBegun, Working};
 
-/// A halted subtree, as far as its actors could take the halt.
+/// A halted subtree, as far as its Sessions could take the halt.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Halted {
     /// The Sessions halted, the top of the subtree first.
     pub sessions: Vec<SessionRef>,
-    /// Those of `sessions` whose actor ended before taking the halt, after a failure or as the
-    /// host shut down.
-    ///
-    /// The halt stays in the Session's Inbox, and is taken when the host next starts.
+    /// Those of `sessions` that have not taken the halt, which stays in their Inboxes.
     pub halt_pending: Vec<SessionRef>,
+    /// How this node is out of contact, for which those wait: they take the halt once contact is
+    /// back.
+    ///
+    /// None when their actors ended, after a failure or as the host shut down: they take it when
+    /// the host next starts.
+    pub lost_contact: Option<LostContact>,
 }
 
 /// A channel conversation that needs a root of its own.
@@ -272,10 +275,21 @@ impl Kernel {
     /// What came of `halt`, which the Session at the top of a subtree was given on this node.
     ///
     /// Of a tree this node holds, this waits until each Session of the subtree has taken the halt
-    /// or its actor has ended. Of one another node holds, it returns at once: the halt goes to that
-    /// node as any input does, and stops the subtree there.
+    /// or its actor has ended, but no longer than this node may write to the tree. Of one another
+    /// node holds, it returns at once: the halt goes to that node as any input does, and stops the
+    /// subtree there.
     pub async fn halted(&self, halt: &Event) -> Result<Place<Halted>, KernelError> {
-        let here = subtree::halted(&self.deps, halt.session, halt.id);
+        let here = async {
+            let mut contact = self.deps.store.contact();
+            let trees_wait = contact.wait_for(|contact| contact.trees_wait().is_some());
+            // Nothing is recorded here then, and no one knows for how long.
+            let lost = tokio::select! {
+                biased;
+                halted = subtree::halted(&self.deps, halt.session, halt.id) => return halted,
+                Ok(contact) = trees_wait => contact.trees_wait(),
+            };
+            subtree::halted_so_far(&self.deps, halt.session, halt.id, lost).await
+        };
         self.placed(halt.session, here).await
     }
 

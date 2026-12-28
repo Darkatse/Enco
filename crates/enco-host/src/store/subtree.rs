@@ -4,7 +4,8 @@
 //! passes down as it accepts it. An archive gives each Session its own halt, the last input the
 //! Session accepts.
 use super::{
-    BackendResult, accept, changes::SessionTransaction, database::Database, sessions, tree_commits,
+    BackendResult, accept, changes::SessionTransaction, database::Database, own_lease::OwnLease,
+    sessions, tree_commits,
 };
 use enco_core::*;
 use enco_kernel::{SessionArchived, StoreError};
@@ -18,7 +19,7 @@ pub(super) fn write_halts(
     tx: &mut SessionTransaction<'_>,
     halts: &[Event],
 ) -> Result<(), StoreError> {
-    let accepted = accept::events_in(tx, &accept::encode_events(halts)?)?;
+    let accepted = accept::events_in(tx, &accept::encode_events(halts)?, None)?;
     for (halt, accepted) in halts.iter().zip(accepted) {
         if accepted.refused() {
             return Err(StoreError::backend(format!(
@@ -73,6 +74,7 @@ pub(super) fn halt_waits(connection: &Connection, session: SessionId) -> Result<
 /// so their names are free as soon as it commits.
 pub(super) fn archive_child(
     database: &mut Database,
+    lease: &OwnLease,
     child: SessionId,
     by: Option<SessionRef>,
     at: DateTime<Utc>,
@@ -87,7 +89,7 @@ pub(super) fn archive_child(
         by,
         at,
     };
-    let pos = tree_commits::next_as_holder(&tx, &row, row.binding.epoch)?;
+    let pos = tree_commits::next_as_holder(&tx, &row, row.binding.epoch, lease)?;
     let taken = tree_commits::archive_child(&mut tx, row.root, pos, &archive)?;
     let halts: Vec<_> = taken.iter().map(|session| archive.halt(*session)).collect();
     write_halts(&mut tx, &halts)?;

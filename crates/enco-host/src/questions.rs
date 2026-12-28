@@ -7,28 +7,30 @@ use crate::{
     link::Incoming,
     store::{FullNodeStore, HoldQuestion, HostQuestion, TreeProfiles, encoded},
 };
-use enco_core::RoamObstacle;
-use enco_kernel::{Kernel, Registry, RegistryError, RemoteCall, Store};
+use enco_kernel::{Kernel, RemoteCall};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 /// Answer the other nodes' questions about Sessions to this node's host, side by side, until
 /// shutdown.
 ///
-/// The questions are taken from `store` from now on, and each is answered from `store` and `kernel`
-/// as they are then. One that this node fails to answer is let go of, and the node that asked finds
-/// no answer.
+/// The questions are taken from `store` from now on, and each is answered by `kernel` as it is
+/// then. One that this node fails to answer is let go of, and the node that asked finds no answer.
 ///
 /// A call runs until its tool has ended, which it is told to once no one waits for the outcome any
 /// more or this node shuts down.
-pub fn answer_questions(kernel: Arc<Kernel>, store: Arc<FullNodeStore>) -> Following {
+pub fn answer_questions(kernel: Arc<Kernel>, store: &FullNodeStore) -> Following {
     let questions = store.host_questions();
     questions.answer_each(move |question, asked, stop| {
-        let (kernel, store) = (kernel.clone(), store.clone());
+        let kernel = kernel.clone();
         async move {
             match question {
-                HostQuestion::Hold(question) => {
-                    let obstacle = obstacle(&store, kernel.registry(), question);
+                HostQuestion::Hold(HoldQuestion { root, profiles }) => {
+                    let profiles = match profiles {
+                        TreeProfiles::Told(profiles) => Some(profiles),
+                        TreeProfiles::LookUp => None,
+                    };
+                    let obstacle = kernel.hold_obstacle(root, profiles);
                     if let Some(obstacle) = stop.run_until_cancelled(obstacle).await {
                         give(asked, obstacle.map(|obstacle| encoded(&obstacle)));
                     }
@@ -67,27 +69,4 @@ async fn run(
         }
     };
     give(asked, ran.map(|answer| encoded(&answer)));
-}
-
-/// What keeps this node from holding the tree of `question`; none when nothing does.
-async fn obstacle(
-    store: &FullNodeStore,
-    registry: &Registry,
-    HoldQuestion { root, profiles }: HoldQuestion,
-) -> Result<Option<RoamObstacle>, RegistryError> {
-    let elsewhere = store.elsewhere(root).await?;
-    if elsewhere.is_some_and(|elsewhere| elsewhere.copy.stopped.is_some()) {
-        return Ok(Some(RoamObstacle::CopyStopped));
-    }
-    let profiles = match profiles {
-        TreeProfiles::Told(profiles) => profiles,
-        TreeProfiles::LookUp => store.profiles_in_tree(root).await?,
-    };
-    let view = registry.view();
-    let mut unusable = profiles
-        .into_iter()
-        .filter(|(profile, _)| !view.can_reply(profile));
-    Ok(unusable
-        .next()
-        .map(|(profile, session)| RoamObstacle::NoReplyModel { session, profile }))
 }

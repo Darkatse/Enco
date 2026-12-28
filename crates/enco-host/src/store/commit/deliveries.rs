@@ -67,7 +67,7 @@ fn deliver_one(
         event: &delivery.event,
         document,
     };
-    if !accept::events_in(tx, std::slice::from_ref(&encoded))?[0].refused() {
+    if !accept::events_in(tx, std::slice::from_ref(&encoded), None)?[0].refused() {
         return Ok(Ok(()));
     }
     match delivery.kind {

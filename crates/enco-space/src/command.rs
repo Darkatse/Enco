@@ -1,8 +1,8 @@
 //! Commands to the control plane: what each asks it to record.
 use crate::Root;
 use enco_core::{
-    Addresses, CommandId, DateTime, Epoch, HolderChangeCause, IfTaken, Member, MemoryId, NodeId,
-    Registration, Relay, Sealed, SecretName, SessionId, Statement, Uptime, Utc,
+    AbsenceId, Addresses, CommandId, DateTime, Epoch, HolderChangeCause, IfTaken, Member, MemoryId,
+    NodeId, Registration, Relay, Sealed, SecretName, SessionId, Statement, Uptime, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +57,9 @@ pub enum CommandBody {
     ///
     /// Accepted for a member that has no vote, when the command carries the secrets as
     /// [`Resealed`] says. A node removed before stays as it was removed, and nothing is recorded.
+    ///
+    /// The node is absent from then on for good, unless it is already: it hears nothing more, so
+    /// the trees it holds are taken over as those of any node that is away.
     RemoveMember {
         /// The member to remove.
         node: NodeId,
@@ -91,6 +94,22 @@ pub enum CommandBody {
         /// Every member that is to vote.
         voters: BTreeSet<NodeId>,
     },
+    /// Record that a member is out of contact with the rest of the Space.
+    ///
+    /// Accepted for a member that is not absent already, whoever noticed it.
+    BeginAbsence {
+        /// The member that is out of contact.
+        node: NodeId,
+        /// Since when nothing was heard from it.
+        since: DateTime<Utc>,
+    },
+    /// Record that a member is back, which it says itself. Accepted while it is in that absence.
+    EndAbsence {
+        /// The absence that ends.
+        absence: AbsenceId,
+        /// The time the member was back.
+        at: DateTime<Utc>,
+    },
     /// Give a name a root. Accepted unless the root's identity is already listed.
     CreateRoot {
         /// The root to list when the name is free, or when `if_taken` lets it take another.
@@ -109,7 +128,8 @@ pub enum CommandBody {
     ///
     /// Accepted for an unarchived root in the hold the command names, when the node is a full node
     /// and does not hold the tree already. So of two changes prepared in one hold only the first
-    /// takes effect, and one that arrives late takes none.
+    /// takes effect, and one that arrives late takes none. A takeover that goes by an absence is
+    /// accepted only while the holder is in that one.
     ChangeHolder {
         /// The root of the tree.
         root: SessionId,

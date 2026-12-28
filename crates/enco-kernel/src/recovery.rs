@@ -4,7 +4,7 @@
 //! root did not leave. A start that is not in the Log was not made, for it is recorded before it is
 //! made; only where the tree was taken over may the record have been left behind.
 use crate::{
-    Arrival, StoreError,
+    Arrival, SessionDelivery, SessionDeliveryKind, StoreError,
     open_run::OpenRun,
     outcome::{self, NoResult},
     session::{ActorStop, NotBegun, SessionActor},
@@ -38,6 +38,10 @@ impl SessionActor {
     /// is settled as far as it is known, and its Run ends. One between two Rounds goes on when the
     /// root went here, and ends otherwise. That the Session is on another node now is written after
     /// that: nothing may come between a call and its result.
+    ///
+    /// When the tree is here because its node was away for too long, no one is there who would have
+    /// a Session go on with what was cut off, so it leaves itself an input that says so. Where Enco
+    /// restarted it does not: what was cut off may be why, and would stop it again and again.
     pub(crate) async fn go_on(&mut self) -> Result<(), ActorStop> {
         let arrival = self.deps.store.arrival(self.session.id).await?;
         let stayed = match (&arrival, self.unsettled_roam()) {
@@ -52,12 +56,50 @@ impl SessionActor {
         };
         let cause = arrival.as_ref().map(|arrival| &arrival.cause);
         let mut entries = self.closing_entries(cause).await?;
+        let cut_off = match cause {
+            Some(cause) if !entries.is_empty() => self.cut_off(cause).await?,
+            _ => None,
+        };
         entries.extend(arrival.map(|arrival| self.holder_changed(arrival)));
         entries.extend(stayed);
-        if !entries.is_empty() {
-            self.commit(entries, None).await?;
+        if entries.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let deliveries = cut_off.into_iter().collect();
+        let outcome = self.commit_checked(entries, None, deliveries).await?;
+        Ok(outcome.committed()?)
+    }
+
+    /// The input that this Session leaves itself for its work, which was cut off by `cause`; none
+    /// when someone else has it go on.
+    ///
+    /// That is whoever took the tree over, a parent that waits for the answer and hears that there
+    /// is none, or whoever wrote an input or a halt that waits already. A command that leaves the
+    /// inputs as they were has it do nothing.
+    async fn cut_off(&self, cause: &ArrivalCause) -> Result<Option<SessionDelivery>, StoreError> {
+        let ArrivalCause::Takeover {
+            holder,
+            absent_since: Some(_),
+            ..
+        } = cause
+        else {
+            return Ok(None);
+        };
+        let answers_parent = self.delivery.destination() == Some(&ReplyDestination::Parent);
+        let waiting = self.deps.store.pending(self.session.id).await?;
+        if answers_parent || waiting.iter().any(|event| !event.body.leaves_inputs()) {
+            return Ok(None);
+        }
+        Ok(Some(SessionDelivery {
+            event: Event {
+                id: EventId::new(),
+                session: self.session.id,
+                source: EventSource::Enco,
+                body: EventBody::WorkCutOff { on: holder.clone() },
+                received_at: self.deps.clock.now(),
+            },
+            kind: SessionDeliveryKind::Boundary,
+        }))
     }
 
     /// The entries that close the open Run, if it cannot go on; `cause` is why the tree came here

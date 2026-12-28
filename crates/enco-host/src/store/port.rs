@@ -3,14 +3,15 @@
 //! It holds no rule of its own: each call goes to the module that owns the rows or files it is
 //! about.
 use super::{
-    FullNodeStore, TreeProfiles, accept, commit, connections, consensus, content, control,
-    database, evidence, holder, log, lookup, plans, registry, roots, schedules, sessions, subtree,
+    FullNodeStore, TreeProfiles, accept, commit, connections, consensus, content::Content,
+    database, evidence, heard, holder, log, lookup, plans, registry, roots, schedules, sessions,
+    subtree,
 };
 use async_trait::async_trait;
 use enco_core::*;
 use enco_kernel::*;
 use enco_space::CommandBody;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio::sync::watch;
 
 #[async_trait]
@@ -21,6 +22,24 @@ impl Store for FullNodeStore {
 
     fn applied(&self) -> watch::Receiver<Option<u64>> {
         self.space.published.applied()
+    }
+
+    fn contact(&self) -> watch::Receiver<Contact> {
+        self.space.contact()
+    }
+
+    async fn absences_heard_of(
+        &self,
+        main: Option<SessionId>,
+    ) -> Result<Vec<(SessionRecord, AbsenceId)>, StoreError> {
+        let node = self.space.member.node;
+        self.database
+            .read(move |connection| heard::absences(connection, node, main))
+            .await
+    }
+
+    async fn until_in_contact(&self) -> Result<(), StoreError> {
+        self.space.until_in_contact().await
     }
 
     fn node(&self) -> NodeRef {
@@ -36,6 +55,10 @@ impl Store for FullNodeStore {
 
     fn inbox_changes(&self) -> SessionChanges {
         SessionChanges::of(&self.change_senders.inbox)
+    }
+
+    fn tree_changes(&self) -> SessionChanges {
+        SessionChanges::of(&self.change_senders.tree)
     }
 
     async fn safe_mode(&self) -> Result<bool, StoreError> {
@@ -110,6 +133,15 @@ impl Store for FullNodeStore {
         self.database.read(sessions::profiles_in_use).await
     }
 
+    async fn profiles_in_tree(
+        &self,
+        root: SessionId,
+    ) -> Result<BTreeMap<ProfileName, SessionName>, StoreError> {
+        self.database
+            .read(move |connection| sessions::profiles_in_tree(connection, root))
+            .await
+    }
+
     async fn create_root(
         &self,
         command: CommandId,
@@ -178,8 +210,9 @@ impl Store for FullNodeStore {
         &self,
         root: SessionId,
         held: Epoch,
+        by: TakeoverBy,
     ) -> Result<Result<(), SessionArchived>, SubmitError> {
-        holder::take_over(self, root, held).await
+        holder::take_over(self, root, held, by).await
     }
 
     async fn log(
@@ -198,14 +231,7 @@ impl Store for FullNodeStore {
         by: Option<SessionRef>,
         at: DateTime<Utc>,
     ) -> Result<Result<(), SessionArchived>, SubmitError> {
-        let root = self
-            .database
-            .read(move |connection| control::root(connection, top));
-        if let Some(root) = root.await? {
-            return self.archive_root(root, at).await;
-        }
-        let archive = move |database: &mut _| subtree::archive_child(database, top, by, at);
-        Ok(self.database.write(archive).await?)
+        self.archive_subtree(top, by, at).await
     }
 
     async fn halted(&self, top: SessionId, halt: EventId) -> Result<Vec<SessionRef>, StoreError> {
@@ -240,14 +266,15 @@ impl Store for FullNodeStore {
     async fn commit(
         &self,
         session: SessionId,
-        commit: Commit,
+        commit: Arc<Commit>,
     ) -> Result<CommitOutcome, StoreError> {
         let plan = match &commit.plan {
             Some(plan) => plans::prepare(&self.database, session, plan.clone()).await?,
             None => None,
         };
+        let lease = Arc::clone(&self.space.lease);
         self.database
-            .write(move |database| commit::commit(database, session, commit, plan))
+            .write(move |database| commit::commit(database, &lease, session, &commit, plan))
             .await
     }
 
@@ -331,10 +358,10 @@ impl Store for FullNodeStore {
             .await
     }
 
-    async fn held_schedules(&self) -> Result<Vec<Schedule>, StoreError> {
-        let node = self.space.member.node;
+    async fn schedules_given_here(&self) -> Result<Vec<Schedule>, StoreError> {
+        let (node, contact) = (self.space.member.node, self.space.contact());
         self.database
-            .read(move |connection| schedules::held(connection, node))
+            .read(move |connection| schedules::given_by(connection, node, &contact.borrow()))
             .await
     }
 
@@ -414,15 +441,12 @@ impl Store for FullNodeStore {
     ) -> Result<Vec<u8>, FetchError> {
         self.space
             .exchange
-            .fetch(content::Content::artifact(*hash), wait)
+            .fetch(Content::artifact(*hash), wait)
             .await
     }
 
     async fn held_artifact(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError> {
-        self.space
-            .contents
-            .read(content::Content::artifact(*hash))
-            .await
+        self.space.contents.read(Content::artifact(*hash)).await
     }
 
     async fn put_blob(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {
@@ -430,21 +454,15 @@ impl Store for FullNodeStore {
     }
 
     async fn fetch_blob(&self, hash: &ContentHash, wait: FetchWait) -> Result<Vec<u8>, FetchError> {
-        self.space
-            .exchange
-            .fetch(content::Content::blob(*hash), wait)
-            .await
+        self.space.exchange.fetch(Content::blob(*hash), wait).await
     }
 
     async fn held_blob(&self, hash: &ContentHash) -> Result<Option<Vec<u8>>, StoreError> {
-        self.space
-            .contents
-            .read(content::Content::blob(*hash))
-            .await
+        self.space.contents.read(Content::blob(*hash)).await
     }
 
     async fn get_blob(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError> {
-        self.space.contents.get(content::Content::blob(*hash)).await
+        self.space.contents.get(Content::blob(*hash)).await
     }
 
     async fn put_artifact(&self, bytes: &[u8]) -> Result<ContentHash, StoreError> {
@@ -452,10 +470,7 @@ impl Store for FullNodeStore {
     }
 
     async fn artifact(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError> {
-        self.space
-            .contents
-            .get(content::Content::artifact(*hash))
-            .await
+        self.space.contents.get(Content::artifact(*hash)).await
     }
 
     fn blob_path(&self, hash: &ContentHash) -> PathBuf {

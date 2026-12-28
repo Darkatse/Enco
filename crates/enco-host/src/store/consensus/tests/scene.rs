@@ -2,6 +2,7 @@
 //! commands it is to submit, and reads everything from what the hosts report, in simulated time.
 use super::*;
 use enco_core::CommandId;
+use enco_kernel::Contact;
 use openraft::type_config::async_runtime::WatchReceiver;
 use std::collections::{BTreeSet, VecDeque};
 
@@ -22,9 +23,15 @@ pub(super) struct Told {
     /// Whose votes count, as each host has applied it.
     quorums: BTreeMap<&'static str, Quorums>,
     /// Which members each host's link is connected with, itself included.
-    connected: BTreeMap<&'static str, BTreeSet<NodeId>>,
+    pub(super) connected: BTreeMap<&'static str, BTreeSet<NodeId>>,
     /// Why no command is taken from each host, as its status would say; none while they are.
     pub(super) unavailable: BTreeMap<&'static str, Option<String>>,
+    /// The nodes that each host has read are absent.
+    pub(super) absent: BTreeMap<&'static str, BTreeSet<NodeId>>,
+    /// When each host was confirmed, by the time of the simulation.
+    pub(super) confirmed: BTreeMap<&'static str, Vec<Duration>>,
+    /// Which nodes are in contact, as each host tells.
+    pub(super) contact: BTreeMap<&'static str, Contact>,
     /// The hosts that began to lead, in order.
     pub(super) led: Vec<&'static str>,
     /// The hosts that lead now.
@@ -74,6 +81,11 @@ async fn host(
     let link = Wire::listen(hosts, published.newest_nodes()).await?;
     let contents = contents(&node.database);
     let exchange = Exchange::new(link.clone(), id, published.clone(), contents.clone());
+    let lease = lease();
+    let (contact, _watching) =
+        contact::start(id, database.clone(), published.applied(), lease.clone());
+    tokio::spawn(report_contact(name, contact, told.clone()));
+    tokio::spawn(report_confirmed(name, lease.clone(), told.clone()));
     let consensus = Consensus::start(
         &database,
         id,
@@ -81,6 +93,7 @@ async fn host(
         exchange,
         published,
         contents,
+        lease,
     )
     .await?;
     let replica = consensus.replica.clone();
@@ -129,6 +142,8 @@ async fn report(
             told.decisions.insert(name, decided);
             let nodes = published.applied_nodes();
             told.quorums.insert(name, nodes.borrow().quorums.clone());
+            let absent = nodes.borrow().absent.keys().copied().collect();
+            told.absent.insert(name, absent);
         }
         if applied.changed().await.is_err() {
             return;
@@ -151,6 +166,31 @@ async fn report_links(name: &'static str, link: Arc<Wire>, replica: Replica, tol
             told.unavailable.insert(name, unavailable);
         }
         tokio::time::sleep(PROBE_INTERVAL).await;
+    }
+}
+
+/// Tell whenever the host `name`, whose `lease` this is, is confirmed.
+async fn report_confirmed(name: &'static str, lease: Arc<OwnLease>, told: Shared<Told>) {
+    let mut confirmed = lease.confirmed();
+    while confirmed.changed().await.is_ok() {
+        let at = turmoil::sim_elapsed().unwrap();
+        let mut told = told.lock().unwrap();
+        told.confirmed.entry(name).or_default().push(at);
+    }
+}
+
+/// Tell which nodes the host `name` says are in contact, whenever that changes.
+async fn report_contact(
+    name: &'static str,
+    mut contact: watch::Receiver<Contact>,
+    told: Shared<Told>,
+) {
+    loop {
+        let now = contact.borrow_and_update().clone();
+        told.lock().unwrap().contact.insert(name, now);
+        if contact.changed().await.is_err() {
+            return;
+        }
     }
 }
 

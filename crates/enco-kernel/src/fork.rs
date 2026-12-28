@@ -299,29 +299,7 @@ fn taken(event: &Event, who: &Who) -> Option<String> {
     } else {
         format!(" to {object}")
     };
-    let sender = || match &event.source {
-        EventSource::Child(child) => {
-            let child = below_root(&child.name).unwrap_or(&child.name);
-            format!("`{child}`")
-        }
-        // The root has none, so nothing comes to it from one.
-        EventSource::Parent => who.parent.clone().unwrap_or_default(),
-        EventSource::Channel {
-            owner: false,
-            sender,
-            sender_name,
-            ..
-        } => format!(
-            "`{}`, a member of a group chat,",
-            sender_name.as_ref().unwrap_or(sender)
-        ),
-        EventSource::Cli
-        | EventSource::Channel { .. }
-        | EventSource::Scheduler
-        | EventSource::Registry
-        | EventSource::ControlPlane
-        | EventSource::FormerHolder(..) => "The owner".into(),
-    };
+    let sender = || sender(event, who);
     Some(match &event.body {
         EventBody::UserMessage {
             text, attachments, ..
@@ -355,6 +333,17 @@ fn taken(event: &Event, who: &Who) -> Option<String> {
             "You were told what else you had done elsewhere, which is not in your history either:\n  {}",
             notice.text.replace('\n', "\n  ")
         ),
+        // The root may be without the owner's context, and is to know no node by its name then.
+        EventBody::WorkCutOff { .. } => {
+            format!("Enco told {object} that {possessive} work had been cut off.")
+        }
+        EventBody::Contact(ContactNotice { change, .. }) => format!(
+            "Enco told {object} that a node {}.",
+            match change {
+                ContactChange::Gone { .. } | ContactChange::Lost { .. } => "had lost contact",
+                ContactChange::Back => "was back in contact",
+            }
+        ),
         EventBody::Backtrack { to: Some(_) } => {
             format!("The owner went back in {possessive} conversation.")
         }
@@ -380,6 +369,34 @@ fn taken(event: &Event, who: &Who) -> Option<String> {
         }
         EventBody::Roam { .. } => format!("The owner asked {object} to go to another node."),
     })
+}
+
+/// Who wrote the words of `event`, which `who` took.
+fn sender(event: &Event, who: &Who) -> String {
+    match &event.source {
+        EventSource::Child(child) => {
+            let child = below_root(&child.name).unwrap_or(&child.name);
+            format!("`{child}`")
+        }
+        // The root has none, so nothing comes to it from one.
+        EventSource::Parent => who.parent.clone().unwrap_or_default(),
+        EventSource::Channel {
+            owner: false,
+            sender,
+            sender_name,
+            ..
+        } => format!(
+            "`{}`, a member of a group chat,",
+            sender_name.as_ref().unwrap_or(sender)
+        ),
+        EventSource::Cli
+        | EventSource::Channel { .. }
+        | EventSource::Enco
+        | EventSource::Scheduler
+        | EventSource::Registry
+        | EventSource::ControlPlane
+        | EventSource::FormerHolder(..) => "The owner".into(),
+    }
 }
 
 fn quoted(text: &str) -> String {

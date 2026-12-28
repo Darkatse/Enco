@@ -56,16 +56,13 @@ impl Connection {
         if let Err(refusal) = self.give(state, key, halt.clone()).await? {
             return Ok(Some(refusal));
         }
-        let receipt = match self.kernel.halted(&halt).await? {
-            Place::Here(halted) => {
-                format!("Halted {name} and its children.{}", halts_pending(&halted))
-            }
-            Place::Elsewhere(Elsewhere { holder, .. }) => {
-                self.node_overview
-                    .halted_elsewhere(session, &holder)
-                    .await?
-            }
+        let halted = self.kernel.halted(&halt).await?;
+        let waits = self.node_overview.why_halt_waits(session, &halted).await?;
+        let pending = match &halted {
+            Place::Here(halted) => halts_pending(halted),
+            Place::Elsewhere(_) => String::new(),
         };
+        let receipt = waits.unwrap_or_else(|| format!("Halted {name} and its children.{pending}"));
         Ok(Some(conversation::with_notice(notice, &receipt)))
     }
 

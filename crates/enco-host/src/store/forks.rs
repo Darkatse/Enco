@@ -52,7 +52,7 @@ pub(super) fn find(
     let facts = commits.iter().flat_map(|commit| commit.change.facts());
     let created = facts.filter_map(EntryBody::created_child);
     let created: Vec<_> = created.map(|creation| creation.id).collect();
-    let waiting = accept::waiting_inputs(connection, root, None)?.into_iter();
+    let waiting = accept::waiting_inputs(connection, root, None, None)?.into_iter();
     let unread = waiting.map(|(_, event)| event);
     let unread = unread.filter(|event| points_into(&commits, &created, event));
     Ok(Some(Fork {
@@ -331,7 +331,7 @@ pub(super) fn cut(
     }
     sessions::refold_archives(tx, root)?;
     let inputs: Vec<_> = notice.into_iter().chain(waiting).collect();
-    accept::events_in(tx, &encode_events(&inputs)?)?;
+    accept::events_in(tx, &encode_events(&inputs)?, None)?;
     tx.tree_changed(root);
     Ok(())
 }

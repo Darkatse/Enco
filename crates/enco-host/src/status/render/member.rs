@@ -1,17 +1,18 @@
 //! What the status documents of a full node and of a witness share, and the document of a witness.
 use super::{code, link, next, situations};
 use crate::status::{Attention, MemberStatus, WitnessStatus};
-use enco_core::NodeName;
+use enco_core::{NodeName, Tz};
 use enco_kernel::Unavailable;
 
 impl WitnessStatus {
-    /// The status as the Markdown document `enco status` shows on a witness.
-    pub fn document(&self) -> String {
+    /// The status as the Markdown document `enco status` shows on a witness, with times in
+    /// `timezone`.
+    pub fn document(&self, timezone: Tz) -> String {
         let mut out = String::from(
             "# Enco status\n\nThis node only votes: it has no Sessions, channels or secrets.\n\n",
         );
         needs_attention(&mut out, &self.attention(), None);
-        control_plane(&mut out, &self.member, "");
+        control_plane(&mut out, &self.member, timezone, "");
         node(&mut out, &self.member, "");
         out
     }
@@ -44,8 +45,9 @@ pub(super) fn needs_attention(
     }
 }
 
-/// The control plane as this node sees it, with the Space's nodes; `also` ends its first line.
-pub(super) fn control_plane(out: &mut String, status: &MemberStatus, also: &str) {
+/// The control plane as this node sees it, with the Space's nodes and times in `timezone`; `also`
+/// ends its first line.
+pub(super) fn control_plane(out: &mut String, status: &MemberStatus, timezone: Tz, also: &str) {
     let space = &status.space;
     let control = &space.control_plane;
     let latest = match control.registration {
@@ -61,7 +63,7 @@ pub(super) fn control_plane(out: &mut String, status: &MemberStatus, also: &str)
         },
         control.space,
     ));
-    out.push_str(&format!("\nNodes:\n{}", link::members(status)));
+    out.push_str(&format!("\nNodes:\n{}", link::members(status, timezone)));
 }
 
 /// The host that runs here; `also` ends the line.

@@ -15,12 +15,15 @@
 //! from members it has no record of.
 use super::{machine, quorums::Quorums};
 use crate::store::{BackendResult, FoundedError, control, database};
-use enco_core::{FullMember, Member, NodeId};
+use enco_core::{AbsenceId, FullMember, Member, NodeId};
 use enco_kernel::StoreError;
 use enco_space::{MemberRecord, MemberState};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -39,6 +42,8 @@ pub struct KnownNodes {
     /// The nodes that were removed from the Space, each with the record it had, in node-identity
     /// order.
     pub removed: Vec<Member>,
+    /// The absence each node is in that is recorded as out of contact, a removed one's included.
+    pub absent: BTreeMap<NodeId, AbsenceId>,
 }
 
 impl KnownNodes {
@@ -50,7 +55,12 @@ impl KnownNodes {
             quorums,
             ..Self::default()
         };
-        for MemberRecord { member, state } in records {
+        for record in records {
+            let absent = record.absent();
+            nodes
+                .absent
+                .extend(absent.map(|absence| (absence.node, absence)));
+            let MemberRecord { member, state, .. } = record;
             match state {
                 MemberState::Voting => {
                     nodes.voters.insert(member.node);
@@ -71,11 +81,13 @@ impl KnownNodes {
             voters,
             quorums,
             removed,
+            absent,
         } = self;
         *members == other.members
             && *voters == other.voters
             && *quorums == other.quorums
             && *removed == other.removed
+            && *absent == other.absent
     }
 
     /// Whether the change to `voters` is still under way: until it is complete, those that voted

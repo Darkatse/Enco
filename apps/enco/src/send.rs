@@ -14,9 +14,6 @@ use serde_json::{Value, json};
 ///
 /// There is none when another node took the Session over before it had one; the answer then says
 /// where the Session is.
-///
-/// The answer has none when the node that holds the Session was removed from the Space: no node
-/// takes the input then, for as long as the owner leaves it so.
 pub(crate) async fn wait(
     paths: &Paths,
     session: String,
@@ -36,9 +33,6 @@ pub(crate) async fn wait(
         })
         .await?;
     show_note(&sent);
-    if sent["holder"]["removed"] == true {
-        return Ok(sent);
-    }
     let mut input = Input::new(event_id);
     let outcome = loop {
         let line = client
@@ -193,6 +187,7 @@ mod tests {
             cause: ArrivalCause::Takeover {
                 holder: vps.clone(),
                 removed: false,
+                absent_since: None,
             },
             working_dir: WorkingDir::new(vps.id, "/work".into()).unwrap(),
         };

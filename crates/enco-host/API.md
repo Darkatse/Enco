@@ -23,6 +23,7 @@ Native storage, tools and context policies.
 - enum `JoinAs` — What a node joins a Space as: the kind of member it is to be, before it has the keys that kind takes.
 - struct `Joining` — The store of a node that joins a Space, with its database open and its replica not started.
 - struct `KnownNodes` — The nodes the Space has records of, and which of them vote, as of a position in its log.
+- struct `MachineClock` — The steady clock of the machine the host runs on.
 - struct `Manifest` — A stored source tree: each file's canonical relative path and the address of its bytes.
 - struct `Memories` — The owner's memories on this node: what changes them and what recalls them.
 - struct `MemoryContextSource` — Offers the pinned memories, and the memories recalled for a new message, to each Round.
@@ -36,6 +37,7 @@ Native storage, tools and context policies.
 - struct `SpaceStore` — The store of a member of a Space: its database, and its replica of the Space's control plane, whose log and records live there.
 - struct `StorePaths` — Files owned by the persistence adapter.
 - struct `SystemClock` — Host wall clock; Log order is assigned independently by the Session.
+- trait `SteadyClock` — A clock of this machine that goes on while the machine sleeps, and that is not set.
 - fn `answer_questions` — Answer the other nodes' questions about Sessions to this node's host, side by side, until shutdown.
 - fn `blob_path` — Address a blob without opening the store.
 - fn `development_tool_specs` — The development tools' declarations, available before their handlers exist.
@@ -345,6 +347,7 @@ pub struct KnownNodes {
     pub voters: std::collections::BTreeSet<enco_core::NodeId>,
     pub quorums: super::quorums::Quorums,
     pub removed: Vec<enco_core::Member>,
+    pub absent: std::collections::BTreeMap<enco_core::NodeId, enco_core::AbsenceId>,
 }
 ```
 
@@ -357,6 +360,7 @@ The nodes the Space has records of, and which of them vote, as of a position in 
 - `quorums` — Whose votes count, which follows the change to `voters` a moment later.
 - `removed` — The nodes that were removed from the Space, each with the record it had, in node-identity
   order.
+- `absent` — The absence each node is in that is recorded as out of contact, a removed one's included.
 
 ### `KnownNodes::member`
 
@@ -376,6 +380,22 @@ impl<'de> Deserialize<'de> for KnownNodes
 impl Eq for KnownNodes
 impl PartialEq for KnownNodes
 impl Serialize for KnownNodes
+```
+
+## struct `MachineClock`
+
+`src/clock.rs`
+
+```rust
+pub struct MachineClock;
+```
+
+The steady clock of the machine the host runs on.
+
+Implements:
+
+```rust
+impl SteadyClock for MachineClock
 ```
 
 ## struct `Manifest`
@@ -718,11 +738,11 @@ while it heard from no one that sends it the log.
 ### `Opened::serve`
 
 ```rust
-pub async fn serve(self, link: Arc<dyn Link>) -> Result<Arc<SpaceStore>, StoreError>
+pub async fn serve(self, link: Arc<dyn Link>, clock: Arc<dyn SteadyClock>) -> Result<Arc<SpaceStore>, StoreError>
 ```
 
 Start this node's replica of the Space's control plane, which reaches the other members
-over `link`.
+over `link`; how long the node was out of contact goes by `clock`.
 
 On a node that votes alone this returns once the database reflects everything decided
 before. On any other it waits for no one: the database may lag behind what the Space has
@@ -972,20 +992,40 @@ Implements:
 impl Clock for SystemClock
 ```
 
+## trait `SteadyClock`
+
+`src/clock.rs`
+
+```rust
+pub trait SteadyClock: Send + Sync + 'static
+```
+
+A clock of this machine that goes on while the machine sleeps, and that is not set.
+
+What a node promised of a time holds by it: the timers of a process stand still while the
+machine sleeps, and the wall clock may be set to any time.
+
+### `SteadyClock::now`
+
+```rust
+fn now(&self) -> Moment
+```
+
+The moment it is.
+
 ## fn `answer_questions`
 
 `src/questions.rs`
 
 ```rust
-pub fn answer_questions(kernel: std::sync::Arc<enco_kernel::Kernel>, store: std::sync::Arc<crate::store::FullNodeStore>) -> crate::following::Following
+pub fn answer_questions(kernel: std::sync::Arc<enco_kernel::Kernel>, store: &crate::store::FullNodeStore) -> crate::following::Following
 ```
 
 Answer the other nodes' questions about Sessions to this node's host, side by side, until
 shutdown.
 
-The questions are taken from `store` from now on, and each is answered from `store` and `kernel`
-as they are then. One that this node fails to answer is let go of, and the node that asked finds
-no answer.
+The questions are taken from `store` from now on, and each is answered by `kernel` as it is
+then. One that this node fails to answer is let go of, and the node that asked finds no answer.
 
 A call runs until its tool has ended, which it is told to once no one waits for the outcome any
 more or this node shuts down.
@@ -5466,7 +5506,7 @@ to do next, and the operational documents rendered from those facts.
 - struct `status::MemberStatus` — What every member's status says.
 - struct `status::MissingSecret` — A secret this node reads and cannot open: no value of its name was open when the view was built.
 - struct `status::Node` — This node: what every member's status says, and what runs here.
-- struct `status::NodeOverview` — This node in a few lines, as a channel's `/status` shows it in a private conversation.
+- struct `status::NodeOverview` — What a channel and the command line show of this node beside a Session.
 - enum `status::OwnerAction` — Something only the owner can do; the Agent asks for it.
 - struct `status::Report` — What a node says of itself to another node of its Space that asks.
 - struct `status::RunsReport` — What a node says of what it runs: by which registration, and what does not run as registered.
@@ -5660,6 +5700,16 @@ pub enum AttentionKind<'a> {
         root: &'a str,
         holder: &'a str,
         held_up: &'a enco_kernel::HeldUp,
+        holder_absent: bool,
+    },
+    CannotGoOn {
+        root: &'a str,
+        holder: &'a str,
+        obstacle: &'a enco_core::HoldObstacle,
+    },
+    NodeAbsent {
+        node: &'a enco_core::NodeName,
+        only_votes: bool,
     },
     PortsUnbound {
         ports: &'a [u16],
@@ -5780,7 +5830,7 @@ Fact templates receive only this value, so they cannot infer prose from the step
 
   Creating or archiving a root Session, registering the shared intent, setting a Space
   secret, saving or changing a memory, having a node join, removing a member and changing who
-  votes fail meanwhile; Sessions that exist run on.
+  votes fail meanwhile. The Sessions here go on until the time this node was given is up.
   - `unavailable` — Why the control plane takes no command from this node.
 - `VoterIndispensable` — While this voter is away nothing can be decided in the Space, though the others that vote
   are a majority: they do not reach one another without it.
@@ -5803,6 +5853,15 @@ Fact templates receive only this value, so they cannot infer prose from the step
   - `root` — The name of the tree's root.
   - `holder` — The node that holds the tree.
   - `held_up` — How many wait, and why.
+  - `holder_absent` — Whether that node is absent, so another goes on with the tree if it stays so.
+- `CannotGoOn` — The node that holds a tree is gone, and this one cannot go on with the tree though there is
+  something to do in it.
+  - `root` — The name of the tree's root.
+  - `holder` — The node that holds the tree.
+  - `obstacle` — What keeps this node from it.
+- `NodeAbsent` — Another node that is meant to be there all the time is out of contact with the Space.
+  - `node` — The node's name.
+  - `only_votes` — Whether it only votes.
 - `PortsUnbound` — This node's record declares UDP ports it does not listen on.
 
   It listens where its record declared when Enco started, so the other members cannot dial
@@ -6364,15 +6423,14 @@ pub struct NodeOverview {
 }
 ```
 
-This node in a few lines, as a channel's `/status` shows it in a private conversation.
+What a channel and the command line show of this node beside a Session.
 
-The lines are its build, then each situation in what it executes and in whether the control
-plane takes its commands. It holds the build and the store, and takes the kernel's execution
-facts when the lines are written. No other node is asked, so the lines say nothing of what
-the others run.
+In a private conversation, `/status` shows the node in a few lines: its build, then each
+situation in what it executes and in whether the control plane takes its commands. No other node
+is asked, so the lines say nothing of what the others run.
 
-It also says where a Session is that another node holds, and why an input for it waits here, in
-every conversation and on the command line.
+Everywhere it says where a Session is that another node holds, and why an input or a halt waits
+here.
 
 ### `status::NodeOverview::waiting`
 
@@ -6384,25 +6442,26 @@ pub async fn waiting(&self, session: SessionId) -> Result<Option<Waiting>, Kerne
 
 Why an input for `session` accepted here now does not reach it soon, for whoever sent it.
 
-None when this node holds the Session, or is connected with the node that does.
+None when it does: this node holds the Session and may write to it, or is connected with the
+node that does, or goes on with it now in place of one that is gone.
 
-### `status::NodeOverview::halted_elsewhere`
+### `status::NodeOverview::why_halt_waits`
 
 `src/status/render/overview.rs`
 
 ```rust
-pub async fn halted_elsewhere(&self, session: SessionId, holder: &Holder) -> Result<String, KernelError>
+pub async fn why_halt_waits(&self, session: SessionId, halted: &Place<Halted>) -> Result<Option<String>, KernelError>
 ```
 
-What becomes of the halt of `session`, which `holder`, another node, holds, for whoever
-asked for it here.
+Why the owner's halt of `session`, which came to `halted` here, has not taken effect yet,
+for whoever asked for it; none when it has.
 
 ### `status::NodeOverview::takeover`
 
 `src/status/render/overview.rs`
 
 ```rust
-pub fn takeover(&self, root: &SessionName, came_to: &Takeover, timezone: Tz) -> String
+pub fn takeover(&self, root: &SessionName, came_to: &Takeover) -> String
 ```
 
 What came of the owner's request that this node take over the tree of `root`, or what that
@@ -6411,10 +6470,10 @@ would mean while they have yet to confirm it.
 ### `status::NodeOverview::new`
 
 ```rust
-pub fn new(build: HostBuild, store: Arc<FullNodeStore>) -> Self
+pub fn new(build: HostBuild, kernel: Arc<Kernel>, store: Arc<FullNodeStore>) -> Self
 ```
 
-The overview of the host built as `build`, whose store is `store`.
+The overview of the host built as `build`, where `kernel` runs over `store`.
 
 Implements:
 
@@ -6462,6 +6521,12 @@ pub enum OwnerAction {
     MakeReachable {
         nodes: Vec<enco_core::NodeName>,
     },
+    BringBack {
+        node: enco_core::NodeName,
+    },
+    TakeOverElsewhere {
+        root: enco_core::SessionName,
+    },
     RestartNode {
         node: enco_core::NodeName,
     },
@@ -6506,6 +6571,10 @@ Something only the owner can do; the Agent asks for it.
   - `node` — The node to agree on a version with.
 - `MakeReachable` — Declare an address or a relay on one of these nodes, so that they reach one another.
   - `nodes` — The nodes, any one of which will do.
+- `BringBack` — Bring another node, which every node misses, back into contact with the Space.
+  - `node` — The node that is away, which only its owner can look at.
+- `TakeOverElsewhere` — Take a tree over on a node that can go on with it, which this one cannot.
+  - `root` — The tree's root.
 - `RestartNode` — Restart Enco on another node, where the control plane has stopped.
   - `node` — The node to restart Enco on.
 - `NodeStatus` — Read the status on another node, which lists what to do there.
@@ -6721,6 +6790,7 @@ pub struct SpaceView {
     pub voters: std::collections::BTreeSet<enco_core::NodeId>,
     pub voters_changing: bool,
     pub control_plane: ControlPlaneView,
+    pub contact: enco_kernel::Contact,
     pub links: std::collections::BTreeMap<enco_core::NodeId, crate::link::LinkState>,
     pub relays: std::collections::BTreeMap<enco_core::NodeId, crate::link::RelayState>,
     pub unserved: crate::link::Unserved,
@@ -6740,6 +6810,7 @@ that missed some of the log may have them from another member before it has appl
 - `voters_changing` — Whether the change to these voters is still under way: until it is complete, those that
   voted before are needed as well.
 - `control_plane` — What the control plane has decided besides, as this node has applied it.
+- `contact` — Which nodes are in contact with the control plane, as this node can tell.
 - `links` — How this node's link stands with each other member it knows.
 - `relays` — How this node stands with the relay each member's record declares, by the member that
   runs it.
@@ -6769,10 +6840,11 @@ Read from the same records against `links`, so it agrees with how each node is l
 `src/status/render/link.rs`
 
 ```rust
-pub fn document(&self) -> String
+pub fn document(&self, timezone: Tz) -> String
 ```
 
-One line per member, in node-identity order, as `enco node list` shows them.
+One line per member, in node-identity order, as `enco node list` shows them, with times in
+`timezone`.
 
 Implements:
 
@@ -7107,8 +7179,7 @@ pub struct Waiting {
 
 Why an input accepted on this node does not reach its Session soon.
 
-- `holder` — The other node, which holds the Session: it is not connected with this one, or was removed
-  from the Space.
+- `holder` — The node that holds the Session, this one or another.
 - `note` — What to tell whoever sent the input.
 
 ## struct `status::WitnessStatus`
@@ -7133,10 +7204,11 @@ In JSON it stands under `node`, beside the derived `needs_attention`, as a full 
 `src/status/render/member.rs`
 
 ```rust
-pub fn document(&self) -> String
+pub fn document(&self, timezone: Tz) -> String
 ```
 
-The status as the Markdown document `enco status` shows on a witness.
+The status as the Markdown document `enco status` shows on a witness, with times in
+`timezone`.
 
 ### `status::WitnessStatus::read`
 

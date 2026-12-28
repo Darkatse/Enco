@@ -155,7 +155,7 @@ pub(super) fn activate(
             return Err(StoreError::UnknownGeneration(code.id));
         }
     }
-    super::accept::events_in(&mut tx, &events)?;
+    super::accept::events_in(&mut tx, &events, None)?;
     tx.commit()
 }
 

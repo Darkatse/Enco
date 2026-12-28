@@ -93,25 +93,29 @@ impl StatusError {
     }
 }
 
-/// This node in a few lines, as a channel's `/status` shows it in a private conversation.
+/// What a channel and the command line show of this node beside a Session.
 ///
-/// The lines are its build, then each situation in what it executes and in whether the control
-/// plane takes its commands. It holds the build and the store, and takes the kernel's execution
-/// facts when the lines are written. No other node is asked, so the lines say nothing of what
-/// the others run.
+/// In a private conversation, `/status` shows the node in a few lines: its build, then each
+/// situation in what it executes and in whether the control plane takes its commands. No other node
+/// is asked, so the lines say nothing of what the others run.
 ///
-/// It also says where a Session is that another node holds, and why an input for it waits here, in
-/// every conversation and on the command line.
+/// Everywhere it says where a Session is that another node holds, and why an input or a halt waits
+/// here.
 #[derive(Clone)]
 pub struct NodeOverview {
     build: HostBuild,
+    kernel: Arc<Kernel>,
     store: Arc<FullNodeStore>,
 }
 
 impl NodeOverview {
-    /// The overview of the host built as `build`, whose store is `store`.
-    pub fn new(build: HostBuild, store: Arc<FullNodeStore>) -> Self {
-        Self { build, store }
+    /// The overview of the host built as `build`, where `kernel` runs over `store`.
+    pub fn new(build: HostBuild, kernel: Arc<Kernel>, store: Arc<FullNodeStore>) -> Self {
+        Self {
+            build,
+            kernel,
+            store,
+        }
     }
 }
 

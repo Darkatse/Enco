@@ -7,7 +7,7 @@ use crate::{
 use enco_core::*;
 use enco_host::status::Waiting;
 use enco_kernel::{
-    Accepted, Kernel, KernelError, LogReader, Place, RegistryError, RoamRequested, Scheduled,
+    Accepted, Kernel, KernelError, LogReader, RegistryError, RoamRequested, Scheduled,
     SessionArchived, SessionLookupError,
 };
 use serde_json::{Value, json};
@@ -193,7 +193,7 @@ pub(crate) async fn process(
             Application::Full(node) => node.status(output).await,
             Application::Witness(witness) => witness.status(output).await,
         },
-        Command::Nodes { output } => crate::node::list(base, output).await,
+        Command::Nodes { output } => crate::node::list(base, application.timezone(), output).await,
         Command::SetNode {
             output,
             declaration,
@@ -267,10 +267,8 @@ impl FullNode {
                 let session = kernel.find_session(&name).await?;
                 let halted = kernel.halt(session.id).await?;
                 let mut reply = json!({ "halted": halted });
-                if let Place::Elsewhere(elsewhere) = &halted {
-                    let overview = &self.overview;
-                    let note = overview.halted_elsewhere(session.id, &elsewhere.holder);
-                    reply["note"] = note.await?.into();
+                if let Some(note) = self.overview.why_halt_waits(session.id, &halted).await? {
+                    reply["note"] = note.into();
                 }
                 reply
             }
@@ -290,9 +288,7 @@ impl FullNode {
                 confirm,
             } => {
                 let (root, came_to) = kernel.take_over(&name, confirm).await?;
-                let timezone = kernel.registry().view().config.kernel.timezone;
-                let overview = &self.overview;
-                overview.takeover(&root.name, &came_to, timezone).into()
+                self.overview.takeover(&root.name, &came_to).into()
             }
             FullNodeCommand::Archive { session: name } => {
                 json!({ "archived": kernel.archive(&name).await? })

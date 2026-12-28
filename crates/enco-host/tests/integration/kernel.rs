@@ -191,7 +191,7 @@ async fn a_subscriber_that_falls_behind_still_gets_every_entry() {
             plan: None,
             deliveries: Vec::new(),
         };
-        store.commit(main.id, commit).await.unwrap();
+        store.commit(main.id, Arc::new(commit)).await.unwrap();
     }
     for seq in 1..=3 {
         let entry = entries.next().await.unwrap().unwrap();

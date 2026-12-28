@@ -5,7 +5,7 @@
 use crate::development::{HistoryQuery, RewindArguments};
 use enco_core::{
     IntentPath, NodeName, PluginName, ProfileName, RegistrationId, RegistrationRef, RelayUrl,
-    Scope, SecretName,
+    Scope, SecretName, SessionName,
 };
 use enco_kernel::{Missing, MissingNode, Unavailable};
 use serde::Serialize;
@@ -264,6 +264,16 @@ pub enum OwnerAction {
     MakeReachable {
         /// The nodes, any one of which will do.
         nodes: Vec<NodeName>,
+    },
+    /// Bring another node, which every node misses, back into contact with the Space.
+    BringBack {
+        /// The node that is away, which only its owner can look at.
+        node: NodeName,
+    },
+    /// Take a tree over on a node that can go on with it, which this one cannot.
+    TakeOverElsewhere {
+        /// The tree's root.
+        root: SessionName,
     },
     /// Restart Enco on another node, where the control plane has stopped.
     RestartNode {

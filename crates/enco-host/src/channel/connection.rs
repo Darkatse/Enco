@@ -387,7 +387,7 @@ impl Connection {
         let listed: Vec<_> = sessions
             .iter()
             .filter(|status| status.session.archived_at.is_none())
-            .map(|SessionStatus { session, place }| {
+            .map(|SessionStatus { session, place, .. }| {
                 let mut line = if Some(&session.id) == current {
                     format!("- **{}** (current)", session.name)
                 } else {

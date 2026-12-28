@@ -5,6 +5,9 @@
 //! While it waits, that is there: it is accepted only where that is, goes only to a node that has
 //! all the sending node has of the tree, and leaves the Inbox with what a takeover left out of the
 //! tree.
+//!
+//! An input goes from node to node, and each keeps it until its copy of the tree shows it consumed.
+//! So one that came from a node is never given back to it.
 use super::{
     BackendResult,
     changes::SessionTransaction,
@@ -33,7 +36,7 @@ pub(super) fn accept(
         })
         .transpose()?;
     let mut tx = database.session_transaction()?;
-    let events = events_in(&mut tx, &events)?;
+    let events = events_in(&mut tx, &events, None)?;
     if let Some((write, state, settlement)) = prepared {
         tx.execute(
             "INSERT INTO connections(key,state) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET state=excluded.state",
@@ -64,10 +67,11 @@ pub(super) fn accept(
     Ok(events)
 }
 
-/// Accept `events`, which another node accepted `on` its copy of their tree; none when that copy
-/// has something this node does not.
+/// Accept `events`, which wait at `from`, another node, `on` its copy of their tree; none when that
+/// copy has something this node does not.
 pub(super) fn handed_over(
     database: &mut Database,
+    from: NodeId,
     on: AcceptedOn,
     events: &[Event],
 ) -> Result<Option<Vec<Accepted>>, StoreError> {
@@ -76,7 +80,7 @@ pub(super) fn handed_over(
     if !tree_commits::covers(&tx, on)? {
         return Ok(None);
     }
-    let accepted = events_in(&mut tx, &events)?;
+    let accepted = events_in(&mut tx, &events, Some(from))?;
     tx.commit()?;
     Ok(Some(accepted))
 }
@@ -111,9 +115,12 @@ pub(super) fn encode_events(events: &[Event]) -> Result<Vec<Encoded<'_>>, StoreE
 ///
 /// The node that holds a tree passes the halt of a subtree down in the same transaction, so the
 /// subtree stops as one, wherever the halt was asked for.
+///
+/// `came_from` is the node that gave them to this one; none when they are accepted here first.
 pub(super) fn events_in(
     tx: &mut SessionTransaction<'_>,
     events: &[Encoded<'_>],
+    came_from: Option<NodeId>,
 ) -> Result<Vec<Accepted>, StoreError> {
     events
         .iter()
@@ -143,11 +150,19 @@ pub(super) fn events_in(
                 return Ok(Accepted::NothingToGoBackTo);
             }
             tx.execute(
-                "INSERT INTO inbox(event_id,session_id,event) VALUES (?,?,?)",
-                params![event.id.to_string(), event.session.to_string(), document],
+                "INSERT INTO inbox(event_id,session_id,event,came_from) VALUES (?,?,?,?)",
+                params![
+                    event.id.to_string(),
+                    event.session.to_string(),
+                    document,
+                    came_from.map(|node| node.to_string())
+                ],
             )
             .backend()?;
             tx.inbox_changed(event.session);
+            if let Some(root) = sessions::root_of(tx, event.session)? {
+                tx.tree_changed(root);
+            }
             if event.halts_subtree() && sessions::holds(tx, event.session)? {
                 subtree::pass_down(tx, event)?;
             }
@@ -170,7 +185,7 @@ pub(super) fn take_waiting(
     connection: &Connection,
     root: SessionId,
 ) -> Result<Vec<Event>, StoreError> {
-    let waiting = waiting_inputs(connection, root, None)?.into_iter();
+    let waiting = waiting_inputs(connection, root, None, None)?.into_iter();
     let waiting: Vec<_> = waiting.map(|(_, event)| event).collect();
     for event in &waiting {
         remove(connection, event.id)?;
@@ -196,22 +211,31 @@ pub(super) fn waiting_trees(connection: &Connection) -> Result<Vec<SessionId>, S
 
 /// The inputs that wait here for the tree of `root`, whichever node holds it, after the one
 /// numbered `after` or from the first.
+///
+/// Those that came from `but_from` are left out: it has them.
 pub(super) fn waiting_inputs(
     connection: &Connection,
     root: SessionId,
     after: Option<u64>,
+    but_from: Option<NodeId>,
 ) -> Result<WaitingInputs, StoreError> {
     // The first number is one.
     let after = signed(after.unwrap_or(0))?;
     connection
         .prepare(
             "SELECT i.order_no,i.event FROM inbox i JOIN sessions s ON s.id=i.session_id
-             WHERE s.root=? AND i.order_no>? ORDER BY i.order_no",
+             WHERE s.root=?1 AND i.order_no>?2 AND (?3 IS NULL OR i.came_from IS NOT ?3)
+             ORDER BY i.order_no",
         )
         .backend()?
-        .query_map(params![root.to_string(), after], |row| {
-            Ok((rows::unsigned(row, 0)?, rows::document(row, 1)?))
-        })
+        .query_map(
+            params![
+                root.to_string(),
+                after,
+                but_from.map(|node| node.to_string())
+            ],
+            |row| Ok((rows::unsigned(row, 0)?, rows::document(row, 1)?)),
+        )
         .backend()?
         .collect::<Result<_, _>>()
         .backend()

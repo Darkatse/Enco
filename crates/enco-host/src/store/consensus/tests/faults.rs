@@ -1,12 +1,14 @@
 //! Three nodes of one Space on a network that fails, over the store's real database, state
 //! machine and replica.
 //!
-//! Each node is a Turmoil host with a database of its own. What is replaced is the link alone:
-//! here it carries the replica's bytes over Turmoil's TCP. The founder decides a seeded run of
-//! commands, among them the joining of the other two, while one of those is cut off and reached
-//! again, the other crashes and returns, and the founder restarts with a command in hand that
-//! was decided, and sends it again. At the end every database holds what the model holds.
+//! Each node is a Turmoil host with a database of its own. What is replaced is the link alone: here
+//! it carries the replica's bytes over Turmoil's TCP. The founder decides a seeded run of commands,
+//! among them the joining of the other two, while one of those is cut off and reached again, the
+//! other crashes and returns, and the founder restarts with a command in hand that was decided, and
+//! sends it again. At the end every database holds what a model holds that is given the commands of
+//! the log.
 use super::{
+    super::shapes::Payload,
     model::Model,
     script::{Script, member},
     *,
@@ -149,6 +151,7 @@ async fn host(
         exchange,
         published,
         contents.clone(),
+        lease(),
     )
     .await?;
     let Some(plan) = lead else {
@@ -274,16 +277,44 @@ fn run(seed: u64, chaos: bool) {
     }
     let plan = plan.lock().unwrap();
     assert!(plan.sent_again_decided >= 1);
-    let exported = plan.model.exported();
+    // Whoever leads has a member recorded as absent while it is cut off, and the member itself that
+    // it is back, so more was decided than the founder was given. The log has all of it.
+    let decided = decided(&nodes[0].0.database);
+    let given = |command: &Command| decided.iter().any(|decided| decided.id == command.id);
+    assert!(plan.sent.iter().all(given));
+    let mut model = Model::new();
+    for command in &decided {
+        model.apply(command);
+    }
+    let exported = model.exported();
     for (node, id) in &nodes {
         let database = store::database::open(&node.database).unwrap();
         let connection = &database.connection;
         let host = node.host;
         assert_eq!(control::snapshot(connection).unwrap(), exported, "{host}");
         let sessions = sessions::node_sessions(connection).unwrap();
-        let found = violations(&plan.model.control, *id, &sessions);
+        let found = violations(&model.control, *id, &sessions);
         assert_eq!(found, [], "{host}");
     }
+}
+
+/// The commands that the replica over the database at `path` has applied, in the order of its log.
+fn decided(path: &std::path::Path) -> Vec<Command> {
+    let database = store::database::open(path).unwrap();
+    let connection = &database.connection;
+    let applied = machine::applied(connection).unwrap().unwrap().index();
+    let mut entries = connection
+        .prepare("SELECT payload FROM consensus_log WHERE log_index <= ? ORDER BY log_index")
+        .unwrap();
+    let payloads = entries.query_map([applied.cast_signed()], |row| row.get::<_, String>(0));
+    let payloads = payloads
+        .unwrap()
+        .map(|payload| serde_json::from_str(&payload.unwrap()).unwrap());
+    let commands = payloads.filter_map(|payload| match payload {
+        Payload::Command(command) => Some(*command),
+        _ => None,
+    });
+    commands.collect()
 }
 
 #[test]

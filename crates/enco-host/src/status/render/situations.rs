@@ -147,7 +147,7 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
                 ),
             };
             format!(
-                "{what} Creating or archiving a root Session, registering the shared intent, setting a Space secret, saving or changing a memory, having a node join, removing a member and changing who votes fail meanwhile; Sessions that exist run on."
+                "{what} Creating or archiving a root Session, registering the shared intent, setting a Space secret, saving or changing a memory, having a node join, removing a member and changing who votes fail meanwhile. The Sessions here go on for a while; the Nodes list says until when."
             )
         }
         AttentionKind::VoterIndispensable { node, others } => format!(
@@ -181,6 +181,7 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             root,
             holder,
             held_up: HeldUp { inputs, cause },
+            holder_absent,
         } => format!(
             "**{} for Session {} here.** The Session is on {}, {}",
             match inputs {
@@ -190,6 +191,8 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             code(root),
             code(holder),
             match cause {
+                HeldUpCause::NotConnected if *holder_absent =>
+                    "which is out of contact. What waits goes there if it is back soon; otherwise the Session goes on at another node.".into(),
                 HeldUpCause::NotConnected =>
                     "which is not connected with this node. What waits goes there once it is.".into(),
                 HeldUpCause::Unheard =>
@@ -197,6 +200,25 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
                 HeldUpCause::Failed { reason } => format!(
                     "which has not taken what waits. Cause: {reason}. This node goes on trying."
                 ),
+            }
+        ),
+        AttentionKind::CannotGoOn {
+            root,
+            holder,
+            obstacle,
+        } => format!(
+            "**This node cannot go on with Session {}, in which there is something to do.** The Session is on {}, which is out of contact. {}",
+            code(root),
+            code(holder),
+            sentence(&super::cannot_hold(obstacle, "here"))
+        ),
+        AttentionKind::NodeAbsent { node, only_votes } => format!(
+            "**{} is out of contact.** It is meant to be there all the time; the Nodes list says since when. {}",
+            code(node),
+            if *only_votes {
+                "It only votes. Until it is back, the Space can spare one voting node less."
+            } else {
+                "If it stays away, its Sessions go on at other nodes as soon as there is something to do in them."
             }
         ),
         AttentionKind::PortsUnbound { ports } => format!(

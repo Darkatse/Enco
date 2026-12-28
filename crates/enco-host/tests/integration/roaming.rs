@@ -516,10 +516,11 @@ async fn a_child_that_waits_for_its_turn_stops_with_its_tree() {
 }
 
 /// A node that stopped while its tree was only about to leave never asked for the change of holder,
-/// so it needs no one to go on: started again out of reach, it says that the tree stayed and
+/// so nothing has to be found out about it. Started again out of reach, it does nothing, for it
+/// does not know how long it was gone; once it is in contact it says that the tree stayed, and
 /// answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_tree_that_had_not_left_goes_on_out_of_reach() {
+async fn a_tree_that_had_not_left_goes_on_once_its_node_is_in_contact() {
     let (mesh, first, mut second) = two_nodes().await;
     let main = second.open("main").await;
     first.node.follows(&second.node).await;
@@ -533,6 +534,12 @@ async fn a_tree_that_had_not_left_goes_on_out_of_reach() {
     let nodes = [&first, &second].map(|side| side.node.store.member().node);
     let mut second = second.restart(&mesh, || apart(&mesh, nodes)).await;
     second.say(main.id, "are you there").await;
+    let before = second.log(main.id).await;
+    let in_contact = second.node.store.until_in_contact();
+    let waited = tokio::time::timeout(Duration::from_secs(1), in_contact).await;
+    assert!(waited.is_err() && !second.is_asked());
+    assert_eq!(second.log(main.id).await, before);
+    mend(&mesh, &first.node, &second.node);
     let answered = second.asked("are you there").await;
     assert_eq!(
         failures(&second.log(main.id).await),
@@ -716,13 +723,13 @@ async fn a_child_created_as_the_tree_pauses_counts_among_those_that_go() {
 
     let failed = |body: &EntryBody| matches!(body, EntryBody::RoamFailed { .. });
     second.until_logged(main.id, failed).await;
-    let unusable = RoamObstacle::NoReplyModel {
+    let unusable = HoldObstacle::NoReplyModel {
         session: "main/research/helper".parse().unwrap(),
         profile: "local".parse().unwrap(),
     };
     assert_eq!(
         failures(&second.log(main.id).await),
-        [RoamFailure::from(unusable)]
+        [RoamFailure::from(RoamObstacle::from(unusable))]
     );
     let helped = tokio::time::timeout(PATIENCE, second.backup.recv()).await;
     let helped = helped.unwrap().unwrap();
@@ -776,13 +783,13 @@ async fn a_profile_change_waiting_at_the_other_node_keeps_the_tree() {
 
     let failed = |body: &EntryBody| matches!(body, EntryBody::RoamFailed { .. });
     second.until_logged(main.id, failed).await;
-    let unusable = RoamObstacle::NoReplyModel {
+    let unusable = HoldObstacle::NoReplyModel {
         session: main.name.clone(),
         profile: local,
     };
     assert_eq!(
         failures(&second.log(main.id).await),
-        [RoamFailure::from(unusable)]
+        [RoamFailure::from(RoamObstacle::from(unusable))]
     );
     content.resume.notify_one();
     let asked = tokio::time::timeout(PATIENCE, second.backup.recv()).await;

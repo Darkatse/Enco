@@ -1,8 +1,8 @@
 //! The situations in what every member's status says.
 //!
 //! They are a control plane that takes no command here, a voter that the others cannot do without,
-//! what the node's record declares and the node does not serve, and what the other members said of
-//! themselves.
+//! members that are absent though they are meant to be there, what the node's record declares and
+//! the node does not serve, and what the other members said of themselves.
 //!
 //! What a member says is its own words, which decide no step here: its own status lists what to do
 //! there. Only a node whose control plane has stopped needs the owner, who restarts it.
@@ -14,7 +14,7 @@ use crate::{
     },
 };
 use enco_core::NodeName;
-use enco_kernel::Unavailable;
+use enco_kernel::{AbsentKind, AbsentNode, Unavailable};
 use enco_space::{indispensable_voters, voting_members};
 
 /// The situation of a control plane that takes no command from this node.
@@ -71,6 +71,21 @@ pub(super) fn indispensable<'a>(space: &'a SpaceView, out: &mut Vec<Attention<'a
             },
         });
     }
+}
+
+/// The situations of the other members that are meant to be there and are out of contact.
+pub(super) fn absent<'a>(space: &'a SpaceView, out: &mut Vec<Attention<'a>>) {
+    let absent = space.contact.absent.iter();
+    let missed = absent.filter(|absent| absent.kind.is_missed());
+    out.extend(missed.map(|AbsentNode { node, kind, .. }| Attention {
+        kind: AttentionKind::NodeAbsent {
+            node: &node.name,
+            only_votes: *kind == AbsentKind::Witness,
+        },
+        next: Steps::sequence(vec![Step::AskOwner(OwnerAction::BringBack {
+            node: node.name.clone(),
+        })]),
+    }));
 }
 
 /// What each other member said of itself, with its name, in node-identity order.

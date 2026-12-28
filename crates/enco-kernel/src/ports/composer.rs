@@ -45,6 +45,8 @@ pub struct ComposeInput {
     pub compaction_requested: bool,
     /// The owner's context; absent unless this Session's profile and every ancestor's give it.
     pub owner_context: Option<OwnerContext>,
+    /// That the node running this Round was out of contact with its Space as the Round began.
+    pub lost_contact: Option<super::LostContact>,
     /// The registered instructions of the Session's profile; absent when none are registered
     /// or in safe mode.
     pub profile_instructions: Option<RegisteredText>,

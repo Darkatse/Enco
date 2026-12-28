@@ -116,7 +116,7 @@ impl Script {
             .roots()
             .map(|record| record.root.id())
             .collect();
-        match self.rng.random_range(0..31) {
+        match self.rng.random_range(0..37) {
             0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
                 root: self.root(&listed),
@@ -127,9 +127,10 @@ impl Script {
                 },
             },
             5..=7 => CommandBody::ArchiveRoot {
-                // Mostly a listed root, at times one nobody listed.
+                // Mostly a listed root, often the one listed last, and at times one nobody listed.
                 root: match (self.rng.random_range(0..8), self.pick(&listed)) {
-                    (1.., Some(root)) => *root,
+                    (1..=3, Some(_)) => listed[listed.len() - 1],
+                    (4.., Some(root)) => *root,
                     _ => self.id(),
                 },
                 at: self.time(),
@@ -148,6 +149,9 @@ impl Script {
             21..=24 => self.change_holder(model),
             25..=27 => self.memory(model),
             29 if self.names_voters => self.set_voters(model),
+            31 => self.begin_absence(model),
+            32 | 33 => self.end_absence(model),
+            34..=36 => self.towards_a_takeover(model),
             _ => CommandBody::Withdraw,
         }
     }
@@ -187,7 +191,9 @@ impl Script {
             name: "main".parse().unwrap(),
         };
         let cause = match self.rng.random_range(0..3) {
-            0 => HolderChangeCause::Takeover,
+            0 => HolderChangeCause::Takeover {
+                by: TakeoverBy::Owner,
+            },
             1 => HolderChangeCause::Roam { by: None },
             _ => HolderChangeCause::Roam { by: Some(main) },
         };

@@ -29,7 +29,7 @@ pub(super) use inputs::{InputAnswer, InputsAnswer};
 use serde::de::DeserializeOwned;
 use std::{future::Future, sync::Arc};
 use tokio_util::sync::CancellationToken;
-pub(super) use trees::{CommitsQuestion, CopyNext, Next, Trees};
+pub(super) use trees::{CopyNext, Next, NextQuestion, Progress, Trees};
 use wire::Kind;
 
 /// The one owner in the store of what this node asks the other full nodes about Sessions, and of
@@ -88,7 +88,7 @@ impl SessionExchange {
         };
         let member = incoming.from();
         match kind {
-            Kind::Commits => {
+            Kind::Next => {
                 while_awaited(incoming, stop, self.trees.answer(member, body)).await;
             }
             Kind::Inputs => while_awaited(incoming, stop, self.answer_inputs(member, body)).await,
@@ -127,9 +127,16 @@ impl SessionExchange {
         })
     }
 
-    /// Wait until `member` said that its copy of the tree of `root` ends at `end`.
-    pub(super) async fn until_copied(&self, member: NodeId, root: SessionId, end: TreePos) {
-        self.trees.until_copied(member, root, end).await;
+    /// Wait until `member` said that its copy of the tree of `root` ends at `end`, and that it was
+    /// told of the waiting input numbered `input`, if one is given.
+    pub(super) async fn until_copied(
+        &self,
+        member: NodeId,
+        root: SessionId,
+        end: Option<TreePos>,
+        input: Option<u64>,
+    ) {
+        self.trees.until_copied(member, root, end, input).await;
     }
 }
 

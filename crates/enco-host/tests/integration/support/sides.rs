@@ -120,7 +120,9 @@ impl Side {
                 .as_ref()
                 .is_some_and(&reached)
             {
-                tokio::task::yield_now().await;
+                // A pause rather than a yield, so the time of a test that stopped the clock goes
+                // on.
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
         tokio::time::timeout(PATIENCE, waiting).await.unwrap();

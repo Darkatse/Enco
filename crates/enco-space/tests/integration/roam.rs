@@ -19,11 +19,11 @@ use crate::support::*;
 use enco_core::{
     ArrivalCause, CommandId, ContentHash, Entry, EntryBody, Epoch, Event, EventBody, EventId,
     EventSource, ForkNotice, ForkRecord, Halt, HolderChangeCause, IfTaken, LogPos, NodeId, NodeRef,
-    RoamFailure, RoundId, RunId, Seq, SessionRef, TreePos, WorkingDir, unsettled_roam,
+    RoamFailure, RoundId, RunId, Seq, SessionRef, TakeoverBy, TreePos, WorkingDir, unsettled_roam,
 };
 use enco_space::{
-    ChangeHolderRejection, Command, CommandBody, Control, Decision, FollowStep, NodeSession,
-    NodeSessions, RootRecord, Told, align, follow,
+    ChangeHolderRejection, Command, CommandBody, Control, Decision, FollowStep, HolderChange,
+    NodeSession, NodeSessions, RootRecord, Told, align, follow,
 };
 use stateright::{Checker, Model, Property};
 use std::{
@@ -182,12 +182,16 @@ enum Step {
     Apply(usize),
     /// A node takes the next commit to the tree from the one it takes to hold it.
     Follow(usize),
+    /// A node that has every commit takes the inputs that wait at the one it takes to hold the
+    /// tree.
+    TakeInputs(usize),
     /// A node accepts an input from the owner, in one transaction with looking whether what it goes
     /// back to is there.
     Accept(usize, Input),
     /// A node hands the inputs that wait to the one it takes to hold the tree.
     HandOver(usize),
-    /// The owner has a node take the tree over, which first takes what another has of it.
+    /// A node takes the tree over, for the owner or for the absence of its holder, and first takes
+    /// what another has of it.
     TakeOver { by: usize, with: Option<usize> },
     /// A node stops and starts again.
     Crash(usize),
@@ -212,8 +216,6 @@ enum Act {
     Pause,
     /// Nothing is done in the tree any more: it pauses, and the root writes that it leaves.
     Start,
-    /// The root hands the inputs that wait to the other node, which has every commit.
-    BringInputs,
     /// The root hands over the change of holder, once the other node has everything.
     ChangeHolder,
     /// The root gives up before that: a halt came first, or the other node takes too long.
@@ -315,7 +317,9 @@ impl Message {
                     root: session(MAIN),
                     held: Epoch(held),
                     to: node(to).id,
-                    cause: HolderChangeCause::Takeover,
+                    cause: HolderChangeCause::Takeover {
+                        by: TakeoverBy::Owner,
+                    },
                 },
             },
             Self::Withdraw { roam } => Command {
@@ -641,12 +645,10 @@ impl Space {
             (TreeState::Paused, Some((to, _))) if !handed_over => {
                 acts.push(Act::GiveUp);
                 let there = &world.nodes[to];
-                if there.tree.len() == this.tree.len() {
-                    if this.inbox.iter().all(|input| there.has(*input)) {
-                        acts.push(Act::ChangeHolder);
-                    } else {
-                        acts.push(Act::BringInputs);
-                    }
+                if there.tree.len() == this.tree.len()
+                    && this.inbox.iter().all(|input| there.has(*input))
+                {
+                    acts.push(Act::ChangeHolder);
                 }
             }
             (TreeState::Paused, Some((_, Some(roam)))) => {
@@ -695,13 +697,6 @@ impl Space {
                 let roam = world.asked[0];
                 commit(this, Fact::RoamStarted { to, roam });
                 world.asked[0] += 1;
-            }
-            Act::BringInputs => {
-                let inputs = this.inbox.clone();
-                let (to, _) = roam.unwrap();
-                for input in inputs {
-                    world.nodes[to].accept(input, false);
-                }
             }
             Act::ChangeHolder => {
                 this.memory.handed_over = true;
@@ -799,6 +794,10 @@ impl Model for Space {
                 let there = &world.nodes[holder];
                 if self.step(world, index, holder).is_some() {
                     steps.push(Step::Follow(index));
+                } else if there.end() == this.end()
+                    && there.inbox.iter().any(|input| !this.has(*input))
+                {
+                    steps.push(Step::TakeInputs(index));
                 }
                 if there.goes_through(this.end())
                     && this.inbox.iter().any(|input| !there.has(*input))
@@ -835,6 +834,12 @@ impl Model for Space {
             Step::Follow(index) => {
                 let (holder, _) = self.holder(&world, index);
                 self.take_next(&mut world, index, holder);
+            }
+            Step::TakeInputs(index) => {
+                let (holder, _) = self.holder(&world, index);
+                for input in world.nodes[holder].inbox.clone() {
+                    world.nodes[index].accept(input, false);
+                }
             }
             Step::TakeOver { by, with } => {
                 while with.is_some_and(|with| self.take_next(&mut world, by, with)) {}

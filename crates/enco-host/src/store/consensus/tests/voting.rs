@@ -16,7 +16,11 @@ const CATCHING_UP: Duration = Duration::from_secs(10);
 
 /// A Space founded by the first of `hosts` that the others joined; those named in `witnesses` as
 /// witnesses. Exactly `voters` vote.
-fn space(hosts: &[&'static str], witnesses: &[&'static str], voters: &[&'static str]) -> Scene {
+pub(super) fn space(
+    hosts: &[&'static str],
+    witnesses: &[&'static str],
+    voters: &[&'static str],
+) -> Scene {
     let created = |host: &&'static str| {
         let created_to = match (*host == hosts[0], witnesses.contains(host)) {
             (true, _) => CreatedTo::Found,
@@ -72,7 +76,7 @@ fn vote(scene: &mut Scene, host: &'static str, id: CommandId, voters: &[&str]) {
 }
 
 /// The host that leads, once there is one among `hosts` that decides what it is given.
-fn leader(scene: &mut Scene, hosts: &[&'static str]) -> &'static str {
+pub(super) fn leader(scene: &mut Scene, hosts: &[&'static str]) -> &'static str {
     let leads = |told: &scene::Told| {
         hosts
             .iter()

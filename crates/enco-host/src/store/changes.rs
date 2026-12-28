@@ -14,8 +14,8 @@ pub(super) struct ChangeSenders {
     pub(super) log: broadcast::Sender<SessionId>,
     /// The Sessions whose Inbox got an input.
     pub(super) inbox: broadcast::Sender<SessionId>,
-    /// The trees that got a commit, each by its root; the archive of a child is one too, and
-    /// changes no Log.
+    /// The trees that got a commit or an input, each by its root; the archive of a child is a
+    /// commit too, and changes no Log.
     pub(super) tree: broadcast::Sender<SessionId>,
 }
 
@@ -77,7 +77,7 @@ impl SessionTransaction<'_> {
         self.inbox.insert(session);
     }
 
-    /// Note that the tree of `root` got a commit in this transaction.
+    /// Note that the tree of `root` got a commit or an input in this transaction.
     pub(super) fn tree_changed(&mut self, root: SessionId) {
         self.tree.insert(root);
     }

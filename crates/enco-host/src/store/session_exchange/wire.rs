@@ -10,8 +10,8 @@ pub(super) const BODY_MAX_BYTES: usize = exchange::BODY_MAX_BYTES - 1;
 /// What a question about Sessions asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
-    /// The commits that follow the sender's copies of trees.
-    Commits,
+    /// What follows the sender's copies of trees.
+    Next,
     /// That the node takes inputs that the sender accepted for a tree.
     Inputs,
     /// Whether the node can hold a tree.
@@ -24,7 +24,7 @@ pub(super) enum Kind {
 
 impl Kind {
     const ALL: [Self; 5] = [
-        Self::Commits,
+        Self::Next,
         Self::Inputs,
         Self::Hold,
         Self::Introduction,
@@ -33,7 +33,7 @@ impl Kind {
 
     fn byte(self) -> u8 {
         match self {
-            Self::Commits => 0,
+            Self::Next => 0,
             Self::Inputs => 1,
             Self::Hold => 2,
             Self::Introduction => 3,

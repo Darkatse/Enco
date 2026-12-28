@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ContentHash, File, Image, ImageFormat, Quoted, QuotedMessage};
+use crate::{ContentHash, File, Image, ImageFormat, Part, Quoted, QuotedMessage};
 
 fn image(bytes: &[u8]) -> Image {
     Image {

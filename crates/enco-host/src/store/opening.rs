@@ -3,11 +3,14 @@
 use super::{
     BackendResult, Entrant, KnownNodes, OpenStoreError, SpaceStore,
     consensus::{AppliedSpace, Consensus, Published},
+    contact,
     content::Contents,
     database::{self, CreatedTo, Database, JoinAs},
     exchange::Exchange,
+    own_lease::OwnLease,
 };
 use crate::{
+    clock::{MachineClock, SteadyClock},
     link::{Link, Unlinked},
     sqlite::Ordered,
 };
@@ -16,7 +19,7 @@ use enco_kernel::{StoreError, SubmitError};
 use enco_space::{Command, MemberRecord};
 use rusqlite::Connection;
 use std::{path::PathBuf, sync::Arc};
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 use tokio_util::sync::CancellationToken;
 
 /// Files owned by the persistence adapter.
@@ -156,12 +159,16 @@ impl Opened {
     }
 
     /// Start this node's replica of the Space's control plane, which reaches the other members
-    /// over `link`.
+    /// over `link`; how long the node was out of contact goes by `clock`.
     ///
     /// On a node that votes alone this returns once the database reflects everything decided
     /// before. On any other it waits for no one: the database may lag behind what the Space has
     /// decided, and catches up as the log reaches the node.
-    pub async fn serve(self, link: Arc<dyn Link>) -> Result<Arc<SpaceStore>, StoreError> {
+    pub async fn serve(
+        self,
+        link: Arc<dyn Link>,
+        clock: Arc<dyn SteadyClock>,
+    ) -> Result<Arc<SpaceStore>, StoreError> {
         let Self {
             database,
             paths,
@@ -171,6 +178,7 @@ impl Opened {
         } = self;
         let contents = Arc::new(Contents::new(&paths));
         let exchange = Exchange::new(link, member.node, published.clone(), contents.clone());
+        let lease = Arc::new(OwnLease::new(clock));
         let consensus = Consensus::start(
             &database,
             member.node,
@@ -178,16 +186,27 @@ impl Opened {
             Arc::clone(&exchange),
             published.clone(),
             contents.clone(),
+            Arc::clone(&lease),
         )
         .await?;
+        let (contact, watching) = contact::start(
+            member.node,
+            database.clone(),
+            published.applied(),
+            Arc::clone(&lease),
+        );
         Ok(Arc::new(SpaceStore {
             database,
             consensus,
             exchange,
             published,
+            lease,
+            contact,
+            watching,
             contents,
             member,
             created_to,
+            declaring: Mutex::default(),
         }))
     }
 }
@@ -229,6 +248,8 @@ impl Joining {
             exchange,
             published,
             contents,
+            // A node that joins holds nothing yet.
+            Arc::new(OwnLease::new(Arc::new(MachineClock))),
         )
         .await?;
         let member = tokio::select! {
@@ -275,6 +296,8 @@ async fn found_in<E: From<OpenStoreError>>(
         exchange,
         published,
         contents,
+        // A Space that is founded has no trees yet.
+        Arc::new(OwnLease::new(Arc::new(MachineClock))),
     )
     .await
     .map_err(OpenStoreError::from)?;

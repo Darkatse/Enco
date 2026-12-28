@@ -20,7 +20,7 @@ use crate::{
 };
 pub(crate) use actions::interrupted_document;
 pub use actions::registration_document;
-use enco_core::{Health, Initiator, InstructionsFile, IntentPath, NodeName, Scope};
+use enco_core::{Health, HoldObstacle, Initiator, InstructionsFile, IntentPath, NodeName, Scope};
 use enco_kernel::name_list;
 pub use link::removal_document;
 pub use overview::Waiting;
@@ -54,6 +54,21 @@ fn tries_again() -> String {
         "It tries again when another registration is accepted, whichever node made it, when this node's secrets change, when Enco restarts, before a rollback on this node, and when {} on this node finds nothing to register.",
         code(APPLY)
     )
+}
+
+/// What keeps a node from going on with a tree, as a clause; `place` is how the node is meant,
+/// "here" or "there".
+fn cannot_hold(obstacle: &HoldObstacle, place: &str) -> String {
+    match obstacle {
+        HoldObstacle::NoReplyModel { session, profile } => format!(
+            "none of the reply models of profile {}, which {} is set to use, is available {place}",
+            code(profile.as_str()),
+            code(session)
+        ),
+        HoldObstacle::CopyStopped => format!(
+            "the copy of it {place} has stopped, and goes on only after Enco restarts {place}"
+        ),
+    }
 }
 
 /// `names` as code, one after another.
@@ -266,6 +281,14 @@ fn ask(action: &OwnerAction) -> String {
             name_list(nodes),
             code(DECLARE_ADDRESS),
             code(DECLARE_RELAY)
+        ),
+        OwnerAction::BringBack { node } => format!(
+            "ask the owner to see what became of {}, and to bring it back into contact",
+            code(node)
+        ),
+        OwnerAction::TakeOverElsewhere { root } => format!(
+            "ask the owner to run {} on a node that can go on with it",
+            code(&format!("enco takeover {root}"))
         ),
         OwnerAction::RestartNode { node } => {
             format!("ask the owner to restart Enco on {}", code(node))

@@ -8,8 +8,8 @@ use crate::{
     link::NotServed,
 };
 use enco_core::{
-    ContentHash, Failure, IntentPath, NodeName, PluginActivation, PluginName, RegistrationId,
-    RegistrationRef, RelayUrl,
+    ContentHash, Failure, HoldObstacle, IntentPath, NodeName, PluginActivation, PluginName,
+    RegistrationId, RegistrationRef, RelayUrl,
 };
 use enco_kernel::{
     Cause, ChangedBy, DeclinedAlignment, HeldUp, MisnamedNodes, RegistryError, RemovedNode,
@@ -218,7 +218,7 @@ pub enum AttentionKind<'a> {
     ///
     /// Creating or archiving a root Session, registering the shared intent, setting a Space
     /// secret, saving or changing a memory, having a node join, removing a member and changing who
-    /// votes fail meanwhile; Sessions that exist run on.
+    /// votes fail meanwhile. The Sessions here go on until the time this node was given is up.
     ControlPlaneUnavailable {
         /// Why the control plane takes no command from this node.
         unavailable: Unavailable,
@@ -267,6 +267,25 @@ pub enum AttentionKind<'a> {
         holder: &'a str,
         /// How many wait, and why.
         held_up: &'a HeldUp,
+        /// Whether that node is absent, so another goes on with the tree if it stays so.
+        holder_absent: bool,
+    },
+    /// The node that holds a tree is gone, and this one cannot go on with the tree though there is
+    /// something to do in it.
+    CannotGoOn {
+        /// The name of the tree's root.
+        root: &'a str,
+        /// The node that holds the tree.
+        holder: &'a str,
+        /// What keeps this node from it.
+        obstacle: &'a HoldObstacle,
+    },
+    /// Another node that is meant to be there all the time is out of contact with the Space.
+    NodeAbsent {
+        /// The node's name.
+        node: &'a NodeName,
+        /// Whether it only votes.
+        only_votes: bool,
     },
     /// This node's record declares UDP ports it does not listen on.
     ///

@@ -6,7 +6,7 @@
     clippy::panic,
     reason = "test helpers fail by panicking"
 )]
-use crate::support::{Mesh, full_store, has_stopped, home_at, misses};
+use crate::support::{Mesh, MeshLink, full_store, has_stopped, home_at, misses};
 use enco_core::{
     Addresses, EndpointId, IdentityKey, Member, MemberKind, NodeId, RelayUrl, Scope, SealingKey,
     SecretName,
@@ -86,9 +86,11 @@ impl Home {
         let vault = Vault::open(store.clone(), &key_file).await.unwrap();
         let vault = Arc::new(vault);
         let own_record = OwnRecord::new(store.space().clone(), link.clone());
-        let membership = Arc::new(Membership::new(store.clone(), vault.clone(), link, clock));
+        let membership = Membership::new(store.clone(), vault.clone(), link.clone(), clock);
+        let membership = Arc::new(membership);
         let following = vault.clone().follow();
         Serving {
+            link,
             store,
             vault,
             membership,
@@ -124,6 +126,7 @@ fn system_clock() -> Arc<dyn Clock> {
 
 /// A node that serves: its store with its replica running, and its secrets store.
 struct Serving {
+    link: Arc<MeshLink>,
     store: Arc<FullNodeStore>,
     vault: Arc<Vault>,
     membership: Arc<Membership>,
@@ -172,6 +175,7 @@ impl Serving {
 
     async fn stop(self) {
         self.following.shutdown().await.unwrap();
+        self.link.close().await;
         self.store.close().await.unwrap();
     }
 }

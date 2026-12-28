@@ -71,11 +71,11 @@ async fn save(
     store
         .commit(
             session,
-            Commit {
+            Arc::new(Commit {
                 deliveries: Vec::new(),
                 entries: vec![attempt(seq, hash)],
                 plan: Some(write),
-            },
+            }),
         )
         .await
         .unwrap();
@@ -135,11 +135,11 @@ async fn plans_share_catalogs_and_prefixes_but_bound_restoration_work() {
     reopened
         .commit(
             event.session,
-            Commit {
+            Arc::new(Commit {
                 deliveries: Vec::new(),
                 entries: vec![attempt(68, replaced)],
                 plan: None,
-            },
+            }),
         )
         .await
         .unwrap();
@@ -161,11 +161,11 @@ async fn a_failed_attempt_insert_rolls_back_the_plan_and_its_catalog() {
         store
             .commit(
                 event.session,
-                Commit {
+                Arc::new(Commit {
                     deliveries: Vec::new(),
                     entries: vec![attempt(1, hash)],
                     plan: Some(write)
-                }
+                })
             )
             .await
             .is_err()

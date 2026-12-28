@@ -42,6 +42,14 @@ fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
             EventBody::ChildRunEnded(RunEnd::Interrupted),
             false,
         ),
+        (
+            EventSource::Enco,
+            EventBody::Contact(ContactNotice {
+                node: Some("vps".into()),
+                change: ContactChange::Back,
+            }),
+            false,
+        ),
     ];
     for available in [false, true] {
         for (source, body, interactive) in &cases {
@@ -68,6 +76,8 @@ fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
                 EventBody::Backtrack(_)
                 | EventBody::ChildRunEnded(_)
                 | EventBody::Fork(_)
+                | EventBody::WorkCutOff(_)
+                | EventBody::Contact(_)
                 | EventBody::Halt(_) => vec![],
             };
             input.transcript.items = vec![owner.clone(), item];

@@ -1,9 +1,11 @@
 use async_trait::async_trait;
 use enco_core::*;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio::sync::watch;
 mod changes;
 mod commit;
+mod contact;
+mod content;
 mod control;
 mod error;
 mod holder;
@@ -12,6 +14,8 @@ mod lookup;
 mod registry;
 pub use changes::*;
 pub use commit::*;
+pub use contact::*;
+pub use content::*;
 pub use control::*;
 pub use error::*;
 pub use holder::*;
@@ -38,6 +42,12 @@ pub trait Store: Send + Sync {
     /// Whoever writes an input does nothing more: the kernel hears of it here and has the
     /// Session's actor look at its Inbox.
     fn inbox_changes(&self) -> SessionChanges;
+    /// The trees that get a commit or an input from now on, each by its root, whichever node did
+    /// that.
+    ///
+    /// Whoever goes by what a tree does next, or by its schedules, hears of it here: that follows
+    /// from its Logs and Inboxes alone.
+    fn tree_changes(&self) -> SessionChanges;
 
     // ---- Sessions (each row folds its creation record, archive and own Log)
     /// Every Session this node knows, archived ones included, read in one transaction: those it
@@ -69,6 +79,12 @@ pub trait Store: Send + Sync {
     /// its committed view, and in each that view becomes as the Session consumes its pending
     /// commands, a prefix at a time.
     async fn profiles_in_use(&self) -> Result<BTreeMap<ProfileName, Vec<SessionName>>, StoreError>;
+    /// The profiles that the tree of `root` uses as this node has it, each with one of the Sessions
+    /// that use it; those that the commands waiting here name count too.
+    async fn profiles_in_tree(
+        &self,
+        root: SessionId,
+    ) -> Result<BTreeMap<ProfileName, SessionName>, StoreError>;
     /// Find the one of [`Store::sessions`] that `selector` names, or why there is none, read in
     /// one transaction.
     ///
@@ -95,6 +111,20 @@ pub trait Store: Send + Sync {
     /// sent the commands: whoever follows the control plane waits on it and reads the store
     /// again.
     fn applied(&self) -> watch::Receiver<Option<u64>>;
+
+    /// Which nodes of the Space are in contact, as this node can tell now and from now on.
+    fn contact(&self) -> watch::Receiver<Contact>;
+    /// The absences that roots on this node have heard of, each root with the latest one of each
+    /// node: it was told of it, or went on here for it.
+    ///
+    /// `main` alone is told that a node is gone.
+    async fn absences_heard_of(
+        &self,
+        main: Option<SessionId>,
+    ) -> Result<Vec<(SessionRecord, AbsenceId)>, StoreError>;
+    /// Wait until this node may write to the trees it holds, which it may unless it is out of
+    /// contact for too long.
+    async fn until_in_contact(&self) -> Result<(), StoreError>;
 
     // ---- Roots (writer: the Space's control plane, which this node's rows follow)
     /// Have the control plane give a root name a Session, and read which root the request was
@@ -165,20 +195,21 @@ pub trait Store: Send + Sync {
     /// How the tree of `root` stands for being taken over by this node, whose copy first takes what
     /// more of it the connected members have.
     ///
-    /// It takes nothing when this node holds the tree, or is connected with the one that does.
-    /// Either may come to be so while it takes some, and that is the answer then. A copy that
-    /// stopped stays where it is.
+    /// It takes nothing when this node holds the tree, or the tree can come by itself. Either may
+    /// come to be so while it takes some, and that is the answer then. A copy that stopped stays
+    /// where it is.
     async fn prepare_takeover(&self, root: SessionId) -> Result<BeforeTakeover, StoreError>;
-    /// Have the control plane give the tree of `root` to this node, unless the hold `held` has
-    /// ended, or answer that the root is archived.
+    /// Have the control plane give the tree of `root` to this node, which `by` allows, unless the
+    /// hold `held` has ended, or answer that the root is archived.
     ///
-    /// Once this returns, that hold has ended: this node holds the tree, unless another change of
-    /// its holder came first. A decision that does not reach this node may still make it the holder
-    /// later.
+    /// Once this returns, that hold has ended, or `by` allows it no more. This node holds the tree
+    /// then, unless another change of its holder came first or the node that holds it is back. A
+    /// decision that does not reach this node may still make it the holder later.
     async fn take_over(
         &self,
         root: SessionId,
         held: Epoch,
+        by: TakeoverBy,
     ) -> Result<Result<(), SessionArchived>, SubmitError>;
 
     // ---- Subtrees (writers: whoever halts one, through the Inbox; and of an archive, the control
@@ -235,13 +266,18 @@ pub trait Store: Send + Sync {
     /// Atomically append facts and consume their Inbox inputs after checking ownership and
     /// positions.
     ///
+    /// Fails with [`StoreError::OutOfContact`] while this node may not write to the trees it holds.
+    ///
     /// While a halt waits, also in the commit that consumes it, the Session starts nothing: a
     /// commit that creates a child or sends a message or delegation is rejected as `Halted`, and
     /// any other is written without its boundaries. Otherwise a child a fact creates gets its row
     /// from that creation record before any delivery, so a delegation's message reaches it in the
     /// same commit.
-    async fn commit(&self, session: SessionId, commit: Commit)
-    -> Result<CommitOutcome, StoreError>;
+    async fn commit(
+        &self,
+        session: SessionId,
+        commit: Arc<Commit>,
+    ) -> Result<CommitOutcome, StoreError>;
     /// Restore a recorded request plan and verify its complete content address.
     async fn plan(&self, hash: &ContentHash) -> Result<ContextPlan, StoreError>;
     /// Find where a channel message with this protocol ID was consumed.
@@ -297,9 +333,12 @@ pub trait Store: Send + Sync {
     /// That is the committed rows with the owners' pending cancels and the pending reminders
     /// applied.
     async fn schedules(&self, session: Option<SessionId>) -> Result<Vec<Schedule>, StoreError>;
-    /// The schedules of the unarchived Sessions this node holds, whose reminders are its to give,
-    /// in their effective view.
-    async fn held_schedules(&self) -> Result<Vec<Schedule>, StoreError>;
+    /// The schedules of unarchived Sessions whose reminders this node gives, in their effective
+    /// view.
+    ///
+    /// They are those of the Sessions it holds, and of those whose node is gone for so long that it
+    /// gives none. Several nodes may give one then, under one identity.
+    async fn schedules_given_here(&self) -> Result<Vec<Schedule>, StoreError>;
 
     // ---- Identity, generations and wiring (writers: the control plane for registrations,
     //      the Registry for this node's references)
@@ -397,37 +436,6 @@ pub trait Store: Send + Sync {
     async fn put_evidence(&self, bytes: &[u8]) -> Result<ContentHash, StoreError>;
     /// Read evidence and verify it matches its address.
     async fn evidence(&self, hash: &ContentHash) -> Result<Vec<u8>, StoreError>;
-}
-
-/// Which of the store's two kinds of content-addressed files an address is of.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum ContentKind {
-    /// Component bytes, removed once nothing retains them.
-    Artifact,
-    /// Bytes that are kept, such as a source file or a configuration original.
-    Blob,
-}
-
-impl std::fmt::Display for ContentKind {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Artifact => f.write_str("artifact"),
-            Self::Blob => f.write_str("blob"),
-        }
-    }
-}
-
-/// Whether a content fetch waits for members this node does not reach.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FetchWait {
-    /// The other members are asked once, and the fetch fails when none of them gave the bytes.
-    Never,
-    /// While some member is not reached, the members are asked again after each pause, for a
-    /// while from the start of the fetch.
-    ForUnreached,
 }
 
 /// An immutable request plan whose complete content address is computed once before committing.

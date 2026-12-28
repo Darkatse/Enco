@@ -8,7 +8,7 @@ use enco_host::FullNodeStore;
 use enco_kernel::{
     Accepted, Commit, CommitOutcome, ConnectionWrite, SessionDelivery, Store, StoreError,
 };
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 mod delegation;
 mod plans;
 mod space;
@@ -46,11 +46,11 @@ impl Actor<'_> {
                 body,
             })
             .collect();
-        let commit = Commit {
+        let commit = Arc::new(Commit {
             entries,
             plan: None,
             deliveries,
-        };
+        });
         self.store.commit(self.session, commit).await
     }
 
@@ -290,11 +290,11 @@ async fn commits_must_continue_the_log_within_the_current_epoch() {
         store
             .commit(
                 event.session,
-                Commit {
+                Arc::new(Commit {
                     deliveries: Vec::new(),
                     entries: vec![bad],
                     plan: None
-                }
+                })
             )
             .await,
         Err(StoreError::OutOfOrder { .. })
@@ -305,11 +305,11 @@ async fn commits_must_continue_the_log_within_the_current_epoch() {
         store
             .commit(
                 event.session,
-                Commit {
+                Arc::new(Commit {
                     deliveries: Vec::new(),
                     entries: vec![bad],
                     plan: None
-                }
+                })
             )
             .await,
         Err(StoreError::Fenced { .. })
@@ -344,11 +344,11 @@ async fn a_commit_consuming_an_unaccepted_event_writes_nothing() {
         store
             .commit(
                 event.session,
-                Commit {
+                Arc::new(Commit {
                     deliveries: Vec::new(),
                     entries: vec![entry, second],
                     plan: None,
-                }
+                })
             )
             .await
             .is_err()
@@ -369,11 +369,11 @@ async fn committed_entries_consume_their_events_and_survive_reopening() {
     store
         .commit(
             event.session,
-            Commit {
+            Arc::new(Commit {
                 deliveries: Vec::new(),
                 entries: vec![entry.clone()],
                 plan: None,
-            },
+            }),
         )
         .await
         .unwrap();

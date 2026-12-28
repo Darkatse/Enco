@@ -1,9 +1,8 @@
 //! Whether a command of this node can be decided now, as far as this node can tell.
 //!
 //! One judgement serves whoever asks: the status shows it, a command that is submitted goes by it,
-//! the node a command is handed to takes it by the same, and a node that leads keeps up with the
-//! control plane only while it takes commands. It goes by the newest records of the Space's nodes
-//! that this one has seen.
+//! and the node a command is handed to takes it by the same. It goes by the newest records of the
+//! Space's nodes that this one has seen, and by whether the one that leads still confirms it.
 use super::{Quorums, replica::Replica};
 use crate::link::{Apart, DialFailure, LinkState, is_connected};
 use enco_core::NodeId;
@@ -75,7 +74,9 @@ impl Replica {
     ///
     /// A witness that leads takes no command: it holds no content, and leads only until it has
     /// brought a full node what the node lacks of the log. Nor does a leader that has no vote in
-    /// newer records than this node has applied: another took over, and this node missed it.
+    /// newer records than this node has applied: another took over, and this node missed it. Nor
+    /// does another node that leads without a majority, which this one can tell by that it is not
+    /// confirmed any more.
     pub(super) fn standing_with(
         &self,
         leader: Option<NodeId>,
@@ -89,7 +90,8 @@ impl Replica {
         let missed_some = nodes.as_of > self.published.applied_nodes().borrow().as_of;
         let takes_commands = |leader: &NodeId| {
             let leads_for_a_moment = self.witness && *leader == self.node;
-            !leads_for_a_moment && (!missed_some || nodes.quorums.include(*leader))
+            let counted_on = *leader == self.node || self.lease.is_confirmed_lately();
+            !leads_for_a_moment && counted_on && (!missed_some || nodes.quorums.include(*leader))
         };
         let leader = leader.filter(takes_commands);
         standing(self.node, leader, &nodes.quorums, there)

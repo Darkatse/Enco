@@ -5,11 +5,12 @@
 //! transaction that writes the control plane's tables. The members the owner named vote, and elect
 //! one of them to put the commands in order; every other member learns the log from it over the
 //! link. Which one that is changes by itself, and is no one's concern outside this module.
-mod keeping_up;
+mod confirming;
 mod leading;
 mod log;
 mod machine;
 mod network;
+mod noticing;
 mod published;
 mod quorums;
 mod recorder;
@@ -27,11 +28,12 @@ use super::{
     control,
     database::{self, CreatedTo, JoinAs},
     exchange::{Exchange, Serving},
+    own_lease::OwnLease,
 };
 use crate::{following::Following, link::LinkState, sqlite::Ordered};
 use enco_core::NodeId;
-use enco_kernel::{ControlPlane, RemovedNode, StoreError, Unavailable};
-use enco_space::{MemberRecord, MemberState, SPACE_VERSION};
+use enco_kernel::{ControlPlane, RemovedNode, StoreError, SubmitError, Unavailable};
+use enco_space::{Command, MemberRecord, MemberState, SPACE_VERSION};
 use leading::Leading;
 use log::Log;
 use machine::Machine;
@@ -48,6 +50,7 @@ use replica::Replica;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, io, sync::Arc};
+use submit::Submitter;
 use tokio_util::sync::{CancellationToken, DropGuard};
 pub(super) use wire::COMMAND_MAX_BYTES;
 
@@ -90,14 +93,13 @@ pub(super) struct Consensus {
     replica: Replica,
     /// Does what falls to the replica that leads, whenever this one does.
     leading: Following,
-    /// Asks the other members what this node missed while it does not keep up.
-    keeping_up: Following,
-    /// Records the commands of this node and of the others while this node leads.
-    recorder: Arc<Recorder>,
+    /// Has members that went silent recorded as absent, whenever this one leads.
+    noticing: Following,
+    /// Has the control plane confirm this node, and asks the other members what it missed while it
+    /// does not.
+    confirming: Following,
+    submitter: Arc<Submitter>,
     database: Ordered<Database>,
-    /// This node's content: a registration goes on only while it holds what the registration
-    /// names, and what the one that records it lacks is brought from here.
-    contents: Arc<Contents>,
     /// The running tasks that answer the other members, owned by this replica.
     serving: Serving,
     /// Cancelled once no task of the replica holds its storage any more.
@@ -127,6 +129,7 @@ impl Consensus {
         exchange: Arc<Exchange>,
         published: Published,
         contents: Arc<Contents>,
+        lease: Arc<OwnLease>,
     ) -> Result<Self, StoreError> {
         let witness = created_to == CreatedTo::Join(JoinAs::Witness);
         let record = database
@@ -141,6 +144,7 @@ impl Consensus {
             published.clone(),
             Log::new(storage.clone()),
             Machine::new(storage, published.clone(), record),
+            Arc::clone(&lease),
         )
         .await?;
         // A replica that cannot begin is stopped, and lets go of the database, before the
@@ -155,7 +159,13 @@ impl Consensus {
             database.clone(),
             Arc::clone(&contents),
         ));
-        let answerer = Arc::new(Answerer::new(replica.clone(), Arc::clone(&recorder)));
+        let submitter = Arc::new(Submitter::new(
+            replica.clone(),
+            Arc::clone(&recorder),
+            database.clone(),
+            contents,
+        ));
+        let answerer = Arc::new(Answerer::new(replica.clone(), recorder));
         let appending = Arc::clone(&answerer);
         let removed = published.removed().clone();
         let serving = exchange.serve(
@@ -171,14 +181,19 @@ impl Consensus {
         );
         Ok(Self {
             leading: Leading::start(replica.clone()),
-            keeping_up: keeping_up::start(replica.clone()),
+            noticing: noticing::start(replica.clone(), Arc::clone(&submitter)),
+            confirming: confirming::start(replica.clone(), Arc::clone(&submitter)),
             replica,
-            recorder,
+            submitter,
             database: database.clone(),
-            contents,
             serving,
             released,
         })
+    }
+
+    /// Have the control plane decide `command`, as [`Submitter::submit`] says.
+    pub(super) async fn submit(&self, command: Command) -> Result<(), SubmitError> {
+        self.submitter.submit(command).await
     }
 
     /// Why the replica stopped, when it has, as [`Replica::stopped`] says.
@@ -199,7 +214,8 @@ impl Consensus {
     pub(super) async fn stop(&self) -> Result<(), StoreError> {
         let serving_stopped = self.serving.stop().await;
         let leading_stopped = self.leading.shutdown().await;
-        let keeping_up_stopped = self.keeping_up.shutdown().await;
+        let noticing_stopped = self.noticing.shutdown().await;
+        let confirming_stopped = self.confirming.shutdown().await;
         let joined = self.replica.raft.try_shutdown().await;
         self.released.cancelled().await;
         // An operation whose caller stopped waiting, as an answer given up does, still runs to its
@@ -207,7 +223,8 @@ impl Consensus {
         self.database.run(|_| ()).await.backend()?;
         joined.backend()?;
         leading_stopped.backend()?;
-        keeping_up_stopped.backend()?;
+        noticing_stopped.backend()?;
+        confirming_stopped.backend()?;
         serving_stopped
     }
 }
@@ -237,7 +254,7 @@ pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError
     };
     let secrets = control::secrets::read(connection)?;
     let (mut members, mut removed) = (Vec::new(), Vec::new());
-    for MemberRecord { member, state } in records {
+    for MemberRecord { member, state, .. } in records {
         match state {
             MemberState::Voting | MemberState::Following => members.push(member),
             MemberState::Removed(removal) => removed.push(RemovedNode {

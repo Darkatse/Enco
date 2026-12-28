@@ -11,8 +11,10 @@ the decided state, and how its copies of trees follow what other nodes tell of t
 Each function reads only its arguments: no clock, no new identity, no storage. Agreeing on
 the order of commands, storing them and writing the rows belong to the host.
 
+- struct `Absences` — The absences that have not ended, each with when a node learned of it.
 - enum `ArchiveRootRejection` — Why a request to archive a root was rejected.
 - enum `Archived` — What accepting a request to archive a root did.
+- enum `BeginAbsenceRejection` — Why a member was not recorded as absent.
 - enum `ChangeHolderRejection` — Why a change of a tree's holder was rejected.
 - struct `Command` — One request to the control plane, decided once, however often it arrives.
 - enum `CommandBody` — What a command asks the control plane to record.
@@ -21,6 +23,7 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `CreateRootRejection` — Why a request to create a root was rejected.
 - enum `Decided` — How the control plane decided one command, before its rows are folded.
 - enum `Decision` — How the control plane decided a command, recorded once under the command's identity.
+- enum `EndAbsenceRejection` — Why a member was not recorded as back.
 - enum `FollowStep` — What a node does with a commit to a tree that another node tells it of.
 - enum `ForgetMemoryRejection` — Why a request to forget a memory was rejected.
 - enum `FoundRejection` — Why a founding command was rejected.
@@ -28,8 +31,10 @@ the order of commands, storing them and writing the rows belong to the host.
 - struct `InvalidControlWrite` — A `ControlWrite` row that breaks what the control plane's tables keep themselves, as `Control::fold` lists it.
 - enum `JoinRejection` — Why a node's request to join the Space was rejected.
 - enum `Joined` — What accepting a node's request to join the Space did.
+- struct `Lease` — How long ago the control plane confirmed a node, which goes on with what it holds for as long as that is recent.
 - struct `MemberRecord` — A node that is or was a member of the Space, and how it stands in it.
 - enum `MemberState` — How a node stands in the Space.
+- struct `Moment` — A moment by the clock of one node, which goes on while the machine sleeps, as the time since some moment of its own.
 - struct `NodeSession` — Alignment's view of one Session materialized on a node.
 - struct `NodeSessionWrites` — What alignment changes in a node's materialized Sessions; the node writes it as it is.
 - struct `NodeSessions` — The Sessions materialized on one node: which exist, in which tree and under which parent, and how far each has come in its archive.
@@ -48,6 +53,7 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `SetSecretRejection` — Why a request to set a Space secret was rejected.
 - enum `SetVotersRejection` — Why a list of the members that are to vote was rejected.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
+- struct `Term` — How long what a node holds stays with it once it is out of contact.
 - struct `Told` — A commit to a tree as one node tells another of it.
 - enum `UpdateMemberRejection` — Why a change of what a member declares of itself was rejected.
 - enum `UpdateMemoryRejection` — Why a request to correct a memory was rejected.
@@ -59,6 +65,48 @@ the order of commands, storing them and writing the rows belong to the host.
 - fn `violations` — Every promise the control plane and this node's Sessions break.
 - fn `voting_members` — The ones of `members` that are among `voters`, in the order of `members`.
 - const `SPACE_VERSION` — The version this code speaks, which founding a Space records.
+
+## struct `Absences`
+
+`src/lease.rs`
+
+```rust
+pub struct Absences {
+    /* private fields */
+}
+```
+
+The absences that have not ended, each with when a node learned of it.
+
+A node that starts again has forgotten when, and learns of each anew.
+
+### `Absences::learn`
+
+```rust
+pub fn learn(&mut self, open: impl IntoIterator<Item = AbsenceId>, now: Moment)
+```
+
+Learn at `now` that exactly `open` have not ended.
+
+### `Absences::runs_out`
+
+```rust
+pub fn runs_out(&self, absence: AbsenceId, term: Term) -> Option<Moment>
+```
+
+When what an absent node holds for `term` is no longer its own; none when `absence` has
+ended, as far as this node knows.
+
+Implements:
+
+```rust
+impl Clone for Absences
+impl Debug for Absences
+impl Default for Absences
+impl Eq for Absences
+impl Hash for Absences
+impl PartialEq for Absences
+```
 
 ## enum `ArchiveRootRejection`
 
@@ -116,6 +164,35 @@ impl PartialEq for Archived
 impl Serialize for Archived
 ```
 
+## enum `BeginAbsenceRejection`
+
+`src/decision.rs`
+
+```rust
+pub enum BeginAbsenceRejection {
+    UnknownMember,
+    AbsentAlready,
+}
+```
+
+Why a member was not recorded as absent.
+
+- `UnknownMember` — No member has the identity.
+- `AbsentAlready` — The member's latest absence has not ended, so there is nothing to add.
+
+Implements:
+
+```rust
+impl Clone for BeginAbsenceRejection
+impl Copy for BeginAbsenceRejection
+impl Debug for BeginAbsenceRejection
+impl<'de> Deserialize<'de> for BeginAbsenceRejection
+impl Eq for BeginAbsenceRejection
+impl Hash for BeginAbsenceRejection
+impl PartialEq for BeginAbsenceRejection
+impl Serialize for BeginAbsenceRejection
+```
+
 ## enum `ChangeHolderRejection`
 
 `src/decision.rs`
@@ -127,6 +204,7 @@ pub enum ChangeHolderRejection {
     AnotherHold,
     NotFullNode,
     HoldsAlready,
+    HolderBack,
 }
 ```
 
@@ -137,6 +215,7 @@ Why a change of a tree's holder was rejected.
 - `AnotherHold` — The hold the command was to end is not the one the tree is in.
 - `NotFullNode` — The node that was to hold the tree is no full node of the Space.
 - `HoldsAlready` — The node that was to hold the tree holds it already.
+- `HolderBack` — The node that holds the tree is not in the absence that the takeover goes by: it is back.
 
 Implements:
 
@@ -219,6 +298,14 @@ pub enum CommandBody {
     SetVoters {
         voters: std::collections::BTreeSet<enco_core::NodeId>,
     },
+    BeginAbsence {
+        node: enco_core::NodeId,
+        since: enco_core::DateTime<enco_core::Utc>,
+    },
+    EndAbsence {
+        absence: enco_core::AbsenceId,
+        at: enco_core::DateTime<enco_core::Utc>,
+    },
     CreateRoot {
         root: crate::Root,
         if_taken: enco_core::IfTaken,
@@ -277,6 +364,9 @@ What a command asks the control plane to record.
 
   Accepted for a member that has no vote, when the command carries the secrets as
   `Resealed` says. A node removed before stays as it was removed, and nothing is recorded.
+
+  The node is absent from then on for good, unless it is already: it hears nothing more, so
+  the trees it holds are taken over as those of any node that is away.
   - `node` — The member to remove.
   - `at` — The time the removal records.
   - `secrets` — The secrets sealed to the full nodes that remain, by the secret's name; none for a
@@ -297,6 +387,14 @@ What a command asks the control plane to record.
   them: so whichever of them come to a majority, a full node is among them. A list that names
   those that vote already records nothing.
   - `voters` — Every member that is to vote.
+- `BeginAbsence` — Record that a member is out of contact with the rest of the Space.
+
+  Accepted for a member that is not absent already, whoever noticed it.
+  - `node` — The member that is out of contact.
+  - `since` — Since when nothing was heard from it.
+- `EndAbsence` — Record that a member is back, which it says itself. Accepted while it is in that absence.
+  - `absence` — The absence that ends.
+  - `at` — The time the member was back.
 - `CreateRoot` — Give a name a root. Accepted unless the root's identity is already listed.
   - `root` — The root to list when the name is free, or when `if_taken` lets it take another.
   - `if_taken` — What to do when an unarchived root holds the name.
@@ -307,7 +405,8 @@ What a command asks the control plane to record.
 
   Accepted for an unarchived root in the hold the command names, when the node is a full node
   and does not hold the tree already. So of two changes prepared in one hold only the first
-  takes effect, and one that arrives late takes none.
+  takes effect, and one that arrives late takes none. A takeover that goes by an absence is
+  accepted only while the holder is in that one.
   - `root` — The root of the tree.
   - `held` — The hold of the tree that this ends.
   - `to` — The node that is to hold it.
@@ -392,7 +491,8 @@ Fold one `ControlWrite` into `self`: the sole mutator of `Control`.
 
 It keeps what the control plane's tables keep themselves: one founding, before every other
 row; unique node identities, unique names and relay URLs among the members now, only a
-member given a vote, only one without a vote removed, and only a full node with an uptime;
+member given a vote, only one without a vote removed, only a full node with an uptime, and
+only a member with an absence that begins or ends, one at a time;
 unique root identities, each archived at most once, whose trees' holds follow one another
 without a gap and are held by nodes with a record; registrations in rising number order;
 secret versions above zero; values sealed only to members, and sealed anew only while they
@@ -588,6 +688,14 @@ pub enum ControlWrite {
         node: enco_core::NodeId,
         votes: bool,
     },
+    BeginAbsence {
+        node: enco_core::NodeId,
+        since: enco_core::DateTime<enco_core::Utc>,
+    },
+    EndAbsence {
+        node: enco_core::NodeId,
+        at: enco_core::DateTime<enco_core::Utc>,
+    },
     Root(crate::Root),
     ChangeHolder {
         root: enco_core::SessionId,
@@ -629,6 +737,12 @@ One row a decision adds to the control plane; the node writes it and folds it as
 - `Vote` — Whether a member votes from now on.
   - `node` — The member whose record changes.
   - `votes` — Whether it votes.
+- `BeginAbsence` — The next absence of a member that is not absent.
+  - `node` — The member.
+  - `since` — Since when nothing was heard from it.
+- `EndAbsence` — The end of the absence a member is in.
+  - `node` — The member.
+  - `at` — The time it was back.
 - `Root` — A new entry of the root directory, not archived, held by the node it was created to run on.
 - `ChangeHolder` — The next hold of a listed root's tree.
   - `root` — The root of the tree.
@@ -699,6 +813,8 @@ pub enum Decided {
     RemoveMember(Outcome<(), RemoveMemberRejection>),
     UpdateMember(Outcome<(), UpdateMemberRejection>),
     SetVoters(Outcome<(), SetVotersRejection>),
+    BeginAbsence(Outcome<enco_core::AbsenceId, BeginAbsenceRejection>),
+    EndAbsence(Outcome<(), EndAbsenceRejection>),
     SetSecret(Outcome<u64, SetSecretRejection>),
     RemoveSecret(Outcome<(), RemoveSecretRejection>),
     SaveMemory(Outcome<enco_core::MemoryId, SaveMemoryRejection>),
@@ -725,6 +841,8 @@ every rejection carry none in their types.
 - `UpdateMember` — Changing what a member declares of itself, with a row for where it is reached and one for
   its uptime, each when the declaration changes it.
 - `SetVoters` — Naming the members that vote, with a row for each that votes now or no longer does.
+- `BeginAbsence` — Recording a member as absent: the absence, with the row that begins it.
+- `EndAbsence` — Recording a member as back, with the row that ends its absence.
 - `SetSecret` — Setting a Space secret: the version the value has, with the name's new record.
 - `RemoveSecret` — Removing a Space secret's value, with the name's record that holds none.
 - `SaveMemory` — Saving a memory: its identity, with its record.
@@ -766,6 +884,8 @@ pub enum Decision {
     RemoveMember(Result<(), RemoveMemberRejection>),
     UpdateMember(Result<(), UpdateMemberRejection>),
     SetVoters(Result<(), SetVotersRejection>),
+    BeginAbsence(Result<enco_core::AbsenceId, BeginAbsenceRejection>),
+    EndAbsence(Result<(), EndAbsenceRejection>),
     SetSecret(Result<u64, SetSecretRejection>),
     RemoveSecret(Result<(), RemoveSecretRejection>),
     SaveMemory(Result<enco_core::MemoryId, SaveMemoryRejection>),
@@ -790,6 +910,8 @@ A command that arrives again changes nothing, and its sender reads the first dec
 - `RemoveMember` — Removing a member, which is none from this record on or was none before.
 - `UpdateMember` — Changing what a member declares of itself.
 - `SetVoters` — Naming the members that vote, which may have changed nothing.
+- `BeginAbsence` — Recording a member as absent: the absence.
+- `EndAbsence` — Recording a member as back.
 - `SetSecret` — Setting a Space secret: the version the value has, one more than the name's latest,
   starting at one.
 - `RemoveSecret` — Removing a Space secret's value; the name keeps counting its versions.
@@ -807,6 +929,35 @@ impl Eq for Decision
 impl Hash for Decision
 impl PartialEq for Decision
 impl Serialize for Decision
+```
+
+## enum `EndAbsenceRejection`
+
+`src/decision.rs`
+
+```rust
+pub enum EndAbsenceRejection {
+    UnknownMember,
+    NotAbsent,
+}
+```
+
+Why a member was not recorded as back.
+
+- `UnknownMember` — No member has the identity.
+- `NotAbsent` — It is not in that absence, which has ended or never was.
+
+Implements:
+
+```rust
+impl Clone for EndAbsenceRejection
+impl Copy for EndAbsenceRejection
+impl Debug for EndAbsenceRejection
+impl<'de> Deserialize<'de> for EndAbsenceRejection
+impl Eq for EndAbsenceRejection
+impl Hash for EndAbsenceRejection
+impl PartialEq for EndAbsenceRejection
+impl Serialize for EndAbsenceRejection
 ```
 
 ## enum `FollowStep`
@@ -1009,6 +1160,61 @@ impl PartialEq for Joined
 impl Serialize for Joined
 ```
 
+## struct `Lease`
+
+`src/lease.rs`
+
+```rust
+pub struct Lease {
+    /* private fields */
+}
+```
+
+How long ago the control plane confirmed a node, which goes on with what it holds for as long as
+that is recent.
+
+A node that starts has no confirmation, for it does not know how long it was gone.
+
+### `Lease::renew`
+
+```rust
+pub fn renew(&mut self, asked: Moment)
+```
+
+The control plane confirmed what the node asked at `asked`: the node has read every decision
+made before.
+
+### `Lease::renewed`
+
+```rust
+pub fn renewed(&self) -> Option<Moment>
+```
+
+When it asked for the confirmation it got last; none since it started.
+
+### `Lease::lasts`
+
+```rust
+pub fn lasts(&self, absent: Option<AbsenceId>, term: Term, now: Moment) -> bool
+```
+
+Whether the node still goes on at `now` with what stays with it for `term`.
+
+It does not while it reads that it is `absent`: the others count from that record, whatever
+it declared since of how long it is there.
+
+Implements:
+
+```rust
+impl Clone for Lease
+impl Copy for Lease
+impl Debug for Lease
+impl Default for Lease
+impl Eq for Lease
+impl Hash for Lease
+impl PartialEq for Lease
+```
+
 ## struct `MemberRecord`
 
 `src/member.rs`
@@ -1017,6 +1223,7 @@ impl Serialize for Joined
 pub struct MemberRecord {
     pub member: enco_core::Member,
     pub state: MemberState,
+    pub absences: Vec<enco_core::Absence>,
 }
 ```
 
@@ -1027,6 +1234,8 @@ removed node keeps its record and gives up its name and its relay's URL.
 
 - `member` — What the node brought to the Space, with where it last declared to be reached.
 - `state` — How it stands in the Space.
+- `absences` — Every time it was out of contact with the rest of the Space, in order. Only the last may not
+  have ended, and that of a removed node never does.
 
 ### `MemberRecord::current`
 
@@ -1035,6 +1244,22 @@ pub fn current(&self) -> Option<&Member>
 ```
 
 The node as a member; none once it was removed.
+
+### `MemberRecord::absent`
+
+```rust
+pub fn absent(&self) -> Option<AbsenceId>
+```
+
+The absence the node is in; none while it is there.
+
+### `MemberRecord::absence`
+
+```rust
+pub fn absence(&self, absence: AbsenceId) -> Option<&Absence>
+```
+
+The record of `absence`; none when the node was never in it.
 
 Implements:
 
@@ -1077,6 +1302,40 @@ impl Eq for MemberState
 impl Hash for MemberState
 impl PartialEq for MemberState
 impl Serialize for MemberState
+```
+
+## struct `Moment`
+
+`src/lease.rs`
+
+```rust
+pub struct Moment(pub std::time::Duration);
+```
+
+A moment by the clock of one node, which goes on while the machine sleeps, as the time since
+some moment of its own.
+
+It means nothing to another node, nor after that machine starts again.
+
+### `Moment::plus`
+
+```rust
+pub fn plus(self, after: Duration) -> Self
+```
+
+The moment `after` this one.
+
+Implements:
+
+```rust
+impl Clone for Moment
+impl Copy for Moment
+impl Debug for Moment
+impl Eq for Moment
+impl Hash for Moment
+impl Ord for Moment
+impl PartialEq for Moment
+impl PartialOrd for Moment
 ```
 
 ## struct `NodeSession`
@@ -1728,6 +1987,54 @@ impl PartialEq for SpaceVersion
 impl Serialize for SpaceVersion
 ```
 
+## struct `Term`
+
+`src/lease.rs`
+
+```rust
+pub struct Term {
+    pub goes_on: std::time::Duration,
+    pub waited: std::time::Duration,
+}
+```
+
+How long what a node holds stays with it once it is out of contact.
+
+- `goes_on` — How long the node goes on after it asked for the confirmation it got last.
+- `waited` — How long the others wait after they learned that it is absent.
+
+  It is longer, by more than two clocks drift apart meanwhile.
+
+### `Term::shorter`
+
+```rust
+pub fn shorter(self, other: Self) -> Self
+```
+
+The one of the two in which the node goes on for less long.
+
+### `Term::of_trees`
+
+```rust
+pub const fn of_trees(uptime: Uptime) -> Self
+```
+
+How long the trees a full node holds stay with it, by whether its machine is there all the
+time.
+
+One that is gets the time to be brought back, by its own Agent if need be. One that is not
+was most likely closed, and its work is to go on soon.
+
+Implements:
+
+```rust
+impl Clone for Term
+impl Copy for Term
+impl Debug for Term
+impl Eq for Term
+impl PartialEq for Term
+```
+
 ## struct `Told`
 
 `src/follow.rs`
@@ -1855,6 +2162,9 @@ pub enum Violation {
     EvenVoters {
         voters: std::collections::BTreeSet<enco_core::NodeId>,
     },
+    RemovedNotAbsent {
+        node: enco_core::NodeId,
+    },
     TooManyWitnesses {
         voters: std::collections::BTreeSet<enco_core::NodeId>,
     },
@@ -1890,6 +2200,9 @@ One promise of a Space that the control plane, or a node's Sessions beside it, b
   An even number can spare no more of them than one fewer could, and with none no further
   command is ever decided.
   - `voters` — Those that vote.
+- `RemovedNotAbsent` — A node was removed and is not absent, so the trees it holds are never taken over by
+  themselves.
+  - `node` — The removed node.
 - `TooManyWitnesses` — Half of the members that vote or more only vote, so a majority need not have a full node.
   - `voters` — Those that vote.
 
