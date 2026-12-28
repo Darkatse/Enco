@@ -33,7 +33,7 @@ pub use questions::answer_questions;
 pub use status::self_status_spec;
 pub use store::{
     CONTENT_MAX_BYTES, CreatedTo, Entrant, FullNodeStore, InvalidManifest, InvalidSourcePath, Join,
-    JoinAs, Joining, KnownNodes, Manifest, OpenStoreError, Opened, SourcePath, SpaceStore,
+    JoinAs, Joining, KnownNodes, Manifest, OpenStoreError, Opened, Quorums, SourcePath, SpaceStore,
     StorePaths, blob_path,
 };
 pub use tools::{LIFELINE, development_tool_specs, development_tools, native_tools};

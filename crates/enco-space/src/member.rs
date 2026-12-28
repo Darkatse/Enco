@@ -19,7 +19,7 @@ pub struct MemberRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MemberState {
-    /// A member that votes on the order of commands, as the founder does.
+    /// A member that votes on the order of commands, as the founder does until others are named.
     Voting,
     /// A member that takes the commands in their order and has no vote, as a node that joins
     /// does.

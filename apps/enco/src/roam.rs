@@ -195,9 +195,9 @@ pub(crate) fn stayed(
 /// What kept `root` on the node `on`, as a sentence that goes on after a colon.
 fn reason(failure: &RoamFailure, root: &SessionName, on: &NodeName) -> String {
     match failure {
-        RoamFailure::NotRecorded { leader } => format!(
-            "`{leader}`, which leads the control plane, could not record that `{root}` was leaving."
-        ),
+        RoamFailure::NotRecorded => {
+            format!("the Space did not record in time that `{root}` was leaving.")
+        }
         RoamFailure::CopyIncomplete => format!(
             "it had not received all of `{root}` in time. It goes on receiving it, so you can try again later."
         ),
@@ -211,9 +211,10 @@ fn reason(failure: &RoamFailure, root: &SessionName, on: &NodeName) -> String {
             RoamObstacle::CopyStopped => format!(
                 "its copy of `{root}` has stopped, and goes on only after Enco restarts there."
             ),
-            RoamObstacle::LeaderNotConnected { leader } => {
-                format!("`{on}` was not connected with `{leader}`, which leads the control plane.")
-            }
+            RoamObstacle::ControlPlaneOutOfReach { nodes } => format!(
+                "the control plane was out of its reach: `{on}` was not connected with {}.",
+                enco_kernel::name_list(nodes)
+            ),
             RoamObstacle::ControlPlaneStopped => format!(
                 "the control plane has stopped on `{on}`, and goes on only after Enco restarts there."
             ),

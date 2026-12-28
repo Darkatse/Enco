@@ -1,6 +1,6 @@
 //! Each cause names the part of the intent it concerns; callers repair from that, never its text.
 use super::*;
-use crate::phrase::names;
+use crate::phrase::name_list;
 
 /// The part of the owner's intent that a cause points to.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -130,7 +130,7 @@ pub enum Cause {
         tool: String,
     },
     /// Several plugins export the same tool, and none of them comes before the others.
-    #[error("{} export the same tool `{tool}`", names(plugins.iter().map(PluginName::as_str)))]
+    #[error("{} export the same tool `{tool}`", name_list(plugins))]
     ToolConflict {
         /// The tool they export.
         tool: String,
@@ -192,7 +192,7 @@ pub enum Cause {
     /// Removing a profile would strand the Sessions that use it, now or from a coming Round.
     #[error(
         "Sessions {} use `[{}.{profile}]`, now or from a coming Round; it is missing",
-        names(sessions.iter().map(SessionName::as_str)),
+        name_list(sessions),
         PROFILE_TABLE.name()
     )]
     ProfileInUse {

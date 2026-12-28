@@ -22,13 +22,13 @@ impl Control {
     ///
     /// It keeps what the control plane's tables keep themselves: one founding, before every other
     /// row; unique node identities, unique names and relay URLs among the members now, only a
-    /// member without a vote removed, and only a full node with an uptime; unique root identities,
-    /// each archived at most once, whose trees' holds follow one another without a gap and are held
-    /// by nodes with a record; registrations in rising number order; secret versions above zero;
-    /// values sealed only to members, and sealed anew only while they are held; memory revisions
-    /// above zero, and only a memory with a record forgotten. A row that breaks one of these fails
-    /// with [`InvalidControlWrite`]. The Space's other promises are the decisions' to keep, and
-    /// [`violations`](crate::violations) states them.
+    /// member given a vote, only one without a vote removed, and only a full node with an uptime;
+    /// unique root identities, each archived at most once, whose trees' holds follow one another
+    /// without a gap and are held by nodes with a record; registrations in rising number order;
+    /// secret versions above zero; values sealed only to members, and sealed anew only while they
+    /// are held; memory revisions above zero, and only a memory with a record forgotten. A row that
+    /// breaks one of these fails with [`InvalidControlWrite`]. The Space's other promises are the
+    /// decisions' to keep, and [`violations`](crate::violations) states them.
     pub fn fold(&mut self, write: ControlWrite) -> Result<(), InvalidControlWrite> {
         match (&mut self.space, write) {
             (None, ControlWrite::Version(version)) => {
@@ -52,6 +52,7 @@ impl Control {
                 },
             ) => space.fold_reachability(node, addresses, relay),
             (Some(space), ControlWrite::Uptime { node, uptime }) => space.fold_uptime(node, uptime),
+            (Some(space), ControlWrite::Vote { node, votes }) => space.fold_vote(node, votes),
             (Some(space), ControlWrite::Root(root)) => space.fold_root(root),
             (Some(space), ControlWrite::ChangeHolder { root, change }) => {
                 space.fold_holder_change(root, change)
@@ -116,28 +117,38 @@ impl Founded {
         if let Some(relay) = &relay {
             self.relay_free(node, relay)?;
         }
-        let record = self
-            .members
-            .get_mut(&node)
-            .filter(|record| record.current().is_some())
-            .ok_or_else(|| InvalidControlWrite::new(format!("unknown member {node}")))?;
+        let record = self.member_mut(node)?;
         record.member.addresses = addresses;
         record.member.relay = relay;
         Ok(())
     }
 
     fn fold_uptime(&mut self, node: NodeId, declared: Uptime) -> Result<(), InvalidControlWrite> {
-        let record = self.members.get_mut(&node);
-        let current = record.filter(|record| record.current().is_some());
-        match current.map(|record| &mut record.member.kind) {
-            Some(MemberKind::Full { uptime, .. }) => {
+        match &mut self.member_mut(node)?.member.kind {
+            MemberKind::Full { uptime, .. } => {
                 *uptime = declared;
                 Ok(())
             }
-            Some(MemberKind::Witness) | None => Err(InvalidControlWrite::new(format!(
+            MemberKind::Witness => Err(InvalidControlWrite::new(format!(
                 "node {node} is not a full node"
             ))),
         }
+    }
+
+    fn fold_vote(&mut self, node: NodeId, votes: bool) -> Result<(), InvalidControlWrite> {
+        self.member_mut(node)?.state = match votes {
+            true => MemberState::Voting,
+            false => MemberState::Following,
+        };
+        Ok(())
+    }
+
+    /// The record of `node`, which has to be a member now.
+    fn member_mut(&mut self, node: NodeId) -> Result<&mut MemberRecord, InvalidControlWrite> {
+        let record = self.members.get_mut(&node);
+        record
+            .filter(|record| record.current().is_some())
+            .ok_or_else(|| InvalidControlWrite::new(format!("unknown member {node}")))
     }
 
     /// Fails when a member other than `node` runs a relay at the URL of `relay`.

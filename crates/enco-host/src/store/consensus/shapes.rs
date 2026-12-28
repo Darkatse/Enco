@@ -100,7 +100,7 @@ impl From<&EntryPayloadOf<TypeConfig>> for Payload {
     fn from(payload: &EntryPayloadOf<TypeConfig>) -> Self {
         match payload {
             EntryPayload::Blank => Self::Blank,
-            EntryPayload::Normal(Proposal(command)) => Self::Command(Box::new(command.clone())),
+            EntryPayload::Normal(proposal) => Self::Command(Box::new(proposal.command().clone())),
             EntryPayload::Membership(membership) => Self::Membership(membership.into()),
         }
     }
@@ -110,7 +110,7 @@ impl From<Payload> for EntryPayloadOf<TypeConfig> {
     fn from(payload: Payload) -> Self {
         match payload {
             Payload::Blank => Self::Blank,
-            Payload::Command(command) => Self::Normal(Proposal(*command)),
+            Payload::Command(command) => Self::Normal(Proposal::logged(command)),
             Payload::Membership(group) => Self::Membership(group.into()),
         }
     }

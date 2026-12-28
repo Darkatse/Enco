@@ -148,6 +148,11 @@ pub(crate) enum FullNodeCommand {
     },
     /// Its answer carries a ticket, which the daemon never logs.
     Invite {},
+    /// Has exactly the members `names` vote on what the Space decides.
+    SetVoters {
+        output: Output,
+        names: Vec<NodeName>,
+    },
     /// Removes the member `name` from the Space.
     RemoveNode {
         output: Output,

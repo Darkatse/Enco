@@ -16,9 +16,9 @@ use crate::{
 };
 pub(crate) use attention::Runs;
 use enco_kernel::{Kernel, KernelError};
-pub use member::{Host, MemberStatus, SpaceView};
+pub use member::{ControlPlaneView, Host, MemberStatus, SpaceView};
 pub use next::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps, SuggestedArguments};
-pub(crate) use next::{Repair, control_plane_action, repair};
+pub(crate) use next::{Repair, control_plane_steps, repair};
 pub(crate) use render::interrupted_document;
 pub use render::{Waiting, registration_document, removal_document};
 pub use report::{Asked, REPORT_WAIT, Report, RunsReport, StaysBehind, give_reports};

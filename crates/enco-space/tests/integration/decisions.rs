@@ -10,7 +10,8 @@ use enco_space::{
     ControlWrite, CreateRootRejection, Decided, Decision, ForgetMemoryRejection, FoundRejection,
     HolderChange, JoinRejection, Joined, MemberState, Outcome, RegisterRejection, RelayChange,
     Removal, RemoveMemberRejection, RemoveSecretRejection, ResealRejection, Root, SPACE_VERSION,
-    SaveMemoryRejection, SetSecretRejection, UpdateMemberRejection, UpdateMemoryRejection,
+    SaveMemoryRejection, SetSecretRejection, SetVotersRejection, UpdateMemberRejection,
+    UpdateMemoryRejection,
 };
 use std::collections::BTreeSet;
 
@@ -621,6 +622,62 @@ fn a_witness_comes_and_goes_without_the_secrets() {
             }],
         })
     );
+}
+
+/// Who votes is one list of members, odd in number and most of them full nodes. A list that breaks
+/// this changes nothing, and one that does not takes the place of the one before.
+#[test]
+fn who_votes_is_an_odd_list_of_members_that_are_mostly_full_nodes() {
+    let mut control = Control::default();
+    for earlier in [
+        found(1),
+        join(2, member(101, "vps"), &[], &[]),
+        join(3, member(102, "homelab"), &[], &[]),
+        join(4, witness(103, "witness"), &[], &[]),
+        join(5, witness(104, "other"), &[], &[]),
+    ] {
+        decide_and_fold(&mut control, &earlier);
+    }
+    let votes = |node, votes| ControlWrite::Vote {
+        node: id(node),
+        votes,
+    };
+    let unknown = [id(105)].into();
+    for (voters, expected) in [
+        (
+            &[100, 101, 105][..],
+            Err(SetVotersRejection::NotMembers { nodes: unknown }),
+        ),
+        (&[], Err(SetVotersRejection::Even)),
+        (&[100, 101], Err(SetVotersRejection::Even)),
+        (&[103], Err(SetVotersRejection::TooManyWitnesses)),
+        (&[100, 103, 104], Err(SetVotersRejection::TooManyWitnesses)),
+        // The one that votes already adds no row.
+        (&[100], Ok(vec![])),
+        (
+            &[100, 101, 103],
+            Ok(vec![votes(101, true), votes(103, true)]),
+        ),
+        // The founder is a member like any other: it may be taken off, and removed then.
+        (
+            &[101, 102, 103],
+            Ok(vec![votes(100, false), votes(102, true)]),
+        ),
+    ] {
+        let decided = decide_and_fold(&mut control, &set_voters(6, voters));
+        let expected = match expected {
+            Ok(writes) => Outcome::Accepted { value: (), writes },
+            Err(rejection) => Outcome::Rejected(rejection),
+        };
+        assert_eq!(decided, Decided::SetVoters(expected), "{voters:?}");
+    }
+    let removed = decide_and_fold(&mut control, &remove_member(7, 100, &[], &[101, 102]));
+    assert!(matches!(
+        removed,
+        Decided::RemoveMember(Outcome::Accepted { .. })
+    ));
+    assert_eq!(control.voters(), [id(101), id(102), id(103)].into());
+    assert_eq!(Control::from_writes(control.writes()).unwrap(), control);
 }
 
 /// What a member declares of itself takes the place of what it declared before, and what it leaves

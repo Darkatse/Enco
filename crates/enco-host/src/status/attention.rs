@@ -33,6 +33,7 @@ pub(super) fn of_full_node(status: &Status) -> Vec<Attention<'_>> {
     home_situations(status, &mut out);
     let member = &status.node.member;
     execution::attention(&status.node.execution, member.space.unavailable(), &mut out);
+    member::indispensable(&member.space, &mut out);
     member::unserved(&member.space, &mut out);
     removals::left(status, &mut out);
     for (node, report) in member::reports(member) {
@@ -49,6 +50,7 @@ pub(super) fn of_full_node(status: &Status) -> Vec<Attention<'_>> {
 pub(super) fn of_witness(status: &MemberStatus) -> Vec<Attention<'_>> {
     let unavailable = status.space.unavailable().cloned();
     let mut out: Vec<_> = unavailable.map(member::unavailable).into_iter().collect();
+    member::indispensable(&status.space, &mut out);
     member::unserved(&status.space, &mut out);
     let reports = member::reports(status);
     out.extend(reports.filter_map(|(node, report)| member::stopped(node, report)));

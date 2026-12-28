@@ -1,24 +1,68 @@
 //! What the members say to one another over the link about the control plane, and what they
 //! answer.
 //!
-//! A request either carries log entries from the leader, or hands a command to it. Nothing asks
-//! for a vote while one member votes, and no snapshot is sent while the log is never purged, so
-//! neither has a form here. Each goes between members as the body of a request of its own kind;
-//! the format is part of what a Space version covers.
+//! The leader sends the others log entries, which a replica takes in their order. Everything else
+//! is a [`Question`], answered on its own. No snapshot is sent while the log is never purged, so it
+//! has no form here. The format is part of what a Space version covers.
 use super::{
-    Entry, LogId, TypeConfig,
+    Entry, LogId, ReplicaId, TypeConfig,
     shapes::{Ballot, LogPosition, Payload},
 };
 use crate::store::{BackendResult, content::Content, exchange::BODY_MAX_BYTES};
 use enco_kernel::StoreError;
 use enco_space::Command;
-use openraft::raft::{AppendEntriesRequest, AppendError, AppendResult, ConflictHint};
+use openraft::raft::{
+    AppendEntriesRequest, AppendError, AppendResult, ConflictHint, TransferLeaderRequest,
+    VoteRequest, VoteResponse,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-/// How the leader answered a command handed to it.
+/// What a member asks another one's replica besides taking log entries.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", content = "body", rename_all = "snake_case")]
+pub(super) enum Question {
+    /// To record this command as the leader; the answer is [`Submitted`].
+    Submit(Command),
+    /// To vote for the sender as the leader; the answer is [`Voted`].
+    Vote(Candidacy),
+    /// Whether it would vote for the sender, which changes nothing; the answer is [`Voted`].
+    PreVote(Candidacy),
+    /// To lead in place of the sender, or to let the member named do so; the answer is a
+    /// `Result<(), String>` that says why it cannot.
+    Succeed(Succession),
+}
+
+/// A replica that campaigns, and how much of the log it has.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Candidacy {
+    ballot: Ballot,
+    last: Option<LogPosition>,
+    /// The vote of the leader that asked it to campaign; none when it does so by itself.
+    asked_by: Option<Ballot>,
+}
+
+/// How a replica voted.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Voted {
+    /// The vote it holds now.
+    ballot: Ballot,
+    last: Option<LogPosition>,
+    granted: bool,
+}
+
+/// Who a leader wants to lead instead of itself.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Succession {
+    /// The vote of the leader.
+    from: Ballot,
+    to: ReplicaId,
+    /// The last entry the one to lead must have.
+    last: Option<LogPosition>,
+}
+
+/// What became of a command that a node was to record as the leader.
 ///
-/// Each variant says what is known to have happened to the command, mirroring the outcomes of
-/// the leader's own write.
+/// Each variant says what is known to have happened to the command.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Submitted {
@@ -30,6 +74,9 @@ pub(super) enum Submitted {
         /// What it lacks; the files of a source tree are listed once its manifest is held.
         content: Vec<Content>,
     },
+    /// This node does not lead, or leads without a majority there, and it took nothing: nothing
+    /// happened.
+    NotLeading,
     /// This node's replica had stopped and took nothing: nothing happened.
     Stopped {
         /// Why it stopped.
@@ -83,6 +130,66 @@ pub(super) enum Appended {
     },
     /// It has cast a later vote than the sender's.
     LaterVote { vote: Ballot },
+}
+
+impl From<VoteRequest<TypeConfig>> for Candidacy {
+    fn from(request: VoteRequest<TypeConfig>) -> Self {
+        Self {
+            ballot: (&request.vote).into(),
+            last: request.last_log_id.as_ref().map(Into::into),
+            asked_by: request.leadership_transfer_from.as_ref().map(Into::into),
+        }
+    }
+}
+
+impl From<Candidacy> for VoteRequest<TypeConfig> {
+    fn from(candidacy: Candidacy) -> Self {
+        Self {
+            vote: candidacy.ballot.into(),
+            last_log_id: candidacy.last.map(Into::into),
+            leadership_transfer_from: candidacy.asked_by.map(Into::into),
+        }
+    }
+}
+
+impl From<VoteResponse<TypeConfig>> for Voted {
+    fn from(response: VoteResponse<TypeConfig>) -> Self {
+        Self {
+            ballot: (&response.vote).into(),
+            last: response.last_log_id.as_ref().map(Into::into),
+            granted: response.vote_granted,
+        }
+    }
+}
+
+impl From<Voted> for VoteResponse<TypeConfig> {
+    fn from(voted: Voted) -> Self {
+        Self::new(
+            super::Vote::from(voted.ballot),
+            voted.last.map(Into::into),
+            voted.granted,
+        )
+    }
+}
+
+impl From<TransferLeaderRequest<TypeConfig>> for Succession {
+    fn from(request: TransferLeaderRequest<TypeConfig>) -> Self {
+        Self {
+            from: request.from_leader().into(),
+            to: request.to_node_id().clone(),
+            last: request.last_log_id().map(Into::into),
+        }
+    }
+}
+
+impl From<Succession> for TransferLeaderRequest<TypeConfig> {
+    fn from(succession: Succession) -> Self {
+        Self::new(
+            succession.from.into(),
+            succession.to,
+            succession.last.map(Into::into),
+        )
+    }
 }
 
 impl From<AppendEntriesRequest<TypeConfig>> for Append {
@@ -213,7 +320,7 @@ mod tests {
         let leader = LeaderIdOf::<TypeConfig>::new(1, ReplicaId::of(NodeId::new()));
         let entry = |(index, size): (usize, &usize)| Entry {
             log_id: LogId::new(leader.clone(), index as u64 + 1),
-            payload: EntryPayload::Normal(Proposal(Command {
+            payload: EntryPayload::Normal(Proposal::logged(Box::new(Command {
                 id: CommandId::new(),
                 body: CommandBody::SetSecret {
                     name: "token".parse().unwrap(),
@@ -222,7 +329,7 @@ mod tests {
                         ciphertext: "x".repeat(*size),
                     },
                 },
-            })),
+            }))),
         };
         AppendEntriesRequest {
             vote: openraft::Vote::new_committed(1, ReplicaId::of(NodeId::new())),

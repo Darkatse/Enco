@@ -37,7 +37,7 @@ impl Script {
     }
 
     /// The removal of a node the Space has a record of, at times of one it has none of: mostly a
-    /// member that follows, and else the founder, which votes, or a node removed before.
+    /// member that follows, and else one that votes, or a node removed before.
     ///
     /// It carries the secrets as [`Script::resealed`] draws them for the full nodes that remain.
     pub(super) fn remove_member(&mut self, model: &Model) -> CommandBody {
@@ -56,6 +56,21 @@ impl Script {
             node,
             at: self.time(),
             secrets: self.resealed(model, &to),
+        }
+    }
+
+    /// Those that are to vote: up to three nodes, mostly members, so that at times there are too
+    /// few full nodes among them, an even number, or one that is no member.
+    pub(super) fn set_voters(&mut self, model: &Model) -> CommandBody {
+        let members: Vec<_> = model.control.members().map(|member| member.node).collect();
+        let voters = (0..self.rng.random_range(0..4)).map(|_| {
+            match (self.rng.random_range(0..12), self.pick(&members)) {
+                (1.., Some(node)) => *node,
+                _ => self.id(),
+            }
+        });
+        CommandBody::SetVoters {
+            voters: voters.collect(),
         }
     }
 

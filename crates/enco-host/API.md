@@ -22,7 +22,7 @@ Native storage, tools and context policies.
 - enum `Join` — How far a store created to join a Space has come.
 - enum `JoinAs` — What a node joins a Space as: the kind of member it is to be, before it has the keys that kind takes.
 - struct `Joining` — The store of a node that joins a Space, with its database open and its replica not started.
-- struct `KnownNodes` — The nodes the Space has records of, as this node has applied them.
+- struct `KnownNodes` — The nodes the Space has records of, and which of them vote, as of a position in its log.
 - struct `Manifest` — A stored source tree: each file's canonical relative path and the address of its bytes.
 - struct `Memories` — The owner's memories on this node: what changes them and what recalls them.
 - struct `MemoryContextSource` — Offers the pinned memories, and the memories recalled for a new message, to each Round.
@@ -30,6 +30,7 @@ Native storage, tools and context policies.
 - struct `MemoryList` — Every memory, and which of them this node's index does not cover yet.
 - enum `OpenStoreError` — Why opening, founding or joining a store's database could not proceed.
 - struct `Opened` — The store of a member, with its database open and its replica not started.
+- struct `Quorums` — The lists of voters in force in the Raft group, of each of which a majority is needed.
 - struct `Recall` — Every memory, ranked for a query.
 - struct `SourcePath` — A canonical UTF-8 path relative to a file tree, with `/` as its separator.
 - struct `SpaceStore` — The store of a member of a Space: its database, and its replica of the Space's control plane, whose log and records live there.
@@ -339,16 +340,31 @@ before the record is held.
 
 ```rust
 pub struct KnownNodes {
+    pub as_of: Option<u64>,
     pub members: Vec<enco_core::Member>,
+    pub voters: std::collections::BTreeSet<enco_core::NodeId>,
+    pub quorums: super::quorums::Quorums,
     pub removed: Vec<enco_core::Member>,
 }
 ```
 
-The nodes the Space has records of, as this node has applied them.
+The nodes the Space has records of, and which of them vote, as of a position in its log.
 
+- `as_of` — The index of a log entry that they are the state after; none before the first. Of two, the
+  one with the later entry is the newer.
 - `members` — The Space's members, in node-identity order; none before the Space is founded.
+- `voters` — The members that are to vote on the order of commands, as the owner named them.
+- `quorums` — Whose votes count, which follows the change to `voters` a moment later.
 - `removed` — The nodes that were removed from the Space, each with the record it had, in node-identity
   order.
+
+### `KnownNodes::member`
+
+```rust
+pub fn member(&self, node: NodeId) -> Option<&Member>
+```
+
+The record of `node`; none when it is no member.
 
 Implements:
 
@@ -356,8 +372,10 @@ Implements:
 impl Clone for KnownNodes
 impl Debug for KnownNodes
 impl Default for KnownNodes
+impl<'de> Deserialize<'de> for KnownNodes
 impl Eq for KnownNodes
 impl PartialEq for KnownNodes
+impl Serialize for KnownNodes
 ```
 
 ## struct `Manifest`
@@ -686,13 +704,16 @@ pub fn member(&self) -> &Member
 
 This node's record in the Space, as the database holds it.
 
-### `Opened::nodes`
+### `Opened::newest_nodes`
 
 ```rust
-pub fn nodes(&self) -> watch::Receiver<Arc<KnownNodes>>
+pub fn newest_nodes(&self) -> watch::Receiver<Arc<KnownNodes>>
 ```
 
-The nodes the Space has records of, as the store goes on applying them.
+The newest records of the Space's nodes that this node has, for its link to go by.
+
+They are those the store goes on applying, or later ones that another member gave this node
+while it heard from no one that sends it the log.
 
 ### `Opened::serve`
 
@@ -703,9 +724,34 @@ pub async fn serve(self, link: Arc<dyn Link>) -> Result<Arc<SpaceStore>, StoreEr
 Start this node's replica of the Space's control plane, which reaches the other members
 over `link`.
 
-On the node that founded the Space this returns once its replica leads and the database
-reflects everything committed before. On a node that joined, the replica takes the log as
-the leader sends it, and the database may lag behind what the Space has decided.
+On a node that votes alone this returns once the database reflects everything decided
+before. On any other it waits for no one: the database may lag behind what the Space has
+decided, and catches up as the log reaches the node.
+
+## struct `Quorums`
+
+`src/store/consensus/quorums.rs`
+
+```rust
+pub struct Quorums(/* private field */);
+```
+
+The lists of voters in force in the Raft group, of each of which a majority is needed.
+
+There is one, or while who votes is being changed, the one before beside the new one. Of the
+replica of a node that has joined no Space yet there is none.
+
+Implements:
+
+```rust
+impl Clone for Quorums
+impl Debug for Quorums
+impl Default for Quorums
+impl<'de> Deserialize<'de> for Quorums
+impl Eq for Quorums
+impl PartialEq for Quorums
+impl Serialize for Quorums
+```
 
 ## struct `Recall`
 
@@ -776,14 +822,13 @@ whose log and records live there.
 `src/store/consensus.rs`
 
 ```rust
-pub fn unavailable(&self) -> Result<Option<Unavailable>, StoreError>
+pub fn unavailable(&self) -> Option<Unavailable>
 ```
 
 Why the control plane takes no command from this node now; none while it takes them.
 
-It reads where this node's commands are decided now and how the link stands with the
-member that leads, by the same rule a command of this node meets. Fails only for a fault
-of this store: a node that neither leads nor knows which member does.
+It says how things stand now. A command waits a while for them to change, as when the voters
+are electing another leader.
 
 ### `SpaceStore::open`
 
@@ -4271,6 +4316,7 @@ hears of it, and the issuer has proven itself before the secret is sent.
 - struct `membership::Issued` — A ticket as it is issued, and until when a node may use it for the first time.
 - enum `membership::JoinRefused` — Why the control plane did not let a node join the Space.
 - struct `membership::Membership` — Where this node changes the Space's members: it issues tickets, has the nodes that present one join, and removes members.
+- struct `membership::NamedVoters` — The members that vote once the owner named them, and what there is to know about them.
 - struct `membership::OwnRecord` — Where this node declares its own record.
 - enum `membership::Refusal` — Why the node could not join, as it is told.
 - struct `membership::RelayPass` — A pass that has the Space's relays let through a node that holds one of a member's tickets, until the ticket's first use is due.
@@ -4280,6 +4326,7 @@ hears of it, and the issuer has proven itself before the secret is sent.
 - struct `membership::Ticket` — What a member issues and a new node presents: where to reach the issuer, how to know it, and the one-time secret.
 - enum `membership::TicketRefused` — Why a ticket could not be used.
 - struct `membership::TicketSecret` — The secret a ticket carries, which its holder presents to the issuer.
+- enum `membership::VotersError` — Why who votes was not changed.
 - type `membership::Answer` — What the node is answered with: the Space's members, or why it cannot join.
 
 ## struct `membership::Applicant`
@@ -4577,6 +4624,22 @@ pub struct Membership {
 Where this node changes the Space's members: it issues tickets, has the nodes that present one
 join, and removes members.
 
+### `membership::Membership::set_voters`
+
+`src/membership/voters.rs`
+
+```rust
+pub async fn set_voters(&self, voters: &[NodeName]) -> Result<NamedVoters, VotersError>
+```
+
+Have exactly the members named `voters` vote on what the control plane decides; those that
+vote then.
+
+It answers once they do. A change that takes longer is recorded all the same and goes on by
+itself, which the answer says. Every node named has to be connected with this one: the
+change takes a majority of them, and the control plane could stop at once without it. The
+log does not say who is connected, so the node that proposes the change sees to it.
+
 ### `membership::Membership::new`
 
 ```rust
@@ -4626,8 +4689,9 @@ knows.
 
 When it was a full node, every Space secret is sealed anew to those that remain, which takes
 back no value the node has read: those it knows are to be replaced. The node stops once it
-learns of its removal, which this does not wait for. Fails when no member has the name, for
-this node itself, for a member that votes, and when no decision on it reaches this node.
+learns of its removal, which this does not wait for. For one that voted until just now it
+waits until its vote is needed no more. Fails when no member has the name, for this node
+itself, for a member that votes, and when no decision on it reaches this node.
 
 ### `membership::Membership::follow`
 
@@ -4636,6 +4700,47 @@ pub fn follow(self: Arc<Self>) -> Following
 ```
 
 Answer the nodes that ask to join over the link, until shutdown.
+
+## struct `membership::NamedVoters`
+
+`src/membership/voters.rs`
+
+```rust
+pub struct NamedVoters {
+    pub voters: Vec<enco_core::NodeName>,
+    pub changing: bool,
+    pub indispensable: Vec<enco_core::NodeName>,
+    pub often_offline: Vec<enco_core::NodeName>,
+}
+```
+
+The members that vote once the owner named them, and what there is to know about them.
+
+- `voters` — Those that are to vote, in the order the control plane lists the members.
+- `changing` — Whether the change is still under way, so that those that voted before are needed as well.
+- `indispensable` — The voters without which the others cannot decide anything, since they do not reach one
+  another.
+- `often_offline` — The voters whose machines are often offline.
+
+### `membership::NamedVoters::document`
+
+`src/status/render/voters.rs`
+
+```rust
+pub fn document(&self) -> String
+```
+
+Who votes, and what may keep them from deciding anything.
+
+Implements:
+
+```rust
+impl Clone for NamedVoters
+impl Debug for NamedVoters
+impl Eq for NamedVoters
+impl PartialEq for NamedVoters
+impl Serialize for NamedVoters
+```
 
 ## struct `membership::OwnRecord`
 
@@ -4812,6 +4917,9 @@ pub enum RemoveError {
         name: enco_core::NodeName,
         refused: StillVotes,
     },
+    VoteStillNeeded {
+        name: enco_core::NodeName,
+    },
     Change(crate::secrets::MemberChangeError),
     Store(enco_kernel::StoreError),
 }
@@ -4828,6 +4936,9 @@ Why a member was not removed from the Space.
 - `StillVotes` — The control plane did not remove the member, which votes.
   - `name` — The member's name.
   - `refused` — Why not.
+- `VoteStillNeeded` — The member votes no more, but its vote is needed until the change of the voters is complete,
+  which did not come about in time. Nothing was removed.
+  - `name` — The member's name.
 - `Change` — The Space's secrets could not be sealed anew, or this node has no decision on the removal.
 - `Store` — This node's store failed.
 
@@ -5023,6 +5134,52 @@ Implements:
 ```rust
 impl Clone for TicketSecret
 impl Debug for TicketSecret
+```
+
+## enum `membership::VotersError`
+
+`src/membership/voters.rs`
+
+```rust
+pub enum VotersError {
+    NotMembers {
+        names: Vec<enco_core::NodeName>,
+        members: Vec<enco_core::NodeName>,
+    },
+    NotConnected {
+        names: Vec<enco_core::NodeName>,
+    },
+    Even,
+    TooManyWitnesses {
+        witnesses: Vec<enco_core::NodeName>,
+    },
+    Control(enco_kernel::ControlError),
+    Store(enco_kernel::StoreError),
+}
+```
+
+Why who votes was not changed.
+
+- `NotMembers` — Some of the names are no member's.
+  - `names` — The names that are no member's, at least one.
+  - `members` — The names the members have.
+- `NotConnected` — Some of the named members are not connected with this node.
+  - `names` — The members, at least one.
+- `Even` — An even number of nodes was named.
+- `TooManyWitnesses` — Half of the named nodes or more only vote.
+  - `witnesses` — The named nodes that only vote, at least one.
+- `Control` — This node has no decision of the control plane on it.
+- `Store` — This node's store failed.
+
+Implements:
+
+```rust
+impl Debug for VotersError
+impl Display for VotersError
+impl Error for VotersError
+impl From<ControlError> for VotersError
+impl From<StoreError> for VotersError
+impl From<SubmitError> for VotersError
 ```
 
 ## type `membership::Answer`
@@ -5298,6 +5455,7 @@ to do next, and the operational documents rendered from those facts.
 - struct `status::Attention` — One situation that needs attention, with the steps to take next.
 - enum `status::AttentionKind` — The kind of situation, with only the facts that describe it.
 - enum `status::CallStep` — A suggested tool call, named by the purpose it serves.
+- struct `status::ControlPlaneView` — What the Space's control plane has decided, besides who the Space's nodes are.
 - enum `status::Divergence` — One way in which what runs for a plugin differs from what is registered.
 - enum `status::FixTarget` — What the Agent edits; each target is named by the facts that call for it.
 - enum `status::GenerationFailure` — A recorded failure of a generation, attributed by what the generation introduced on this node.
@@ -5315,7 +5473,7 @@ to do next, and the operational documents rendered from those facts.
 - enum `status::Said` — What another node said of itself that needs attention there.
 - enum `status::SecretUser` — What on this node reads a secret, by the configuration entry that names it.
 - struct `status::Secrets` — The secrets this node keeps, and those it reads and cannot open.
-- struct `status::SpaceView` — The Space as this node sees it now: the control plane it has applied, and how it stands with the other members.
+- struct `status::SpaceView` — The Space as this node sees it now: its nodes and how this one stands with them, and what the control plane has decided.
 - struct `status::Status` — The state of a full node now, as `self_status` and `enco status` report it.
 - struct `status::StatusArguments` — The arguments of `self_status`, which takes none.
 - struct `status::StatusBinder` — One-shot token that binds a `StatusTool` to the started kernel and its channels.
@@ -5479,6 +5637,10 @@ pub enum AttentionKind<'a> {
     ControlPlaneUnavailable {
         unavailable: enco_kernel::Unavailable,
     },
+    VoterIndispensable {
+        node: &'a enco_core::NodeName,
+        others: Vec<enco_core::NodeName>,
+    },
     SchedulerStopped {
         reason: &'a str,
     },
@@ -5617,9 +5779,13 @@ Fact templates receive only this value, so they cannot infer prose from the step
 - `ControlPlaneUnavailable` — The control plane takes no command from this node.
 
   Creating or archiving a root Session, registering the shared intent, setting a Space
-  secret, saving or changing a memory, having a node join and removing a member fail
-  meanwhile; Sessions that exist run on.
+  secret, saving or changing a memory, having a node join, removing a member and changing who
+  votes fail meanwhile; Sessions that exist run on.
   - `unavailable` — Why the control plane takes no command from this node.
+- `VoterIndispensable` — While this voter is away nothing can be decided in the Space, though the others that vote
+  are a majority: they do not reach one another without it.
+  - `node` — The voter.
+  - `others` — The others that vote.
 - `SchedulerStopped` — The Scheduler stopped after a failure, and reminders are not delivered.
   - `reason` — The failure that stopped it.
 - `SecretMissing` — This node reads a secret it cannot open; what reads it does not run, or fails its calls,
@@ -5777,6 +5943,34 @@ impl Eq for CallStep
 impl From<CallStep> for Step
 impl PartialEq for CallStep
 impl Serialize for CallStep
+```
+
+## struct `status::ControlPlaneView`
+
+`src/status/member.rs`
+
+```rust
+pub struct ControlPlaneView {
+    pub space: u32,
+    pub registration: Option<enco_core::RegistrationId>,
+    pub removed: Vec<enco_kernel::RemovedNode>,
+}
+```
+
+What the Space's control plane has decided, besides who the Space's nodes are.
+
+- `space` — The Space's version.
+- `registration` — The latest registration accepted; none before the first.
+- `removed` — The nodes that were removed from the Space, in node-identity order.
+
+Implements:
+
+```rust
+impl Clone for ControlPlaneView
+impl Debug for ControlPlaneView
+impl Eq for ControlPlaneView
+impl PartialEq for ControlPlaneView
+impl Serialize for ControlPlaneView
 ```
 
 ## enum `status::Divergence`
@@ -6259,8 +6453,14 @@ pub enum OwnerAction {
     Reconnect {
         node: enco_core::NodeName,
     },
+    ReconnectEnough {
+        nodes: Vec<enco_core::NodeName>,
+    },
     SameSpaceVersion {
         node: enco_core::NodeName,
+    },
+    MakeReachable {
+        nodes: Vec<enco_core::NodeName>,
     },
     RestartNode {
         node: enco_core::NodeName,
@@ -6296,12 +6496,16 @@ Something only the owner can do; the Agent asks for it.
 - `Toolchain` — Install the Rust toolchain a plugin's build needs on the machine Enco runs on.
   - `name` — Plugin whose build needs it.
 - `HostFault` — Look into a failure of the host itself, which the Agent cannot repair.
-- `Reconnect` — Bring this node back into contact with another node, such as the one that leads the
-  control plane; the status lists how the link stands with it.
+- `Reconnect` — Bring this node back into contact with another node; the status lists how the link stands
+  with it.
   - `node` — The node to reconnect with.
-- `SameSpaceVersion` — Run Enco builds of one Space version on this node and the node that leads, which now
-  speak different ones and do not connect.
+- `ReconnectEnough` — Bring this node back into contact with enough of several nodes that it misses.
+  - `nodes` — The nodes it misses.
+- `SameSpaceVersion` — Run Enco builds of one Space version on this node and another one, which now speak different
+  ones and do not connect.
   - `node` — The node to agree on a version with.
+- `MakeReachable` — Declare an address or a relay on one of these nodes, so that they reach one another.
+  - `nodes` — The nodes, any one of which will do.
 - `RestartNode` — Restart Enco on another node, where the control plane has stopped.
   - `node` — The node to restart Enco on.
 - `NodeStatus` — Read the status on another node, which lists what to do there.
@@ -6513,7 +6717,10 @@ impl Serialize for Secrets
 ```rust
 pub struct SpaceView {
     pub this_node: enco_core::NodeId,
-    pub control_plane: enco_kernel::ControlPlane,
+    pub members: Vec<enco_core::Member>,
+    pub voters: std::collections::BTreeSet<enco_core::NodeId>,
+    pub voters_changing: bool,
+    pub control_plane: ControlPlaneView,
     pub links: std::collections::BTreeMap<enco_core::NodeId, crate::link::LinkState>,
     pub relays: std::collections::BTreeMap<enco_core::NodeId, crate::link::RelayState>,
     pub unserved: crate::link::Unserved,
@@ -6521,11 +6728,18 @@ pub struct SpaceView {
 }
 ```
 
-The Space as this node sees it now: the control plane it has applied, and how it stands with the
-other members.
+The Space as this node sees it now: its nodes and how this one stands with them, and what the
+control plane has decided.
+
+The nodes are as the newest records this node has seen have them, which its link goes by. A node
+that missed some of the log may have them from another member before it has applied as much.
 
 - `this_node` — This node's identity.
-- `control_plane` — The Space's control plane as this node has applied it.
+- `members` — The Space's members, in node-identity order.
+- `voters` — The members that are to vote on what the control plane decides, as the owner named them.
+- `voters_changing` — Whether the change to these voters is still under way: until it is complete, those that
+  voted before are needed as well.
+- `control_plane` — What the control plane has decided besides, as this node has applied it.
 - `links` — How this node's link stands with each other member it knows.
 - `relays` — How this node stands with the relay each member's record declares, by the member that
   runs it.
@@ -6548,7 +6762,7 @@ pub fn unavailable(&self) -> Option<&Unavailable>
 
 Why the control plane takes no command from this node now, when it does not.
 
-Read from the control plane against `links`, so it agrees with how each node is listed.
+Read from the same records against `links`, so it agrees with how each node is listed.
 
 ### `status::SpaceView::document`
 
@@ -6558,8 +6772,7 @@ Read from the control plane against `links`, so it agrees with how each node is 
 pub fn document(&self) -> String
 ```
 
-One line per member, in the order the control plane lists them, as `enco node list`
-shows them.
+One line per member, in node-identity order, as `enco node list` shows them.
 
 Implements:
 

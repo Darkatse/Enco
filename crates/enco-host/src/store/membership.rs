@@ -5,7 +5,7 @@
 //!
 //! Only the hash of a ticket's secret is kept: a node that presents one proves it with the
 //! secret itself, which never passes through the store.
-use super::{BackendResult, FullNodeStore, Outdated, SpaceStore, control};
+use super::{BackendResult, FullNodeStore, KnownNodes, Outdated, SpaceStore, control};
 use crate::sqlite::{optional_text, text, timestamp};
 use chrono::{DateTime, Utc};
 use enco_core::{
@@ -15,10 +15,16 @@ use enco_core::{
 use enco_kernel::{StoreError, SubmitError};
 use enco_space::{
     CommandBody, JoinRejection, Joined, RelayChange, RemoveMemberRejection, Resealed,
-    UpdateMemberRejection,
+    SetVotersRejection, UpdateMemberRejection,
 };
 use rusqlite::{OptionalExtension, params};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
+
+/// How long a node waits for a change of the voters to be carried out.
+const VOTERS_WAIT: Duration = Duration::from_secs(30);
 
 /// What a node brings to a Space besides its identity, whether it founds the Space or joins
 /// it.
@@ -122,7 +128,9 @@ pub enum DeclarationRefused {
 
 /// The control plane did not remove the member: it votes on the order of commands.
 #[derive(Debug, thiserror::Error)]
-#[error("it votes on the Space's control plane, and a member that votes cannot be removed")]
+#[error(
+    "it votes on what your Space decides, and a node that votes cannot be removed; name others in its place first, with `enco node voters`"
+)]
 pub struct StillVotes;
 
 /// What one attempt to change the Space's members through the control plane came to.
@@ -261,6 +269,43 @@ impl FullNodeStore {
 }
 
 impl SpaceStore {
+    /// Have the control plane record that exactly `voters` vote, or say why it refused.
+    ///
+    /// The Raft group follows this: [`SpaceStore::until_voters_settled`] waits for it.
+    pub(crate) async fn set_voters(
+        &self,
+        voters: BTreeSet<NodeId>,
+    ) -> Result<Result<(), SetVotersRejection>, SubmitError> {
+        let body = CommandBody::SetVoters { voters };
+        self.decide(body, control::set_voters_decision).await
+    }
+
+    /// Wait a while until those the control plane has recorded as voters are the ones that vote.
+    ///
+    /// Until then a majority of those that voted before is needed as well. Whether it came about is
+    /// in [`KnownNodes::voters_changing`].
+    pub(crate) async fn until_voters_settled(&self) {
+        self.nodes_come_to(|nodes| !nodes.voters_changing()).await;
+    }
+
+    /// Wait a while until nothing takes the vote of `node` any more; whether that came about.
+    ///
+    /// A node stops once it learns that it was removed. The log does not say how far the Raft group
+    /// has come, so no decision could refuse to remove one whose vote is still needed: the others
+    /// would never come to a majority again.
+    pub(crate) async fn until_vote_unneeded(&self, node: NodeId) -> bool {
+        self.nodes_come_to(|nodes| !nodes.quorums.include(node))
+            .await
+    }
+
+    /// Wait for at most [`VOTERS_WAIT`] until `settled` holds of the nodes as this one has applied
+    /// them; whether it does.
+    async fn nodes_come_to(&self, settled: impl Fn(&KnownNodes) -> bool) -> bool {
+        let mut nodes = self.published.applied_nodes();
+        let come = nodes.wait_for(|nodes| settled(nodes));
+        matches!(tokio::time::timeout(VOTERS_WAIT, come).await, Ok(Ok(_)))
+    }
+
     /// Have the control plane record what this node declares of itself, all of it or, when it
     /// answers why it refused, nothing; what is not given stays as it was.
     pub(crate) async fn declare(

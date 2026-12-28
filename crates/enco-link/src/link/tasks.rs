@@ -160,9 +160,7 @@ impl Aligner {
         // pinned no more once it is removed.
         self.part(&nodes.removed);
         self.shared.access.admit(nodes);
-        let own = members
-            .iter()
-            .find(|member| member.node == self.shared.this.node);
+        let own = nodes.member(self.shared.this.node);
         self.serve(own.and_then(|member| member.relay.as_ref()))
             .await;
         let relays_changed = self.pin(members).await;

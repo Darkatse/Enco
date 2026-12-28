@@ -55,6 +55,8 @@ impl Plan {
         let mut script = Script::new(seed, founder);
         // Their hosts are to hold what the founder decides until the run ends.
         script.kept = [second, third].into();
+        // The founder decides the commands by itself, whoever else is there.
+        script.names_voters = false;
         let mut join = |node, name| Command {
             id: script.id(),
             body: CommandBody::Join {
@@ -137,9 +139,9 @@ async fn host(
             }
         }
     });
-    let link = Wire::listen(hosts).await?;
+    let link = Wire::listen(hosts, published.newest_nodes()).await?;
     let contents = contents(&node.database);
-    let exchange = Exchange::new(link, id, published.nodes(), contents.clone());
+    let exchange = Exchange::new(link, id, published.clone(), contents.clone());
     let consensus = Consensus::start(
         &database,
         id,

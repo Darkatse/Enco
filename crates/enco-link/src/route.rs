@@ -49,9 +49,52 @@ pub(crate) fn redial_delay(failed: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use enco_core::{
+        EndpointId, IdentityKey, Member, MemberKind, NodeId, Relay, RelayCertificate, SealingKey,
+    };
+    use enco_space::indispensable_voters;
 
     fn declared(any: bool) -> Addresses {
         Addresses::new(any.then(|| "192.0.2.1:4433".parse().unwrap())).unwrap()
+    }
+
+    /// The hint that a Space cannot do without one of its voters is worked out from what the
+    /// members declare, as the link works out its routes from it.
+    #[test]
+    fn a_voter_is_indispensable_when_the_routes_among_the_others_do_not_make_a_majority() {
+        let voter = |full: bool, address: bool, relay: bool| Member {
+            node: NodeId::new(),
+            name: "voter".parse().unwrap(),
+            kind: match full {
+                true => MemberKind::full(SealingKey::new("sealing key".into())),
+                false => MemberKind::Witness,
+            },
+            identity_key: IdentityKey::new("identity key".into()),
+            endpoint: EndpointId::new("endpoint".into()),
+            addresses: declared(address),
+            relay: relay.then(|| Relay {
+                url: "https://192.0.2.1:8443".parse().unwrap(),
+                certificate: RelayCertificate::new("certificate".into()),
+            }),
+        };
+        for layout in 0..1 << 6 {
+            let bit = |bit: usize| layout >> bit & 1 == 1;
+            let members =
+                [0, 1, 2].map(|index| voter(index < 2, bit(2 * index), bit(2 * index + 1)));
+            let voters = members.iter().map(|member| member.node).collect();
+            let expected = [0, 1, 2].into_iter().filter(|&missing| {
+                let [one, other] = [1, 2].map(|step| &members[(missing + step) % 3]);
+                let relayed = one.relay.is_some() || other.relay.is_some();
+                route(&one.addresses, &other.addresses, relayed) == Route::None
+            });
+            let expected: Vec<_> = expected.map(|index| &members[index]).collect();
+            let found: Vec<_> = indispensable_voters(&members, &voters).collect();
+            assert_eq!(found, expected, "layout {layout:06b}");
+        }
+        // One that votes alone was never to be done without.
+        let alone = [voter(true, false, false)];
+        let voters = [alone[0].node].into();
+        assert_eq!(indispensable_voters(&alone, &voters).next(), None);
     }
 
     #[test]

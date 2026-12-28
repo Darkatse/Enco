@@ -566,7 +566,7 @@ async fn a_tree_that_cannot_go_stays_and_says_why() {
     first.node.follows(&second.node).await;
     second.node.follows(&first.node).await;
     part(&mesh, &first.node, &second.node);
-    let leader: NodeName = "first".parse().unwrap();
+    let nodes = vec!["first".parse().unwrap()];
     for (side, root, to, obstacle, said) in [
         (
             &mut first,
@@ -579,8 +579,8 @@ async fn a_tree_that_cannot_go_stays_and_says_why() {
             &mut second,
             notes.id,
             "first",
-            RoamObstacle::LeaderNotConnected { leader },
-            "You cannot leave `second` now: it is not connected with `first`, which keeps track of where you are.",
+            RoamObstacle::ControlPlaneOutOfReach { nodes },
+            "You cannot leave `second` now: it is not connected with `first`, which helps keep track of where you are.",
         ),
     ] {
         side.roam(root, to).await;
@@ -629,6 +629,24 @@ async fn a_tree_that_cannot_go_stays_and_says_why() {
         refused.unwrap_err().to_string(),
         "the Space has no node named `nowhere`; the nodes to choose from are `first` and `second`"
     );
+    stop([second, first]).await;
+}
+
+/// The one node that votes is connected, and its control plane has stopped. A tree that was to
+/// leave another node stays there, and its Log does not say that the two were apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tree_stays_where_it_is_when_the_node_that_votes_has_stopped_deciding() {
+    let (_mesh, first, second) = two_nodes().await;
+    let notes = second.open("notes").await;
+    first.node.follows(&second.node).await;
+    let _refused = refuse(&first, "INSERT ON root_directory");
+    first.node.kernel.open_session("main").await.unwrap_err();
+
+    second.roam(notes.id, "first").await;
+    let failed = |body: &EntryBody| matches!(body, EntryBody::RoamFailed { .. });
+    second.until_logged(notes.id, failed).await;
+    let log = second.log(notes.id).await;
+    assert_eq!(failures(&log), [RoamFailure::NotRecorded]);
     stop([second, first]).await;
 }
 

@@ -1,5 +1,5 @@
 //! `enco node`: the subcommands, and the daemon's side of listing the Space's members, of
-//! removing one and of what this node declares of itself.
+//! removing one, of naming those that vote and of what this node declares of itself.
 use crate::{
     application::Base,
     commands::{CommandError, render},
@@ -35,6 +35,18 @@ pub(crate) enum NodeAction {
     Remove {
         /// The member's name, as `enco node list` shows it; not this node.
         name: NodeName,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Name the members that vote on what the Space decides, all of them, in place of those that
+    /// vote now. It answers once they do.
+    ///
+    /// The Space goes on as long as more than half of them are in contact with one another. Name an
+    /// odd number, most of them full nodes, each connected with this node now.
+    Voters {
+        /// Every member that is to vote, by the names `enco node list` shows.
+        #[arg(required = true)]
+        names: Vec<NodeName>,
         #[arg(long)]
         json: bool,
     },
@@ -80,6 +92,11 @@ pub(crate) fn command(action: NodeAction) -> Result<Command> {
         NodeAction::Remove { name, json } => FullNodeCommand::RemoveNode {
             output: Output::for_json(json),
             name,
+        }
+        .into(),
+        NodeAction::Voters { names, json } => FullNodeCommand::SetVoters {
+            output: Output::for_json(json),
+            names,
         }
         .into(),
         NodeAction::Set {
@@ -128,6 +145,16 @@ pub(crate) async fn remove(
 ) -> Result<Value, CommandError> {
     let removed = node.membership.remove(&name).await.map_err(failed)?;
     Ok(render(output, &removed, || removal_document(&removed)))
+}
+
+/// Have the members `names` vote, as `enco node voters` asks; who votes then.
+pub(crate) async fn set_voters(
+    node: &FullNode,
+    output: Output,
+    names: &[NodeName],
+) -> Result<Value, CommandError> {
+    let named = node.membership.set_voters(names).await.map_err(failed)?;
+    Ok(render(output, &named, || named.document()))
 }
 
 /// Declare `declaration` of this node, as `enco node set` asks; this node's record then.

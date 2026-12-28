@@ -1,5 +1,6 @@
 //! The Space's control plane as a node sees it: what it has applied, and why commands may not
 //! be taken.
+use crate::phrase::name_list;
 use enco_core::*;
 
 /// The Space's control plane as this node has applied it.
@@ -36,7 +37,7 @@ pub struct RemovedNode {
 /// Meanwhile the Sessions this node holds run on, delegating and archiving their children as
 /// before, and this node's own registrations and secrets are written. Creating or archiving a
 /// root, registering the shared intent, setting a Space secret, saving or changing a memory,
-/// having a node join and removing a member fail with the reason this names.
+/// having a node join, removing a member and changing who votes fail with the reason this names.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, thiserror::Error)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Unavailable {
@@ -47,24 +48,62 @@ pub enum Unavailable {
         /// Why it stopped.
         reason: String,
     },
-    /// This node does not lead the control plane and is not connected with the member that
-    /// does.
-    #[error("this node is not connected with `{leader}`, which leads the control plane")]
-    Unreached {
-        /// The member that leads.
-        leader: NodeName,
+    /// This node misses nodes that it takes to decide its commands.
+    #[error("the control plane is out of reach: {}", why_missing(.missing))]
+    OutOfReach {
+        /// The nodes it misses, at least one.
+        missing: Vec<MissingNode>,
     },
-    /// The member that leads speaks another Space version, and nodes of different versions do
-    /// not connect.
-    #[error(
-        "`{leader}`, which leads the control plane, speaks Space version {theirs}; this node speaks {ours}"
-    )]
+}
+
+/// A node that it takes to decide a command, and that this node cannot count on now.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MissingNode {
+    /// The node's name.
+    pub node: NodeName,
+    /// Why this node cannot count on it; in JSON its fields sit beside the name.
+    #[serde(flatten)]
+    pub why: Missing,
+}
+
+/// Why a node cannot count on another one to decide a command.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum Missing {
+    /// The two are not connected.
+    NotConnected,
+    /// The two speak different Space versions, and such nodes do not connect.
     SpaceVersion {
-        /// The member that leads.
-        leader: NodeName,
         /// The version this node speaks.
         ours: u32,
-        /// The version the leader speaks.
+        /// The version the other one speaks.
         theirs: u32,
     },
+    /// The other one answered that its replica of the control plane has stopped, until its host
+    /// restarts.
+    Stopped {
+        /// Why it stopped.
+        reason: String,
+    },
+}
+
+/// Why this node cannot count on `missing`, as clauses that go on after a colon.
+pub fn why_missing(missing: &[MissingNode]) -> String {
+    let apart = missing
+        .iter()
+        .filter(|node| node.why == Missing::NotConnected);
+    let apart: Vec<_> = apart.map(|node| &node.node).collect();
+    let apart = (!apart.is_empty())
+        .then(|| format!("this node is not connected with {}", name_list(apart)));
+    let others = missing.iter().filter_map(|MissingNode { node, why }| match why {
+        Missing::NotConnected => None,
+        Missing::SpaceVersion { ours, theirs } => Some(format!(
+            "`{node}` speaks Space version {theirs} and this node speaks {ours}, and nodes of different versions do not connect"
+        )),
+        Missing::Stopped { reason } => {
+            Some(format!("the control plane has stopped on `{node}`: {reason}"))
+        }
+    });
+    let clauses: Vec<_> = apart.into_iter().chain(others).collect();
+    clauses.join("; ")
 }

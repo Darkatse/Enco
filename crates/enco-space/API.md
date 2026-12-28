@@ -46,6 +46,7 @@ the order of commands, storing them and writing the rows belong to the host.
 - struct `RootRecord` — One entry of the root directory: a root, the changes of its tree's holder, and when it was archived.
 - enum `SaveMemoryRejection` — Why a request to save a memory was rejected.
 - enum `SetSecretRejection` — Why a request to set a Space secret was rejected.
+- enum `SetVotersRejection` — Why a list of the members that are to vote was rejected.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
 - struct `Told` — A commit to a tree as one node tells another of it.
 - enum `UpdateMemberRejection` — Why a change of what a member declares of itself was rejected.
@@ -53,7 +54,10 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `Violation` — One promise of a Space that the control plane, or a node's Sessions beside it, break.
 - fn `align` — The changes that make `sessions`, those of `node`, follow `control`; none when they already do.
 - fn `follow` — What `node`, whose copy of a tree that is held as `binding` ends at `last`, does as it is `told` of a commit to it.
+- fn `indispensable_voters` — The `voting_members` that nothing can be decided without, though the others are a majority: without it, no full node among the others reaches enough of them.
+- fn `is_majority` — Whether `count` of `voters` are more than half of them.
 - fn `violations` — Every promise the control plane and this node's Sessions break.
+- fn `voting_members` — The ones of `members` that are among `voters`, in the order of `members`.
 - const `SPACE_VERSION` — The version this code speaks, which founding a Space records.
 
 ## enum `ArchiveRootRejection`
@@ -212,6 +216,9 @@ pub enum CommandBody {
         relay: RelayChange<enco_core::Relay>,
         uptime: Option<enco_core::Uptime>,
     },
+    SetVoters {
+        voters: std::collections::BTreeSet<enco_core::NodeId>,
+    },
     CreateRoot {
         root: crate::Root,
         if_taken: enco_core::IfTaken,
@@ -284,6 +291,12 @@ What a command asks the control plane to record.
   - `addresses` — Where the other members dial it from now on; none leaves its addresses as they are.
   - `relay` — What becomes of the relay it runs for the Space.
   - `uptime` — Whether its machine is there all the time from now on; none leaves that as it is.
+- `SetVoters` — Have these members vote on the order of commands from now on, and no other.
+
+  Accepted when each is a member, their number is odd, and full nodes are more than half of
+  them: so whichever of them come to a majority, a full node is among them. A list that names
+  those that vote already records nothing.
+  - `voters` — Every member that is to vote.
 - `CreateRoot` — Give a name a root. Accepted unless the root's identity is already listed.
   - `root` — The root to list when the name is free, or when `if_taken` lets it take another.
   - `if_taken` — What to do when an unarchived root holds the name.
@@ -379,13 +392,13 @@ Fold one `ControlWrite` into `self`: the sole mutator of `Control`.
 
 It keeps what the control plane's tables keep themselves: one founding, before every other
 row; unique node identities, unique names and relay URLs among the members now, only a
-member without a vote removed, and only a full node with an uptime; unique root identities,
-each archived at most once, whose trees' holds follow one another without a gap and are held
-by nodes with a record; registrations in rising number order; secret versions above zero;
-values sealed only to members, and sealed anew only while they are held; memory revisions
-above zero, and only a memory with a record forgotten. A row that breaks one of these fails
-with `InvalidControlWrite`. The Space's other promises are the decisions' to keep, and
-`violations` states them.
+member given a vote, only one without a vote removed, and only a full node with an uptime;
+unique root identities, each archived at most once, whose trees' holds follow one another
+without a gap and are held by nodes with a record; registrations in rising number order;
+secret versions above zero; values sealed only to members, and sealed anew only while they
+are held; memory revisions above zero, and only a memory with a record forgotten. A row that
+breaks one of these fails with `InvalidControlWrite`. The Space's other promises are the
+decisions' to keep, and `violations` states them.
 
 ### `Control::is_founded`
 
@@ -426,6 +439,14 @@ pub fn full_nodes(&self) -> BTreeSet<NodeId>
 ```
 
 The members that are full nodes now; none before the Space is founded.
+
+### `Control::voters`
+
+```rust
+pub fn voters(&self) -> BTreeSet<NodeId>
+```
+
+The members that are to vote on the order of commands; none before the Space is founded.
 
 ### `Control::member_records`
 
@@ -563,6 +584,10 @@ pub enum ControlWrite {
         node: enco_core::NodeId,
         uptime: enco_core::Uptime,
     },
+    Vote {
+        node: enco_core::NodeId,
+        votes: bool,
+    },
     Root(crate::Root),
     ChangeHolder {
         root: enco_core::SessionId,
@@ -601,6 +626,9 @@ One row a decision adds to the control plane; the node writes it and folds it as
   declared.
   - `node` — The full node whose record changes.
   - `uptime` — What it declared.
+- `Vote` — Whether a member votes from now on.
+  - `node` — The member whose record changes.
+  - `votes` — Whether it votes.
 - `Root` — A new entry of the root directory, not archived, held by the node it was created to run on.
 - `ChangeHolder` — The next hold of a listed root's tree.
   - `root` — The root of the tree.
@@ -670,6 +698,7 @@ pub enum Decided {
     Join(Outcome<Joined, JoinRejection>),
     RemoveMember(Outcome<(), RemoveMemberRejection>),
     UpdateMember(Outcome<(), UpdateMemberRejection>),
+    SetVoters(Outcome<(), SetVotersRejection>),
     SetSecret(Outcome<u64, SetSecretRejection>),
     RemoveSecret(Outcome<(), RemoveSecretRejection>),
     SaveMemory(Outcome<enco_core::MemoryId, SaveMemoryRejection>),
@@ -695,6 +724,7 @@ every rejection carry none in their types.
 - `RemoveMember` — Removing a member, with its removal and every value sealed anew when it was removed now.
 - `UpdateMember` — Changing what a member declares of itself, with a row for where it is reached and one for
   its uptime, each when the declaration changes it.
+- `SetVoters` — Naming the members that vote, with a row for each that votes now or no longer does.
 - `SetSecret` — Setting a Space secret: the version the value has, with the name's new record.
 - `RemoveSecret` — Removing a Space secret's value, with the name's record that holds none.
 - `SaveMemory` — Saving a memory: its identity, with its record.
@@ -735,6 +765,7 @@ pub enum Decision {
     Join(Result<Joined, JoinRejection>),
     RemoveMember(Result<(), RemoveMemberRejection>),
     UpdateMember(Result<(), UpdateMemberRejection>),
+    SetVoters(Result<(), SetVotersRejection>),
     SetSecret(Result<u64, SetSecretRejection>),
     RemoveSecret(Result<(), RemoveSecretRejection>),
     SaveMemory(Result<enco_core::MemoryId, SaveMemoryRejection>),
@@ -758,6 +789,7 @@ A command that arrives again changes nothing, and its sender reads the first dec
 - `Join` — A node joining the Space.
 - `RemoveMember` — Removing a member, which is none from this record on or was none before.
 - `UpdateMember` — Changing what a member declares of itself.
+- `SetVoters` — Naming the members that vote, which may have changed nothing.
 - `SetSecret` — Setting a Space secret: the version the value has, one more than the name's latest,
   starting at one.
 - `RemoveSecret` — Removing a Space secret's value; the name keeps counting its versions.
@@ -1030,7 +1062,7 @@ pub enum MemberState {
 
 How a node stands in the Space.
 
-- `Voting` — A member that votes on the order of commands, as the founder does.
+- `Voting` — A member that votes on the order of commands, as the founder does until others are named.
 - `Following` — A member that takes the commands in their order and has no vote, as a node that joins
   does.
 - `Removed` — No member any more. It does not become one again: its machine joins as another node.
@@ -1637,6 +1669,39 @@ impl PartialEq for SetSecretRejection
 impl Serialize for SetSecretRejection
 ```
 
+## enum `SetVotersRejection`
+
+`src/decision.rs`
+
+```rust
+pub enum SetVotersRejection {
+    NotMembers {
+        nodes: std::collections::BTreeSet<enco_core::NodeId>,
+    },
+    Even,
+    TooManyWitnesses,
+}
+```
+
+Why a list of the members that are to vote was rejected.
+
+- `NotMembers` — These nodes on the list are no members.
+  - `nodes` — The nodes, at least one.
+- `Even` — The list names an even number of members, or none.
+- `TooManyWitnesses` — Half of the list or more only vote.
+
+Implements:
+
+```rust
+impl Clone for SetVotersRejection
+impl Debug for SetVotersRejection
+impl<'de> Deserialize<'de> for SetVotersRejection
+impl Eq for SetVotersRejection
+impl Hash for SetVotersRejection
+impl PartialEq for SetVotersRejection
+impl Serialize for SetVotersRejection
+```
+
 ## struct `SpaceVersion`
 
 `src/version.rs`
@@ -1787,7 +1852,12 @@ pub enum Violation {
     SecretRecipientsMismatch {
         name: enco_core::SecretName,
     },
-    NoVoter,
+    EvenVoters {
+        voters: std::collections::BTreeSet<enco_core::NodeId>,
+    },
+    TooManyWitnesses {
+        voters: std::collections::BTreeSet<enco_core::NodeId>,
+    },
 }
 ```
 
@@ -1815,7 +1885,13 @@ One promise of a Space that the control plane, or a node's Sessions beside it, b
   A value is sealed to the full nodes when it is set, and a command that changes who they are
   carries every value sealed anew to those it leaves.
   - `name` — The secret's name.
-- `NoVoter` — The Space is founded and no member votes, so no further command is ever decided.
+- `EvenVoters` — The Space is founded, and an even number of members votes, or none.
+
+  An even number can spare no more of them than one fewer could, and with none no further
+  command is ever decided.
+  - `voters` — Those that vote.
+- `TooManyWitnesses` — Half of the members that vote or more only vote, so a majority need not have a full node.
+  - `voters` — Those that vote.
 
 Implements:
 
@@ -1865,6 +1941,32 @@ of a commit to it.
 `shared` is the last commit of the copy that does not stand after the one right before the told
 commit.
 
+## fn `indispensable_voters`
+
+`src/voting.rs`
+
+```rust
+pub fn indispensable_voters<'a>(members: &'a [enco_core::Member], voters: &std::collections::BTreeSet<enco_core::NodeId>) -> impl Iterator<Item = &'a enco_core::Member>
+```
+
+The `voting_members` that nothing can be decided without, though the others are a majority:
+without it, no full node among the others reaches enough of them.
+
+It judges by what `members`, the Space's members, declare: two nodes reach each other when one
+of them declares an address, or a member that is there runs a relay. Whether what is declared
+works is not known here. A voter that is alone on the list is none of these, for no other one
+was ever to go on without it.
+
+## fn `is_majority`
+
+`src/voting.rs`
+
+```rust
+pub fn is_majority(count: usize, voters: &std::collections::BTreeSet<enco_core::NodeId>) -> bool
+```
+
+Whether `count` of `voters` are more than half of them.
+
 ## fn `violations`
 
 `src/invariant.rs`
@@ -1878,6 +1980,16 @@ Every promise the control plane and this node's Sessions break.
 It is empty after every batch the node applied and aligned. It is the one
 statement of these promises, for whatever checks a node; what the control plane's tables keep
 themselves, `Control::fold` keeps.
+
+## fn `voting_members`
+
+`src/voting.rs`
+
+```rust
+pub fn voting_members<'a>(members: &'a [enco_core::Member], voters: &std::collections::BTreeSet<enco_core::NodeId>) -> impl Iterator<Item = &'a enco_core::Member>
+```
+
+The ones of `members` that are among `voters`, in the order of `members`.
 
 ## const `SPACE_VERSION`
 

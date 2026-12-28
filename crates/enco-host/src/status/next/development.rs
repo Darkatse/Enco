@@ -1,20 +1,20 @@
 //! What to do after a development failure or a history comparison.
-use super::{CallStep, FixTarget, OwnerAction, Repair, Step, Steps, control_plane_action, repair};
+use super::{CallStep, FixTarget, OwnerAction, Repair, Step, Steps, control_plane_steps, repair};
 use crate::development::{
     ApplyFailure, BuildFailure, CommonError, Comparison, ContentFailure, EntryError, Failed,
     HistoryFailure, HistoryPoint, HistoryQuery, RenameFailure, RewindArguments, RewindConflict,
     RewindFailure, ScaffoldFailure, ToolchainProblem, tree::WriteConflict,
 };
 use enco_core::{IntentPath, NodeName, PluginName, RegistrationId};
-use enco_kernel::{ControlError, NotTaken, RegistryError};
+use enco_kernel::{ControlError, RegistryError};
 
 impl Failed {
     /// What to do about the failure: repair what it left behind, then repeat the operation.
     pub fn next(&self) -> Steps {
         match self {
             Self::Apply { cause, .. } => after_apply(cause, CallStep::Register.into()),
-            // The node that founds a Space leads it, so what failed is its own replica, which a
-            // restart starts again on whatever it took.
+            // Only the node that founds a Space votes then, so what failed is its own replica,
+            // which a restart starts again on whatever it took.
             Self::FirstStart(ApplyFailure::Common(CommonError::Registry(
                 RegistryError::Control(_),
             ))) => Steps::sequence(vec![Step::AskOwner(OwnerAction::Restart)]),
@@ -165,28 +165,20 @@ fn build_repair(name: &PluginName, failure: &BuildFailure) -> Repair {
 
 /// What repairs a failure of the control plane to decide a command.
 ///
-/// A control plane that takes no command from this node is brought back by the step its
-/// reason names, on this node or on the one that leads, and then the operation can be repeated.
-/// A command that may have been taken is not repeated: repeating it could take effect twice, so
+/// A control plane that takes no command from this node is brought back by the steps its reason
+/// names, and then the operation can be repeated. One that no node took in time is repeated as it
+/// is. A command that may have been taken is not repeated: repeating it could take effect twice, so
 /// what is registered is read afterwards instead. A stopped replica shows in the status with its
 /// own step. Everything else is a fault the owner looks into; every failure is listed, so a new
 /// one is given its repair here.
 fn control_repair(error: &ControlError) -> Repair {
     match error {
         ControlError::Unavailable(unavailable) => {
-            Repair::then_retry(vec![Step::AskOwner(control_plane_action(unavailable))])
+            Repair::then_retry(control_plane_steps(unavailable))
         }
-        ControlError::LeaderTookNothing {
-            leader,
-            cause: NotTaken::Stopped { .. },
-        } => Repair::then_retry(vec![Step::AskOwner(OwnerAction::RestartNode {
-            node: leader.clone(),
-        })]),
+        ControlError::Unclaimed { .. } => Repair::retry(),
         ControlError::DecisionUnknown { .. } => Repair::only(vec![CallStep::Recheck.into()]),
-        ControlError::LeaderTookNothing {
-            cause: NotTaken::Failed { .. } | NotTaken::Lacking,
-            ..
-        } => host_fault(),
+        ControlError::TookNothing { .. } => host_fault(),
     }
 }
 

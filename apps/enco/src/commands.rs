@@ -446,6 +446,9 @@ impl FullNode {
                     code: "ticket",
                     message: error.to_string(),
                 })?,
+            FullNodeCommand::SetVoters { output, names } => {
+                crate::node::set_voters(self, output, &names).await?
+            }
             FullNodeCommand::RemoveNode { output, name } => {
                 crate::node::remove(self, output, name).await?
             }

@@ -1,433 +1,356 @@
-//! How a command comes to be decided on this node, whether this node leads the control plane
-//! or hands the command to the member that does.
+//! How a command of this node comes to be decided, whichever node records it.
 //!
-//! The one write is the leader's: it deduplicates by the command's identity, so a command
-//! handed again under the same identity is decided once. A member that does not lead sends the
-//! command to the leader over the link, again after each pause while no answer settles it, and
-//! waits for the decision to reach its own database with the log. A registration is written
-//! only where the content it names is held, so a member brings the leader what it lacks.
+//! It is handed under one identity to whoever leads, this node included, again and again until its
+//! decision is in this node's own database. So the one that submits it need not know who leads,
+//! nor that this changed on the way.
 use super::{
-    Machine, Proposal, TypeConfig, ended,
-    group::{self, Alignment},
-    wire,
+    Consensus, network,
+    recorder::{Admission, Proposal},
+    standing::Standing,
+    wire::{Question, Submitted},
 };
 use crate::{
-    link::{Apart, DialFailure, LinkState, Unreached},
-    sqlite::Ordered,
-    store::{
-        Database,
-        content::{Content, Contents, Lacking},
-        control,
-    },
+    link::Unreached,
+    store::{content::Content, control},
 };
-use enco_core::{CommandId, NodeId, NodeRef};
+use enco_core::{CommandId, NodeId};
 use enco_kernel::{ControlError, NotTaken, StoreError, SubmitError, Unavailable};
 use enco_space::Command;
-use openraft::{Raft, errors::ClientWriteError, impls::ProgressResponder};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Display,
+    convert::Infallible,
     time::Duration,
 };
-use tokio::time::Instant;
+use tokio::{sync::watch, time::Instant};
 
-/// How long a member waits for a handed command's decision to reach its own database before it
-/// settles the command with its decision unknown.
+/// How long this node tries to have a command decided before it gives up.
 ///
-/// From the first send of a hand on, nothing more is sent after this. It is far longer than a
-/// decision takes over a connection that holds, so a command that takes this long met a leader out
-/// of reach or down, and not a slow one.
+/// It is far longer than electing a leader anew takes, and a decision over a connection that holds.
+/// Bringing the leader content it lacks has a time of its own, after which this begins anew.
 pub(super) const DECISION_DEADLINE: Duration = Duration::from_secs(30);
 
-/// How long a member waits before it sends a handed command or a piece of its content to the
+/// How long this node waits before it hands a command, or a piece of its content, to the same
 /// leader again.
 ///
-/// A hand that found no answer may have arrived, so the pause lets a decision of the first
-/// attempt reach this node before the next one is sent.
+/// One that found no answer may have arrived, so the pause lets its decision reach this node before
+/// the next one is sent.
 const RESEND_PAUSE: Duration = Duration::from_secs(1);
 
-/// How long a handoff may last, from the leader's first answer that it lacks content a handed
-/// command names.
+/// How long this node brings one leader content that it lacks, from its first answer that it does.
 ///
-/// For that long this node brings the leader content, and waits for it while it is out of
-/// reach. That is to outlast a connection that drops and a leader that restarts in between,
-/// which then lacks anew the artifacts it had taken.
+/// That is to outlast a connection that drops and a leader that restarts in between, which then
+/// lacks anew the artifacts it had taken.
 const HANDOFF_DEADLINE: Duration = Duration::from_secs(30);
 
-/// Where `command` stands before the control plane writes it, as this node knows.
-pub(super) enum Admission {
-    /// This node has seen the command decided: nothing is written or sent for it again.
-    Decided,
-    /// The command names content this node does not hold.
-    Lacking(Lacking),
-    /// The command waits for its decision, and this node holds all it names.
-    Open,
+/// A command that this node hands over, and what the answers so far came to.
+struct Pending {
+    command: CommandId,
+    /// Why its decision is not known here, once a node may have taken it; none while it is certain
+    /// that nothing happened.
+    maybe_taken: Option<String>,
+    /// The nodes that answered that their replica has stopped, each with why. They take nothing
+    /// until their hosts restart.
+    stopped: BTreeMap<NodeId, String>,
 }
 
-/// Where `command` stands before the control plane writes it: the one gate a command passes on
-/// every node it is submitted to, and on the leader it is handed to.
-///
-/// A registration is open only while this node holds every piece of content it names, as
-/// [`Contents::lacking`] lists it. Fails for a command too large to enter the log, here as for
-/// whoever prepares one, so a member fails fast instead of sending it.
-pub(super) async fn admit(
-    database: &Ordered<Database>,
-    contents: &Contents,
-    command: &Command,
-) -> Result<Admission, StoreError> {
-    let id = command.id;
-    let decided = database
-        .read(move |connection| control::is_decided(connection, id))
-        .await?;
-    if decided {
-        return Ok(Admission::Decided);
+impl Pending {
+    /// Whether `node` may still help to decide the command; `reached` tells whether this node is
+    /// connected with it.
+    ///
+    /// Once a node may have taken the command, one that is not connected may come back with the
+    /// decision. One that has stopped does not.
+    fn counts_on(&self, node: NodeId, reached: impl Fn() -> bool) -> bool {
+        !self.stopped.contains_key(&node) && (self.maybe_taken.is_some() || reached())
     }
-    // What enters the log must reach every member, one entry to a message at the least.
-    let bytes = wire::payload_bytes(command)?;
-    if bytes > wire::COMMAND_MAX_BYTES {
-        return Err(StoreError::backend(format!(
-            "command {id} takes {bytes} bytes, and the control plane takes at most {}",
-            wire::COMMAND_MAX_BYTES
-        )));
-    }
-    if let Some(lacking) = contents.lacking(command).await? {
-        return Ok(Admission::Lacking(lacking));
-    }
-    Ok(Admission::Open)
-}
 
-/// Write `command` to the control plane as its leader.
-///
-/// `Ok` only once the database holds the command's decision. For a command that changes the
-/// members, the Raft group is brought into step before this returns, so a node that joined takes
-/// the log at once; when a stop cuts that short, the next start does it, and the result is the
-/// decision all the same. What a failure says is what is known to have happened:
-/// [`ControlError::Unavailable`] when the stopped replica took nothing,
-/// [`ControlError::DecisionUnknown`] when the command may have been taken and no decision appeared,
-/// and a fault of this store for everything else, this node not leading included.
-pub(super) async fn write(
-    raft: &Raft<TypeConfig, Machine>,
-    alignment: &Alignment,
-    command: Command,
-) -> Result<(), SubmitError> {
-    let id = command.id;
-    let changes_members = group::changes_members(&command);
-    let (responder, decided) = ProgressResponder::complete_only();
-    if let Err(stopped) = raft
-        .client_write_ff(Proposal(command), Some(responder))
-        .await
-    {
-        return Err(ControlError::Unavailable(Unavailable::Stopped {
-            reason: stopped.to_string(),
+    /// The failure of the command when it is given up now: `nothing` unless a node may have taken
+    /// it.
+    fn given_up(&self, nothing: impl Into<ControlError>) -> SubmitError {
+        match &self.maybe_taken {
+            Some(reason) => self.undecided(reason.clone()),
+            None => SubmitError::Control(nothing.into()),
+        }
+    }
+
+    /// The failure of the command when this node's replica has stopped, for `reason`.
+    ///
+    /// Whatever became of the command elsewhere, that is why this node does not hear of it.
+    fn stopped_here(&self, reason: String) -> SubmitError {
+        match &self.maybe_taken {
+            Some(_) => self.undecided(reason),
+            None => SubmitError::Control(Unavailable::Stopped { reason }.into()),
+        }
+    }
+
+    /// The failure of the command, which a node may have taken, for `reason`.
+    fn undecided(&self, reason: String) -> SubmitError {
+        SubmitError::Control(ControlError::DecisionUnknown {
+            command: self.command,
+            reason,
         })
-        .into());
-    }
-    match decided.await {
-        Ok(Ok(_)) => {
-            if changes_members {
-                alignment.after_decision().await;
-            }
-            Ok(())
-        }
-        // Its entry was written, then dropped for another leader's, which may still hold it.
-        Ok(Err(discarded @ ClientWriteError::LogEntryDiscarded(_))) => {
-            Err(ControlError::DecisionUnknown {
-                command: id,
-                reason: discarded.to_string(),
-            }
-            .into())
-        }
-        // Refused before an entry was written: this node does not lead after all.
-        Ok(Err(ClientWriteError::ForwardToLeader(forward))) => Err(StoreError::backend(format!(
-            "this node does not lead the control plane: {forward}"
-        ))
-        .into()),
-        // Refused before an entry was written, for a fault of the command or the store.
-        Ok(Err(refused)) => Err(StoreError::backend(refused).into()),
-        // The replica let go of the command without an answer, which it does only as it stops.
-        Err(_) => Err(ControlError::DecisionUnknown {
-            command: id,
-            reason: ended(raft).await,
-        }
-        .into()),
     }
 }
 
-/// Where a command of this node to the Space's control plane is decided now.
-///
-/// It is this node's own, and differs between members that hold the same control plane. The
-/// store knows it by itself. Whether a command handed to the member that leads gets there is
-/// for the link to say, and both together give [`Unavailable`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Seat {
-    /// This node's replica stopped after a failure; it takes and applies nothing until the host
-    /// restarts.
-    Stopped {
-        /// Why it stopped.
-        reason: String,
-    },
-    /// This node leads the control plane: its commands are decided here.
-    Leads,
-    /// Another member leads: this node hands its commands to it over the link.
-    Follows {
-        /// The member that leads.
-        leader: NodeRef,
-    },
-}
-
-/// Why the control plane takes no command from a node seated at `seat` whose link stands with
-/// the other members as `links`; none while it takes them.
-///
-/// A stopped replica takes nothing. One that leads takes this node's commands here. One that
-/// follows takes them only while the link connects it with the leader. Whoever shows this
-/// beside the link states reads both from one sample of the link.
-pub(super) fn unavailable(seat: &Seat, links: &BTreeMap<NodeId, LinkState>) -> Option<Unavailable> {
-    match seat {
-        Seat::Stopped { reason } => Some(Unavailable::Stopped {
-            reason: reason.clone(),
-        }),
-        Seat::Leads => None,
-        Seat::Follows { leader } => out_of_reach(leader, links),
-    }
-}
-
-/// Why the control plane takes no command from a node that follows `leader`, read against
-/// `links`; none when the two are connected.
-fn out_of_reach(leader: &NodeRef, links: &BTreeMap<NodeId, LinkState>) -> Option<Unavailable> {
-    match links.get(&leader.id) {
-        Some(LinkState::Connected) => None,
-        Some(LinkState::Apart(apart)) => Some(leader_apart(leader, Some(apart))),
-        None => Some(leader_apart(leader, None)),
-    }
-}
-
-/// Why the control plane takes no command from a node that follows `leader` and holds no
-/// connection with it.
-///
-/// `apart` is how the link stands apart from the leader, none when it has not met it. This is
-/// the one reading of it, for both a handed command that found the leader apart and the status:
-/// a failure of Space version speaks from either end of the pair, everything else only says the
-/// leader is not reached.
-fn leader_apart(leader: &NodeRef, apart: Option<&Apart>) -> Unavailable {
-    match apart {
-        Some(
-            Apart::Dialing {
-                failed: Some(DialFailure::SpaceVersion { ours, theirs }),
-            }
-            | Apart::Awaited {
-                failed: Some(DialFailure::SpaceVersion { ours, theirs }),
-            },
-        ) => Unavailable::SpaceVersion {
-            leader: leader.name.clone(),
-            ours: ours.0,
-            theirs: theirs.0,
-        },
-        _ => Unavailable::Unreached {
-            leader: leader.name.clone(),
-        },
-    }
-}
-
-/// How one hand of a command to the leader came out, short of a failure.
-enum Handed {
-    /// Its decision is in this node's database.
-    Decided,
-    /// The leader took nothing, for it lacks this content the command names.
-    Lacking(Vec<Content>),
-}
-
-impl super::Consensus {
-    /// Hand `command` to `leader` over the link, and wait until its decision is in this node's
-    /// database.
+impl Consensus {
+    /// Have the control plane decide `command`.
     ///
-    /// `Ok` only once the decision is applied here. While no answer settles the command it is
-    /// sent again under the same identity, which the leader's write deduplicates. What a
-    /// failure says is what is known to have happened.
+    /// When this returns `Ok`, the database holds the command's decision, the rows it added and
+    /// this node's Session rows as they follow them. A command this node has seen decided is
+    /// decided: nothing is recorded or sent for it again, which is how a caller that derives a
+    /// command's identity from its cause settles it after a crash.
     ///
-    /// A leader that answers that it lacks content the command names took nothing, and a
-    /// handoff begins: this node brings it that content and hands the command again, for as
-    /// long as the leader answers so. A source manifest goes with every file it lists, so a
-    /// handoff that nothing interrupts takes one pass. Bringing waits for a leader out of reach
-    /// until [`HANDOFF_DEADLINE`], and ends as well when this node's replica stops. Either way
-    /// nothing happened: the command fails with [`ControlError::Unavailable`] when the replica
-    /// stopped or the leader is out of reach, and otherwise with [`NotTaken::Lacking`].
-    pub(super) async fn hand(&self, leader: &NodeRef, command: Command) -> Result<(), SubmitError> {
+    /// While enough voters are connected it waits for one of them to lead, for at most
+    /// [`DECISION_DEADLINE`]; when no one is left to decide it, it fails at once. A failure says
+    /// what is known to have happened. After [`ControlError::Unavailable`],
+    /// [`ControlError::TookNothing`] and [`ControlError::Unclaimed`], nothing happened. After
+    /// [`ControlError::DecisionUnknown`], the command was taken, or may have been, and no decision
+    /// reached this node: it may have taken effect, or may yet. A registration naming content this
+    /// node does not hold fails with [`StoreError::Artifact`] or [`StoreError::Blob`] for the first
+    /// of it, and nothing is recorded or sent.
+    pub(in crate::store) async fn submit(&self, command: Command) -> Result<(), SubmitError> {
         let id = command.id;
-        // Encoded once; each send frames the body with the submit tag.
-        let body = wire::encode(&command)?;
-        let mut handoff_until = None;
-        while let Handed::Lacking(lacking) = self.hand_once(leader, id, &body).await? {
-            let deadline = *handoff_until.get_or_insert_with(|| Instant::now() + HANDOFF_DEADLINE);
-            let content = self.contents.to_bring(&command, &lacking).await?;
-            // Bringing sends content alone and nothing of the command, so whatever ends it leaves
-            // the command where the leader's last answer left it. A leader that answers past the
-            // deadline that it still lacks content ends here too.
+        // Subscribed before the database is read, so no decision applied after that is missed.
+        let applied = self.replica.published.applied();
+        let proposal = match self.recorder.admit(command).await? {
+            Admission::Decided => return Ok(()),
+            Admission::Lacking(lacking) => return Err(lacking.missing().into()),
+            Admission::Open(proposal) => proposal,
+        };
+        let given_up = tokio::select! {
+            biased;
+            decided = self.decided_here(id, applied) => return Ok(decided?),
+            given_up = self.hand_over(proposal) => given_up,
+        };
+        // Its decision may have been applied just before the replica stopped or the time was up,
+        // and what the database holds is what counts.
+        if let Ok(true) = self.holds_decision(id).await {
+            return Ok(());
+        }
+        given_up.map(|never| match never {})
+    }
+
+    /// Whether this node's database holds the decision of the command `id`.
+    async fn holds_decision(&self, id: CommandId) -> Result<bool, StoreError> {
+        let decided = move |connection: &_| control::is_decided(connection, id);
+        self.database.read(decided).await
+    }
+
+    /// Resolve once this node's database holds the decision of the command `id`, which it did not
+    /// before `applied` was subscribed.
+    async fn decided_here(
+        &self,
+        id: CommandId,
+        mut applied: watch::Receiver<Option<u64>>,
+    ) -> Result<(), StoreError> {
+        while applied.changed().await.is_ok() {
+            if self.holds_decision(id).await? {
+                return Ok(());
+            }
+        }
+        // A replica that has stopped applies nothing more; handing the command over ends by it.
+        std::future::pending().await
+    }
+
+    /// Hand `proposal` to whoever leads until this is given up; the failure of the command then.
+    ///
+    /// Its decision reaches this node with the log, which ends it from outside.
+    async fn hand_over(&self, proposal: Proposal) -> Result<Infallible, SubmitError> {
+        let replica = &self.replica;
+        let mut pending = Pending {
+            command: proposal.command().id,
+            maybe_taken: None,
+            stopped: BTreeMap::new(),
+        };
+        let mut deadline = Instant::now() + DECISION_DEADLINE;
+        let mut bringing: Option<(NodeId, Instant)> = None;
+        // The one that was asked since the last pause. What it answered left the command undecided,
+        // so until it is to be asked again it does not count as leading.
+        let mut asked: Option<NodeId> = None;
+        loop {
+            let (leader, links) = (replica.leader(), replica.exchange.links());
+            let to_ask = leader.filter(|leader| asked != Some(*leader));
+            let there = |node| pending.counts_on(node, || replica.reaches(&links, node));
+            match replica.standing_with(to_ask, there) {
+                Standing::Stopped { reason } => return Err(pending.stopped_here(reason)),
+                Standing::TooFew { missing } => {
+                    let unavailable = replica.out_of_reach(&missing, &links, &pending.stopped);
+                    if let Some(unavailable) = unavailable {
+                        return Err(pending.given_up(unavailable));
+                    }
+                }
+                Standing::Unled { .. } => {}
+                Standing::LedBy(leader) => {
+                    let answer = self.ask(leader, &proposal, deadline).await;
+                    asked = Some(leader);
+                    if let Some(lacking) = self.take_answer(&mut pending, leader, answer)? {
+                        let until = match bringing {
+                            Some((node, until)) if node == leader => until,
+                            _ => Instant::now() + HANDOFF_DEADLINE,
+                        };
+                        bringing = Some((leader, until));
+                        self.bring(&pending, leader, &proposal, &lacking, until)
+                            .await?;
+                        deadline = Instant::now() + DECISION_DEADLINE;
+                        asked = None;
+                    }
+                    continue;
+                }
+            }
             tokio::select! {
                 biased;
-                reason = self.ended() => {
-                    return Err(ControlError::Unavailable(Unavailable::Stopped { reason }).into());
-                }
-                brought = self.bring(leader, id, &content) => brought?,
+                reason = replica.ended() => return Err(pending.stopped_here(reason)),
                 () = tokio::time::sleep_until(deadline) => {
-                    return Err(match out_of_reach(leader, &self.exchange.states()) {
-                        Some(unavailable) => ControlError::Unavailable(unavailable),
-                        None => ControlError::LeaderTookNothing {
-                            leader: leader.name.clone(),
-                            cause: NotTaken::Lacking,
-                        },
+                    return Err(pending.given_up(self.unclaimed()));
+                }
+                () = replica.next_leader(leader) => {}
+                () = tokio::time::sleep(RESEND_PAUSE) => {
+                    asked = None;
+                    // Its host may have restarted since it answered that it has stopped.
+                    if let Some(leader) = leader {
+                        pending.stopped.remove(&leader);
                     }
-                    .into());
                 }
             }
         }
-        Ok(())
     }
 
-    /// Hand the command `id`, encoded as `request`, to `leader` until something settles it, for at
-    /// most [`DECISION_DEADLINE`].
+    /// Take what `leader` answered, or that it did not, into `pending`; the content it lacks, when
+    /// that is its answer.
     ///
-    /// Its decision here settles it, the stop of this node's replica, or the leader's answer.
-    async fn hand_once(
+    /// Fails when the answer settles that the command is given up.
+    fn take_answer(
         &self,
-        leader: &NodeRef,
-        id: CommandId,
-        request: &[u8],
-    ) -> Result<Handed, SubmitError> {
-        let decided_here = self.decided_here(id);
-        let settled = self.settle_handed(leader, id, request);
-        let deadline = async {
-            tokio::time::sleep(DECISION_DEADLINE).await;
-            ControlError::DecisionUnknown {
-                command: id,
-                reason: format!("timed out after {}s", DECISION_DEADLINE.as_secs()),
+        pending: &mut Pending,
+        leader: NodeId,
+        answer: Result<Submitted, Unreached>,
+    ) -> Result<Option<Vec<Content>>, SubmitError> {
+        let answered = |what: &str| match self.replica.exchange.member_name(leader) {
+            Some(name) if leader != self.replica.node => format!("`{name}` answered: {what}"),
+            _ => what.to_owned(),
+        };
+        match answer {
+            Err(Unreached::Apart(_)) | Ok(Submitted::NotLeading) => {}
+            Err(Unreached::Unanswered { reason }) => pending.maybe_taken = Some(reason),
+            Ok(Submitted::Lacking { content }) => return Ok(Some(content)),
+            Ok(Submitted::Decided) => pending.maybe_taken = Some(answered("it is decided")),
+            Ok(Submitted::DecisionUnknown { reason }) => {
+                pending.maybe_taken = Some(answered(&reason));
+            }
+            Ok(Submitted::Stopped { reason }) if leader == self.replica.node => {
+                return Err(pending.stopped_here(reason));
+            }
+            Ok(Submitted::Stopped { reason }) => {
+                pending.stopped.insert(leader, reason);
+            }
+            Ok(Submitted::Failed { reason }) => {
+                return Err(if pending.maybe_taken.is_some() {
+                    pending.undecided(answered(&reason))
+                } else if leader == self.replica.node {
+                    // A failure of this node's own store, not of the control plane.
+                    StoreError::backend(reason).into()
+                } else {
+                    SubmitError::Control(self.took_nothing(leader, NotTaken::Failed { reason })?)
+                });
+            }
+        }
+        Ok(None)
+    }
+
+    /// Ask `leader`, which may be this node, to have the command of `proposal` decided; its answer.
+    ///
+    /// Once this replica has ended, another node leads or `deadline` has passed, the answer is not
+    /// waited for any more: `leader` may have taken the command all the same.
+    async fn ask(
+        &self,
+        leader: NodeId,
+        proposal: &Proposal,
+        deadline: Instant,
+    ) -> Result<Submitted, Unreached> {
+        let replica = &self.replica;
+        let answer = async {
+            if leader == replica.node {
+                return Ok(self.recorder.record(proposal.clone()).await);
+            }
+            let question = Question::Submit(proposal.command().clone());
+            network::ask(&replica.exchange, leader, &question).await
+        };
+        let reason = tokio::select! {
+            biased;
+            answer = answer => return answer,
+            reason = replica.ended() => reason,
+            () = replica.next_leader(Some(leader)) => "another node leads now".into(),
+            () = tokio::time::sleep_until(deadline) => {
+                format!("timed out after {}s", DECISION_DEADLINE.as_secs())
             }
         };
+        Err(Unreached::Unanswered { reason })
+    }
+
+    /// Bring `leader` what it lacks of the content `proposal` names, `lacking`, until `until`.
+    ///
+    /// It ends early when another node leads, which may hold it. What it sends is content alone and
+    /// nothing of the command, so the command is where the leader's answer left it.
+    async fn bring(
+        &self,
+        pending: &Pending,
+        leader: NodeId,
+        proposal: &Proposal,
+        lacking: &[Content],
+        until: Instant,
+    ) -> Result<(), SubmitError> {
+        let command = proposal.command();
+        let content = self.contents.to_bring(command, lacking).await?;
         tokio::select! {
             biased;
-            decided = decided_here => decided.map(|()| Handed::Decided),
-            settled = settled => settled.map(Handed::Lacking).map_err(SubmitError::Control),
-            deadline = deadline => Err(deadline.into()),
+            reason = self.replica.ended() => Err(pending.stopped_here(reason)),
+            brought = self.put_each(leader, command.id, &content) => Ok(brought?),
+            () = self.replica.next_leader(Some(leader)) => Ok(()),
+            () = tokio::time::sleep_until(until) => {
+                let nothing = match self.replica.unavailable(&self.replica.exchange.links()) {
+                    Some(unavailable) => unavailable.into(),
+                    None => self.took_nothing(leader, NotTaken::Lacking)?,
+                };
+                Err(pending.given_up(nothing))
+            }
         }
     }
 
-    /// Bring `leader` each of `content` for the command `id`, from this node's own.
+    /// Have `leader` store each of `content` for the command `id`, from this node's own.
     ///
     /// Fails with [`Content::missing`] for content this node does not hold. A put that fails is
-    /// tried again after each pause until the leader stores it; the caller bounds how long
-    /// bringing may wait.
-    async fn bring(
+    /// tried again after each pause; the caller bounds how long this may take.
+    async fn put_each(
         &self,
-        leader: &NodeRef,
+        leader: NodeId,
         id: CommandId,
         content: &BTreeSet<Content>,
     ) -> Result<(), StoreError> {
         for &item in content {
             let bytes = self.contents.get(item).await?;
-            while self
-                .exchange
-                .put(leader.id, id, item.kind, &bytes)
-                .await
-                .is_err()
-            {
+            let exchange = &self.replica.exchange;
+            while exchange.put(leader, id, item.kind, &bytes).await.is_err() {
                 tokio::time::sleep(RESEND_PAUSE).await;
             }
         }
         Ok(())
     }
 
-    /// Resolve once this node's database holds the decision of the command `id`, re-read after
-    /// each change of what the replica applied.
-    ///
-    /// `applied` was subscribed before the first send: a decision applied between the send and
-    /// the read is not missed. A replica that stops applies nothing more, so its stop settles the
-    /// command with the decision unknown, for the replica's own reason.
-    async fn decided_here(&self, id: CommandId) -> Result<(), SubmitError> {
-        let mut applied = self.applied.clone();
-        loop {
-            applied.borrow_and_update();
-            let decided = self
-                .database
-                .read(move |connection| control::is_decided(connection, id))
-                .await?;
-            if decided {
-                return Ok(());
-            }
-            tokio::select! {
-                biased;
-                Ok(()) = applied.changed() => {}
-                reason = self.ended() => {
-                    return Err(ControlError::DecisionUnknown { command: id, reason }.into());
-                }
-            }
-        }
+    /// That no node took a command in time: for the nodes this one misses now, when it misses any.
+    fn unclaimed(&self) -> ControlError {
+        let unavailable = self.replica.unavailable(&self.replica.exchange.links());
+        unavailable.map_or(
+            ControlError::Unclaimed {
+                seconds: DECISION_DEADLINE.as_secs(),
+            },
+            ControlError::Unavailable,
+        )
     }
 
-    /// Send the handed command `id` as `request` to `leader`, again after each pause while no
-    /// answer settles it.
-    ///
-    /// It resolves with the failure that settles the command, or with what the leader lacks.
-    /// An answer of `decided` never resolves: the decision reaches this node with the log, and
-    /// `decided_here` ends the command. `may_have_arrived` tracks whether an attempt may have
-    /// reached the leader, since a later answer that the leader took nothing only proves
-    /// nothing happened when none did.
-    ///
-    /// A leader out of reach before any attempt may have arrived settles the command as
-    /// unavailable.
-    async fn settle_handed(
-        &self,
-        leader: &NodeRef,
-        id: CommandId,
-        request: &[u8],
-    ) -> Result<Vec<Content>, ControlError> {
-        // What the leader answered leaves the decision unknown. The reason is said of the leader,
-        // by name: what it gives has no subject of its own.
-        let unknown = |answer: &dyn Display| ControlError::DecisionUnknown {
-            command: id,
-            reason: format!("{} answered: {answer}", leader.name),
-        };
-        // The leader took nothing of this send; one before it may still have arrived.
-        let took_nothing = |earlier_may_have_arrived: bool, cause: NotTaken| {
-            if earlier_may_have_arrived {
-                return unknown(&cause);
-            }
-            ControlError::LeaderTookNothing {
-                leader: leader.name.clone(),
-                cause,
-            }
-        };
-        let mut may_have_arrived = false;
-        loop {
-            let answer = self.exchange.submit(leader.id, request).await;
-            match answer {
-                Ok(bytes) => match wire::decode::<wire::Submitted>(&bytes) {
-                    Ok(wire::Submitted::Decided) => std::future::pending::<()>().await,
-                    Ok(wire::Submitted::Lacking { content }) => return Ok(content),
-                    Ok(wire::Submitted::Stopped { reason }) => {
-                        return Err(took_nothing(may_have_arrived, NotTaken::Stopped { reason }));
-                    }
-                    Ok(wire::Submitted::DecisionUnknown { reason }) => {
-                        return Err(unknown(&reason));
-                    }
-                    Ok(wire::Submitted::Failed { reason }) => {
-                        return Err(took_nothing(may_have_arrived, NotTaken::Failed { reason }));
-                    }
-                    // An answer that does not decode counts as unanswered.
-                    Err(_) => {
-                        may_have_arrived = true;
-                        tokio::time::sleep(RESEND_PAUSE).await;
-                    }
-                },
-                Err(Unreached::Apart(apart)) if !may_have_arrived => {
-                    return Err(ControlError::Unavailable(leader_apart(
-                        leader,
-                        apart.as_ref(),
-                    )));
-                }
-                Err(Unreached::Apart(_)) | Err(Unreached::Unanswered { .. }) => {
-                    may_have_arrived = true;
-                    tokio::time::sleep(RESEND_PAUSE).await;
-                }
-            }
-        }
+    /// That `leader`, another node, took nothing of the command, for `cause`.
+    fn took_nothing(&self, leader: NodeId, cause: NotTaken) -> Result<ControlError, StoreError> {
+        let node = self.replica.exchange.member_name(leader).ok_or_else(|| {
+            StoreError::backend(format!("this node has no record of {leader}, which leads"))
+        })?;
+        Ok(ControlError::TookNothing { node, cause })
     }
 }

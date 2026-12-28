@@ -109,21 +109,32 @@ fn reason(failure: &RoamFailure, from: &str, session: &Session) -> String {
             "its copy of your history has stopped, and goes on only after Enco restarts there."
                 .into()
         }
-        RoamFailure::LeaderNotConnected(leader) => format!(
-            "`{from}` was not connected with `{leader}`, which keeps track of where you are."
+        RoamFailure::ControlPlaneOutOfReach(nodes) => format!(
+            "`{from}` was not connected with {}, which {} keep track of where you are.",
+            names(nodes),
+            if nodes.len() == 1 { "helps" } else { "help" },
         ),
         RoamFailure::ControlPlaneStopped => {
             "Enco here has stopped keeping track of where you are, and goes on only after a restart."
                 .into()
         }
-        RoamFailure::NotRecorded(leader) => format!(
-            "`{leader}`, which keeps track of where you are, could not record that you were leaving."
-        ),
+        RoamFailure::NotRecorded => {
+            "your Space did not record in time that you were leaving.".into()
+        }
         RoamFailure::CopyIncomplete => {
             "it had not received all of your history in time. It goes on receiving it, so you can try again later."
                 .into()
         }
         RoamFailure::Restarted => "Enco restarted here before you left.".into(),
+    }
+}
+
+/// `nodes` as one phrase: "`a`", "`a` and `b`", or "`a`, `b` and `c`".
+fn names(nodes: &[String]) -> String {
+    let nodes: Vec<_> = nodes.iter().map(|node| format!("`{node}`")).collect();
+    match nodes.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => nodes.concat(),
     }
 }
 

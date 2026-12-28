@@ -3,19 +3,22 @@
 mod faults;
 mod handed;
 mod model;
+mod newest;
 mod reference;
+mod scene;
 mod script;
+mod voting;
 
 use super::{log::Log, machine::Machine, *};
 use crate::{
-    link::{Incoming, Link, LinkState, Unlinked, Unreached},
+    link::{Apart, Incoming, Link, LinkState, Unlinked, Unreached},
     membership::Applicant,
     store::{self, lookup, roots, sessions, test_link::TestLink},
 };
 use async_trait::async_trait;
 use enco_core::*;
 use enco_kernel::SessionLookupError;
-use enco_space::{CommandBody, Root};
+use enco_space::{Command, CommandBody, Root};
 use openraft::{
     RaftSnapshotBuilder, StorageError,
     storage::RaftStateMachine,
@@ -26,7 +29,8 @@ use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::mpsc,
+    sync::{mpsc, watch},
+    time::Instant,
 };
 use turmoil::net::{TcpListener, TcpStream};
 
@@ -168,7 +172,7 @@ async fn an_archived_root_is_found_archived_on_the_node_that_never_gave_it_a_row
     let exchange = Exchange::new(
         Arc::new(Unlinked),
         node,
-        published.nodes(),
+        published.clone(),
         contents.clone(),
     );
     let consensus = Consensus::start(
@@ -232,7 +236,7 @@ async fn dropping_consensus_over_a_live_link_releases_the_database_without_stop(
     let published = published(&database).await;
     let contents = contents(&dir.path().join("enco.db"));
     let (link, _keep_open) = TestLink::answering(Vec::new());
-    let exchange = Exchange::new(link, node, published.nodes(), contents.clone());
+    let exchange = Exchange::new(link, node, published.clone(), contents.clone());
     let consensus = Consensus::start(
         &database,
         node,
@@ -260,25 +264,36 @@ async fn dropping_consensus_over_a_live_link_releases_the_database_without_stop(
 
 /// The port every host's link listens at.
 const PORT: u16 = 7000;
-/// How long one exchange of a request may take before the link gives it up.
-///
-/// A connect across a Turmoil partition does not complete, so the exchange is bounded here as
-/// a real link bounds it: a real link ends a request when its connection is lost.
-const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the link takes to see that a member is out of reach, as a real link does to see that a
+/// direct connection is lost. Until then the member counts as connected.
+const LOST_AFTER: Duration = Duration::from_secs(15);
+
+/// How often the link tries whether it reaches each member, and how long a try may take.
+const PROBE_INTERVAL: Duration = Duration::from_millis(500);
 
 /// The link of a Turmoil host: each request takes a TCP connection to the member's host.
+///
+/// Two hosts connect only while each has a record of the other, as over a real link. It knows which
+/// members it reaches from trying each again and again, as a real link knows it from the
+/// connections it holds.
 struct Wire {
     /// The host of each member that has one.
     hosts: Arc<BTreeMap<NodeId, &'static str>>,
     incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
+    /// When a try last reached each member; none for one that has not been tried.
+    reached: Shared<BTreeMap<NodeId, Option<Instant>>>,
 }
 
 impl Wire {
-    /// Listen on this host, and hand what arrives to whoever reads the link.
-    async fn listen(hosts: Arc<BTreeMap<NodeId, &'static str>>) -> io::Result<Arc<Self>> {
+    /// Listen on this host, and hand what arrives from the members among `nodes` to whoever reads
+    /// the link.
+    async fn listen(
+        hosts: Arc<BTreeMap<NodeId, &'static str>>,
+        nodes: watch::Receiver<Arc<KnownNodes>>,
+    ) -> io::Result<Arc<Self>> {
         let listener = TcpListener::bind(("0.0.0.0", PORT)).await?;
         let (queue, incoming) = mpsc::unbounded_channel();
-        let senders = Arc::clone(&hosts);
+        let (senders, known) = (Arc::clone(&hosts), nodes.clone());
         // The tasks end with the host's runtime, which a crash drops whole.
         tokio::spawn(async move {
             while let Ok((stream, address)) = listener.accept().await {
@@ -286,21 +301,83 @@ impl Wire {
                 let from = senders
                     .iter()
                     .find(|(_, name)| host.as_deref() == Some(name));
-                if let Some((from, _)) = from {
+                if let Some((from, _)) = from
+                    && is_known(*from, &known)
+                {
                     tokio::spawn(answer(*from, stream, queue.clone()));
                 }
             }
         });
+        let reached = Shared::<BTreeMap<NodeId, Option<Instant>>>::default();
+        for (&member, &host) in hosts.iter() {
+            tokio::spawn(probe(member, host, nodes.clone(), reached.clone()));
+        }
         Ok(Arc::new(Self {
             hosts,
             incoming: tokio::sync::Mutex::new(incoming),
+            reached,
         }))
+    }
+
+    /// Wait until the connection that a request was lost on is seen to be gone: the member is
+    /// reached anew, or [`LOST_AFTER`] has passed.
+    async fn until_lost(&self, member: NodeId) {
+        let since = Instant::now();
+        let gone = || match self.reached.lock().unwrap().get(&member) {
+            Some(Some(reached)) => *reached > since || reached.elapsed() >= LOST_AFTER,
+            Some(None) | None => true,
+        };
+        while !gone() {
+            tokio::time::sleep(PROBE_INTERVAL).await;
+        }
+    }
+}
+
+/// Whether `member` is among the members of `nodes`; every one is while there is none, for a node
+/// that joins is given the members by the one that has it join.
+fn is_known(member: NodeId, nodes: &watch::Receiver<Arc<KnownNodes>>) -> bool {
+    let members = &nodes.borrow().members;
+    members.is_empty() || members.iter().any(|known| known.node == member)
+}
+
+/// A connection to `host`, which says so when it takes one.
+async fn connect(host: &str) -> io::Result<TcpStream> {
+    let mut stream = TcpStream::connect((host, PORT)).await?;
+    stream.read_u8().await?;
+    Ok(stream)
+}
+
+/// Keep in `reached` when `member`, which runs on `host`, was last reached.
+async fn probe(
+    member: NodeId,
+    host: &'static str,
+    nodes: watch::Receiver<Arc<KnownNodes>>,
+    reached: Shared<BTreeMap<NodeId, Option<Instant>>>,
+) {
+    loop {
+        let tried = async {
+            match is_known(member, &nodes) {
+                true => connect(host).await.is_ok(),
+                false => false,
+            }
+        };
+        let tried = tokio::time::timeout(PROBE_INTERVAL, tried).await;
+        let now = matches!(tried, Ok(true)).then(Instant::now);
+        {
+            let mut reached = reached.lock().unwrap();
+            let last = reached.entry(member).or_default();
+            *last = now.or(*last);
+        }
+        tokio::time::sleep(PROBE_INTERVAL).await;
     }
 }
 
 /// Read one request of the member `from` from `stream`, and send back what the host answers; a
 /// request let go of gets none.
 async fn answer(from: NodeId, mut stream: TcpStream, queue: mpsc::UnboundedSender<Incoming>) {
+    if stream.write_u8(1).await.is_err() {
+        return;
+    }
     let Ok(request) = read(&mut stream).await else {
         return;
     };
@@ -326,23 +403,30 @@ async fn read(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
 
 #[async_trait]
 impl Link for Wire {
-    /// The wire dials per request and never knows that nothing was sent, so a request that
-    /// does not get its answer is `Unanswered` whichever end let it go.
+    /// Nothing is sent to a member that is seen to be out of reach. A request to one that is not
+    /// reached any more, and not seen to be, goes unanswered until it is.
     async fn request(&self, member: NodeId, request: Vec<u8>) -> Result<Vec<u8>, Unreached> {
-        let unreached = |reason: String| Unreached::Unanswered { reason };
+        if let Some(LinkState::Apart(apart)) = self.states().remove(&member) {
+            return Err(Unreached::Apart(Some(apart)));
+        }
+        let unanswered = |reason: String| Unreached::Unanswered { reason };
         let host = self.hosts.get(&member);
-        let host = *host.ok_or_else(|| unreached(format!("member {member} has no host")))?;
+        let host = *host.ok_or_else(|| unanswered(format!("member {member} has no host")))?;
         let exchange = async {
-            let mut stream = TcpStream::connect((host, PORT)).await?;
+            let mut stream = connect(host).await?;
             write(&mut stream, &request).await?;
             read(&mut stream).await
         };
-        match tokio::time::timeout(EXCHANGE_TIMEOUT, exchange).await {
-            Ok(outcome) => outcome.map_err(|error: io::Error| unreached(error.to_string())),
-            Err(_) => Err(unreached(format!(
-                "no answer within {}s",
-                EXCHANGE_TIMEOUT.as_secs()
-            ))),
+        let answer: io::Result<_> = tokio::select! {
+            answer = exchange => answer,
+            () = tokio::time::sleep(LOST_AFTER) => Err(io::ErrorKind::TimedOut.into()),
+        };
+        match answer {
+            Ok(answer) => Ok(answer),
+            Err(error) => {
+                self.until_lost(member).await;
+                Err(unanswered(error.to_string()))
+            }
         }
     }
 
@@ -350,9 +434,16 @@ impl Link for Wire {
         self.incoming.lock().await.recv().await
     }
 
-    /// The wire knows nothing of how it stands with a member: it dials per request.
     fn states(&self) -> BTreeMap<NodeId, LinkState> {
-        BTreeMap::new()
+        let state = |reached: &Option<Instant>| match reached {
+            Some(reached) if reached.elapsed() < LOST_AFTER => LinkState::Connected,
+            _ => LinkState::Apart(Apart::Dialing { failed: None }),
+        };
+        let reached = self.reached.lock().unwrap();
+        reached
+            .iter()
+            .map(|(member, at)| (*member, state(at)))
+            .collect()
     }
 
     fn relays(&self) -> BTreeMap<NodeId, crate::link::RelayState> {

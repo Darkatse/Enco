@@ -1,9 +1,9 @@
 //! What must hold of the control plane and of a node's Sessions after every applied batch.
 use crate::{
-    Control, MemberRecord, MemberState, NodeSession, NodeSessions, root::shared_names,
-    sessions::keeps_trees,
+    Control, NodeSession, NodeSessions, is_majority, root::shared_names, sessions::keeps_trees,
 };
 use enco_core::{Event, NodeId, SecretName, SessionId, SessionName};
+use std::collections::BTreeSet;
 
 /// One promise of a Space that the control plane, or a node's Sessions beside it, break.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,8 +57,19 @@ pub enum Violation {
         /// The secret's name.
         name: SecretName,
     },
-    /// The Space is founded and no member votes, so no further command is ever decided.
-    NoVoter,
+    /// The Space is founded, and an even number of members votes, or none.
+    ///
+    /// An even number can spare no more of them than one fewer could, and with none no further
+    /// command is ever decided.
+    EvenVoters {
+        /// Those that vote.
+        voters: BTreeSet<NodeId>,
+    },
+    /// Half of the members that vote or more only vote, so a majority need not have a full node.
+    TooManyWitnesses {
+        /// Those that vote.
+        voters: BTreeSet<NodeId>,
+    },
 }
 
 /// Every promise the control plane and this node's Sessions break.
@@ -121,11 +132,16 @@ pub fn violations(control: &Control, node: NodeId, sessions: &NodeSessions) -> V
             None | Some(_) => {}
         }
     }
-    let votes = |record: &MemberRecord| record.state == MemberState::Voting;
-    if control.is_founded() && !control.member_records().any(votes) {
-        found.push(Violation::NoVoter);
+    let (voters, full_nodes) = (control.voters(), control.full_nodes());
+    if control.is_founded() {
+        if !is_majority(full_nodes.intersection(&voters).count(), &voters) {
+            let voters = voters.clone();
+            found.push(Violation::TooManyWitnesses { voters });
+        }
+        if voters.len().is_multiple_of(2) {
+            found.push(Violation::EvenVoters { voters });
+        }
     }
-    let full_nodes = control.full_nodes();
     for secret in control.secrets() {
         if secret
             .sealed

@@ -135,9 +135,7 @@ async fn a_replica_that_fails_to_apply_a_command_has_stopped_when_the_command_re
         };
         assert!(reason.contains("registration unavailable"), "{reason}");
         // It has stopped by now: the store says why, and it takes nothing more.
-        let Some(enco_kernel::Unavailable::Stopped { reason }) =
-            store.space().unavailable().unwrap()
-        else {
+        let Some(enco_kernel::Unavailable::Stopped { reason }) = store.space().unavailable() else {
             panic!("the control plane did not stop");
         };
         assert!(reason.contains("registration unavailable"), "{reason}");

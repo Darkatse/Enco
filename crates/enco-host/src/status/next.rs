@@ -7,7 +7,7 @@ use enco_core::{
     IntentPath, NodeName, PluginName, ProfileName, RegistrationId, RegistrationRef, RelayUrl,
     Scope, SecretName,
 };
-use enco_kernel::Unavailable;
+use enco_kernel::{Missing, MissingNode, Unavailable};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -243,17 +243,27 @@ pub enum OwnerAction {
     },
     /// Look into a failure of the host itself, which the Agent cannot repair.
     HostFault,
-    /// Bring this node back into contact with another node, such as the one that leads the
-    /// control plane; the status lists how the link stands with it.
+    /// Bring this node back into contact with another node; the status lists how the link stands
+    /// with it.
     Reconnect {
         /// The node to reconnect with.
         node: NodeName,
     },
-    /// Run Enco builds of one Space version on this node and the node that leads, which now
-    /// speak different ones and do not connect.
+    /// Bring this node back into contact with enough of several nodes that it misses.
+    ReconnectEnough {
+        /// The nodes it misses.
+        nodes: Vec<NodeName>,
+    },
+    /// Run Enco builds of one Space version on this node and another one, which now speak different
+    /// ones and do not connect.
     SameSpaceVersion {
         /// The node to agree on a version with.
         node: NodeName,
+    },
+    /// Declare an address or a relay on one of these nodes, so that they reach one another.
+    MakeReachable {
+        /// The nodes, any one of which will do.
+        nodes: Vec<NodeName>,
     },
     /// Restart Enco on another node, where the control plane has stopped.
     RestartNode {
@@ -267,18 +277,32 @@ pub enum OwnerAction {
     },
 }
 
-/// What the owner does about a control plane that takes no command from this node: restart a
-/// stopped replica, or bring this node back into contact with its leader.
-pub(crate) fn control_plane_action(unavailable: &Unavailable) -> OwnerAction {
-    match unavailable {
-        Unavailable::Stopped { .. } => OwnerAction::Restart,
-        Unavailable::Unreached { leader } => OwnerAction::Reconnect {
-            node: leader.clone(),
-        },
-        Unavailable::SpaceVersion { leader, .. } => OwnerAction::SameSpaceVersion {
-            node: leader.clone(),
-        },
-    }
+/// What the owner does about a control plane that takes no command from this node: restart its
+/// stopped replica, or bring back the nodes it misses.
+pub(crate) fn control_plane_steps(unavailable: &Unavailable) -> Vec<Step> {
+    let missing = match unavailable {
+        Unavailable::Stopped { .. } => return vec![Step::AskOwner(OwnerAction::Restart)],
+        Unavailable::OutOfReach { missing } => missing,
+    };
+    let apart = missing
+        .iter()
+        .filter(|missing| missing.why == Missing::NotConnected);
+    let apart: Vec<_> = apart.map(|missing| missing.node.clone()).collect();
+    let reconnect = match apart.as_slice() {
+        [] => None,
+        [node] => Some(OwnerAction::Reconnect { node: node.clone() }),
+        _ => Some(OwnerAction::ReconnectEnough { nodes: apart }),
+    };
+    let others = missing.iter().filter_map(|MissingNode { node, why }| {
+        let node = node.clone();
+        match why {
+            Missing::NotConnected => None,
+            Missing::SpaceVersion { .. } => Some(OwnerAction::SameSpaceVersion { node }),
+            Missing::Stopped { .. } => Some(OwnerAction::RestartNode { node }),
+        }
+    });
+    let actions = reconnect.into_iter().chain(others);
+    actions.map(Step::AskOwner).collect()
 }
 
 impl CallStep {

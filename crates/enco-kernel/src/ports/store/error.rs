@@ -136,14 +136,23 @@ pub enum ControlError {
     /// The control plane takes no command from this node now: nothing happened.
     #[error(transparent)]
     Unavailable(#[from] Unavailable),
-    /// The member that leads the control plane was handed the command and took nothing, so
-    /// nothing happened. The failure is that member's: this node's store is whole.
-    #[error("`{leader}`, which leads the control plane, took nothing: {cause}")]
-    LeaderTookNothing {
-        /// The member that leads.
-        leader: NodeName,
+    /// The member that was to record the command took nothing, so nothing happened. The failure is
+    /// that member's: this node's store is whole.
+    #[error("`{node}` was to record this and took nothing: {cause}")]
+    TookNothing {
+        /// The member, where the failure is to be looked into.
+        node: NodeName,
         /// Why it took nothing.
         cause: NotTaken,
+    },
+    /// No member took the command in time, though this node reaches as many as it takes: nothing
+    /// happened.
+    #[error(
+        "no node took this within {seconds} seconds, so nothing happened; the nodes that vote may be out of contact with one another"
+    )]
+    Unclaimed {
+        /// How long this node tried.
+        seconds: u64,
     },
     /// The control plane took the command, or may have, and no decision reached this node.
     ///
@@ -163,7 +172,9 @@ impl ControlError {
     /// What is known to have happened to the command.
     pub fn effect(&self) -> CommandEffect {
         match self {
-            Self::Unavailable(_) | Self::LeaderTookNothing { .. } => CommandEffect::Nothing,
+            Self::Unavailable(_) | Self::TookNothing { .. } | Self::Unclaimed { .. } => {
+                CommandEffect::Nothing
+            }
             Self::DecisionUnknown { .. } => CommandEffect::Unknown,
         }
     }
@@ -187,18 +198,11 @@ impl SubmitError {
     }
 }
 
-/// Why the member that leads the control plane took nothing of a command handed to it.
+/// Why a member took nothing of a command it was handed to record.
 ///
 /// Its text speaks of that member, so whoever shows it names the member first.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NotTaken {
-    /// Its replica of the control plane stopped after a failure; it takes nothing until its
-    /// host restarts.
-    #[error("its control plane has stopped: {reason}")]
-    Stopped {
-        /// Why it stopped.
-        reason: String,
-    },
     /// A fault of its store kept it from taking the command.
     #[error("{reason}")]
     Failed {

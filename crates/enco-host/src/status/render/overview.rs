@@ -28,18 +28,13 @@ pub struct Waiting {
 impl NodeOverview {
     /// The build, then one line per situation in `execution` and in whether the control plane
     /// takes this node's commands, each pointing to `enco status`.
-    ///
-    /// Fails only for a fault of the store: a node that neither leads nor knows which member does.
-    pub(crate) fn lines(
-        &self,
-        execution: &enco_kernel::Status,
-    ) -> Result<Vec<String>, enco_kernel::StoreError> {
+    pub(crate) fn lines(&self, execution: &enco_kernel::Status) -> Vec<String> {
         let build = format!("Enco {} ({})", self.build.version, self.build.revision);
-        let unavailable = self.store.space().unavailable()?;
+        let unavailable = self.store.space().unavailable();
         let situations = execution_situations(execution, unavailable.as_ref())
             .into_iter()
             .map(|situation| format!("{}; run enco status for details.", line(&situation)));
-        Ok(std::iter::once(build).chain(situations).collect())
+        std::iter::once(build).chain(situations).collect()
     }
 
     /// Where `session` is, which another node holds, in the words of the status.
@@ -158,16 +153,7 @@ fn line(situation: &ExecutionSituation<'_>) -> String {
         ExecutionSituation::SafeMode => "Safe mode is on".into(),
         ExecutionSituation::ControlPlaneUnavailable { unavailable, .. } => match unavailable {
             Unavailable::Stopped { reason } => format!("The control plane stopped: {reason}"),
-            Unavailable::Unreached { leader } => format!(
-                "The control plane is out of reach: this node is not connected with {leader}, which leads it"
-            ),
-            Unavailable::SpaceVersion {
-                leader,
-                ours,
-                theirs,
-            } => format!(
-                "The control plane is out of reach: {leader} speaks Space version {theirs}, and this node speaks {ours}"
-            ),
+            Unavailable::OutOfReach { .. } => super::capitalized(&unavailable.to_string()),
         },
         ExecutionSituation::SchedulerStopped { reason } => {
             format!("The Scheduler stopped: {reason}")

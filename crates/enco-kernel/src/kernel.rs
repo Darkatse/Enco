@@ -12,7 +12,7 @@ pub use overview::{
 pub use takeover::Takeover;
 
 use crate::{
-    phrase::names,
+    phrase::name_list,
     reach::read_back,
     session::{HeldTrees, SessionDeps, lock},
     snapshot::{Handler, Snapshot},
@@ -191,7 +191,7 @@ pub enum KernelError {
             NotFullNode::Unknown => format!("the Space has no node named `{node}`"),
             NotFullNode::Witness => format!("`{node}` only votes, so no Session can go there"),
         },
-        names(.full_nodes.iter().map(|node| node.as_str()))
+        name_list(.full_nodes)
     )]
     NotFullNode {
         /// The name given.

@@ -7,7 +7,7 @@ use crate::{
     channel::ChannelState,
     clock::local_time,
     development::{InstructionsUnit, PluginUnit},
-    link::LinkState,
+    link::{LinkState, is_connected},
     status::{CallStep, Status, Step},
 };
 use enco_core::{
@@ -294,7 +294,7 @@ fn activity(actor: &ActorState) -> String {
 
 /// Whether this node is connected with the one that holds `session`, another than this.
 pub(super) fn connected(session: &SessionRecord, links: &BTreeMap<NodeId, LinkState>) -> bool {
-    links.get(&session.binding.node) == Some(&LinkState::Connected)
+    is_connected(links, session.binding.node)
 }
 
 /// Where `session` is, which another node holds, and how far this node's copy goes once no more

@@ -35,6 +35,7 @@ impl FullNodeCommand {
         match self {
             Self::Secrets { output }
             | Self::RemoveNode { output, .. }
+            | Self::SetVoters { output, .. }
             | Self::Apply { output, .. }
             | Self::History { output, .. }
             | Self::Rewind { output, .. }

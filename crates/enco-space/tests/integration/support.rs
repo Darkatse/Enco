@@ -109,6 +109,12 @@ pub fn relay(url: &str) -> Relay {
     }
 }
 
+/// A command numbered `number` naming `voters` as those that vote.
+pub fn set_voters(number: u32, voters: &[u32]) -> Command {
+    let voters = voters.iter().map(|voter| id(*voter)).collect();
+    command(number, CommandBody::SetVoters { voters })
+}
+
 /// A command numbered `number` having `node` declare `addresses`, `relay` and `uptime` of itself.
 pub fn update_member(
     number: u32,

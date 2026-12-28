@@ -11,13 +11,13 @@ use super::{
     session_exchange::{HoldQuestion, TreeProfiles},
     sessions, tree_commits,
 };
-use crate::link::LinkState;
+use crate::link::is_connected;
 use enco_core::{
     ArrivalCause, CommandId, Epoch, HolderChangeCause, NodeId, RoamFailure, RoamObstacle, SessionId,
 };
 use enco_kernel::{
-    Arrival, BeforeTakeover, ControlError, HolderChangeOutcome, SessionArchived, SubmitError,
-    Unavailable,
+    Arrival, BeforeTakeover, ControlError, HolderChangeOutcome, Missing, MissingNode,
+    SessionArchived, SubmitError, Unavailable,
 };
 use enco_space::{ChangeHolderRejection, CommandBody};
 use rusqlite::Connection;
@@ -107,7 +107,7 @@ async fn before_takeover(
             return Ok(BeforeTakeover::Here);
         }
         let holder = members::holder(connection, binding.node)?;
-        if links.get(&binding.node) == Some(&LinkState::Connected) {
+        if is_connected(&links, binding.node) {
             return Ok(BeforeTakeover::Connected(holder.name));
         }
         Ok(BeforeTakeover::Ready {
@@ -204,13 +204,13 @@ pub(super) async fn obstacle(
     profiles: TreeProfiles,
 ) -> Result<Option<RoamObstacle>, StoreError> {
     let links = store.space.links();
-    if let Some(unavailable) = store.space.unavailable_with(&links)? {
-        return Ok(Some(obstacle_of(unavailable)));
+    if let Some(unavailable) = store.space.unavailable_with(&links) {
+        return Ok(Some(obstacle_of(&unavailable)));
     }
     if !store.space.exchange.is_full_node(to) {
         return Ok(Some(RoamObstacle::NotMember));
     }
-    if links.get(&to) != Some(&LinkState::Connected) {
+    if !is_connected(&links, to) {
         return Ok(Some(RoamObstacle::NotConnected));
     }
     let question = HoldQuestion { root, profiles };
@@ -241,7 +241,7 @@ pub(super) async fn change_holder(
     let space = &store.space;
     let decided = space.decide_as(command, body, control::change_holder_decision);
     match decided.await {
-        Ok(decision) => outcome(store, decision),
+        Ok(decision) => outcome(decision),
         Err(SubmitError::Store(error)) => Err(error),
         Err(SubmitError::Control(error)) => match certainly_undecided(error) {
             Some(failure) => Ok(HolderChangeOutcome::Unchanged(failure)),
@@ -263,7 +263,7 @@ pub(super) async fn withdraw(
         let space = &store.space;
         let decided = space.decide_as(command, body, control::change_holder_decision);
         match decided.await {
-            Ok(decision) => return outcome(store, decision),
+            Ok(decision) => return outcome(decision),
             Err(SubmitError::Store(error)) => return Err(error),
             Err(SubmitError::Control(error)) => {
                 tracing::debug!(%error, "what became of a tree is not known yet");
@@ -275,7 +275,6 @@ pub(super) async fn withdraw(
 
 /// What `decision` on a change of holder made of the tree; none is one withdrawn first.
 fn outcome(
-    store: &FullNodeStore,
     decision: Option<Result<(), ChangeHolderRejection>>,
 ) -> Result<HolderChangeOutcome, StoreError> {
     let failure = match decision {
@@ -295,13 +294,8 @@ fn outcome(
                 "the tree this node holds was not given to another: {rejected:?}"
             )));
         }
-        // It was withdrawn because no decision came from the node that leads.
-        None => match store.space.leader()? {
-            Some(leader) => RoamObstacle::LeaderNotConnected { leader }.into(),
-            None => RoamFailure::NotRecorded {
-                leader: store.member().name.clone(),
-            },
-        },
+        // It was withdrawn because no decision on it came in time.
+        None => RoamFailure::NotRecorded,
     };
     Ok(HolderChangeOutcome::Unchanged(failure))
 }
@@ -309,19 +303,28 @@ fn outcome(
 /// What kept the control plane from a command that it certainly did not take; none when it may
 /// have.
 fn certainly_undecided(error: ControlError) -> Option<RoamFailure> {
+    let has_stopped = |missing: &MissingNode| matches!(missing.why, Missing::Stopped { .. });
     Some(match error {
-        ControlError::Unavailable(unavailable) => obstacle_of(unavailable).into(),
-        ControlError::LeaderTookNothing { leader, .. } => RoamFailure::NotRecorded { leader },
+        // A node that answered that it has stopped is connected, so it is not out of reach.
+        ControlError::Unavailable(Unavailable::OutOfReach { missing })
+            if missing.iter().any(has_stopped) =>
+        {
+            RoamFailure::NotRecorded
+        }
+        ControlError::Unavailable(unavailable) => obstacle_of(&unavailable).into(),
+        ControlError::TookNothing { .. } | ControlError::Unclaimed { .. } => {
+            RoamFailure::NotRecorded
+        }
         ControlError::DecisionUnknown { .. } => return None,
     })
 }
 
 /// Why no tree leaves a node whose commands the control plane does not take.
-fn obstacle_of(unavailable: Unavailable) -> RoamObstacle {
+fn obstacle_of(unavailable: &Unavailable) -> RoamObstacle {
     match unavailable {
         Unavailable::Stopped { .. } => RoamObstacle::ControlPlaneStopped,
-        Unavailable::Unreached { leader } | Unavailable::SpaceVersion { leader, .. } => {
-            RoamObstacle::LeaderNotConnected { leader }
-        }
+        Unavailable::OutOfReach { missing } => RoamObstacle::ControlPlaneOutOfReach {
+            nodes: missing.iter().map(|missing| missing.node.clone()).collect(),
+        },
     }
 }

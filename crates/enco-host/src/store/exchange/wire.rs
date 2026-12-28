@@ -1,9 +1,10 @@
 //! How a request between members is laid out: one byte for its kind, then its body.
 //!
-//! The kinds are a log append, a handed command, a put and a get of content, a request for the
-//! node's report, and a question about Sessions. Puts and gets are laid out here, content as raw
-//! bytes after a short header, never inside JSON; every other body is laid out by whoever answers
-//! it. The layout is part of what a Space version covers.
+//! The kinds are a log append, a question to the replica, a put and a get of content, a request for
+//! the node's report or for the newest records it has seen of the Space's nodes, and a question
+//! about Sessions. Puts and gets are laid out here, content as raw bytes after a short header,
+//! never inside JSON; every other body is laid out by whoever answers it. The layout is part of
+//! what a Space version covers.
 use crate::{
     link::MESSAGE_MAX_BYTES,
     store::content::{CONTENT_MAX_BYTES, Content},
@@ -11,10 +12,10 @@ use crate::{
 use enco_core::CommandId;
 use enco_kernel::ContentKind;
 
-/// The first byte of a log append from the leader, which the replica's own body follows.
+/// The first byte of a log append, which the replica's own body follows.
 pub(super) const APPEND: u8 = 0;
-/// The first byte of a command handed to the leader, which the replica's own body follows.
-pub(super) const SUBMIT: u8 = 1;
+/// The first byte of a question to the replica, which the replica's own body follows.
+pub(super) const REPLICA: u8 = 1;
 /// The first byte of a put: the content's kind, the command's identity, then the content.
 pub(super) const PUT: u8 = 2;
 /// The first byte of a get: the content's kind, its address, then where to start in it.
@@ -23,6 +24,8 @@ pub(super) const GET: u8 = 3;
 pub(super) const REPORT: u8 = 4;
 /// The first byte of a question about Sessions, which the body of whoever takes those follows.
 pub(super) const SESSIONS: u8 = 5;
+/// The one byte of a request for the records of the Space's nodes.
+pub(super) const NODES: u8 = 6;
 
 /// The most bytes the body of a request takes: a message holds its kind byte and its body.
 pub(in crate::store) const BODY_MAX_BYTES: usize = MESSAGE_MAX_BYTES - 1;
@@ -61,10 +64,10 @@ const _: () = assert!(CONTENT_MAX_BYTES <= SEGMENT_MAX_BYTES);
 /// A request a member sent, decoded; borrowed from its bytes.
 #[derive(Debug)]
 pub(super) enum Request<'a> {
-    /// Log entries from the leader, whose body this node's replica reads.
+    /// Log entries, whose body this node's replica reads.
     Append(&'a [u8]),
-    /// A command handed to this node to be decided, whose body this node's replica reads.
-    Submit(&'a [u8]),
+    /// A question to this node's replica, whose body it reads.
+    Replica(&'a [u8]),
     /// Content brought for a command, to be stored under its address.
     Put {
         /// The command that names the content.
@@ -85,6 +88,8 @@ pub(super) enum Request<'a> {
     Report,
     /// A question about Sessions, whose body whoever takes those reads.
     Sessions(&'a [u8]),
+    /// A request for the newest records this node has seen of the Space's nodes.
+    Nodes,
 }
 
 /// What a member answers to a get, with `T` for what it gives of the content.
@@ -112,9 +117,9 @@ pub(super) fn encode_append(body: &[u8]) -> Vec<u8> {
     request(APPEND, body)
 }
 
-/// The handed command `body` as the bytes the link carries.
-pub(super) fn encode_submit(body: &[u8]) -> Vec<u8> {
-    request(SUBMIT, body)
+/// The question `body` to a replica as the bytes the link carries.
+pub(super) fn encode_replica(body: &[u8]) -> Vec<u8> {
+    request(REPLICA, body)
 }
 
 /// A put of the `bytes` of content of `kind` for `command`, as the bytes the link carries.
@@ -179,6 +184,12 @@ pub(super) fn encode_report() -> Vec<u8> {
     vec![REPORT]
 }
 
+/// A request for the newest records a member has seen of the Space's nodes, as the bytes the link
+/// carries.
+pub(super) fn encode_nodes() -> Vec<u8> {
+    vec![NODES]
+}
+
 /// The question about Sessions `body` as the bytes the link carries.
 pub(super) fn encode_sessions(body: &[u8]) -> Vec<u8> {
     request(SESSIONS, body)
@@ -189,7 +200,7 @@ pub(super) fn decode(request: &[u8]) -> Result<Request<'_>, String> {
     let (&kind, body) = request.split_first().ok_or("the request is empty")?;
     match kind {
         APPEND => Ok(Request::Append(body)),
-        SUBMIT => Ok(Request::Submit(body)),
+        REPLICA => Ok(Request::Replica(body)),
         PUT => {
             let (&kind, body) = body.split_first().ok_or("the put has no kind")?;
             let (command, bytes) = body
@@ -218,8 +229,9 @@ pub(super) fn decode(request: &[u8]) -> Result<Request<'_>, String> {
             })
         }
         REPORT if body.is_empty() => Ok(Request::Report),
-        REPORT => Err(format!(
-            "a request for a report carries nothing more, and this one {} bytes",
+        NODES if body.is_empty() => Ok(Request::Nodes),
+        REPORT | NODES => Err(format!(
+            "a request of kind {kind} carries nothing more, and this one {} bytes",
             body.len()
         )),
         SESSIONS => Ok(Request::Sessions(body)),

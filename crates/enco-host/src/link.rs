@@ -226,6 +226,11 @@ pub enum LinkState {
     Apart(Apart),
 }
 
+/// Whether `links`, how a node stands with the other members, hold a connection with `node`.
+pub(crate) fn is_connected(links: &BTreeMap<NodeId, LinkState>, node: NodeId) -> bool {
+    links.get(&node) == Some(&LinkState::Connected)
+}
+
 impl From<Apart> for LinkState {
     fn from(apart: Apart) -> Self {
         Self::Apart(apart)

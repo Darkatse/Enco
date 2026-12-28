@@ -74,6 +74,13 @@ pub enum ControlWrite {
         /// What it declared.
         uptime: Uptime,
     },
+    /// Whether a member votes from now on.
+    Vote {
+        /// The member whose record changes.
+        node: NodeId,
+        /// Whether it votes.
+        votes: bool,
+    },
     /// A new entry of the root directory, not archived, held by the node it was created to run on.
     Root(Root),
     /// The next hold of a listed root's tree.
@@ -147,6 +154,11 @@ impl Control {
             .as_ref()
             .map(Founded::full_nodes)
             .unwrap_or_default()
+    }
+
+    /// The members that are to vote on the order of commands; none before the Space is founded.
+    pub fn voters(&self) -> BTreeSet<NodeId> {
+        self.space.as_ref().map(Founded::voters).unwrap_or_default()
     }
 
     /// The record of every node that is or was a member, in node-identity order; none before the
@@ -324,6 +336,7 @@ impl Founded {
             } => {
                 Decided::UpdateMember(self.update_member(*node, addresses.as_ref(), relay, *uptime))
             }
+            CommandBody::SetVoters { voters } => Decided::SetVoters(self.set_voters(voters)),
             CommandBody::SetSecret { name, sealed } => {
                 Decided::SetSecret(self.set_secret(name, sealed))
             }

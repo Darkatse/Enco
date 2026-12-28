@@ -1,10 +1,10 @@
 //! What this node and the other members of the Space say to one another over the link.
 //!
-//! `Exchange` is its one owner in the store: it holds the link and the published nodes, sends this
-//! node's requests and answers theirs. The replica takes the log in the order it arrived, and no
-//! other request waits for it; content counts only once it matches its address. It is the same on
-//! every member: what a member asks about this node or about Sessions goes to whoever takes such
-//! questions here.
+//! `Exchange` is its one owner in the store: it holds the link, sends this node's requests and
+//! answers theirs. Who the members are, it has from what the store publishes. The replica takes the
+//! log in the order it arrived, and no other request waits for it; content counts only once it
+//! matches its address. It is the same on every member: what a member asks about this node or about
+//! Sessions goes to whoever takes such questions here.
 mod content;
 mod inbound;
 mod members;
@@ -13,7 +13,7 @@ mod taker;
 mod tests;
 mod wire;
 
-use super::{KnownNodes, StoreError, content::Contents};
+use super::{KnownNodes, StoreError, consensus::Published, content::Contents};
 use crate::link::{Link, LinkState, RelayState, Unreached, Unserved};
 pub(super) use content::ObtainError;
 use enco_core::{Member, NodeId};
@@ -22,10 +22,7 @@ pub(super) use members::ASK_AGAIN_PAUSE;
 use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 pub(super) use taker::Taker;
 pub(crate) use taker::{Questions, encoded};
-use tokio::{
-    sync::{mpsc, watch},
-    task::JoinSet,
-};
+use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 pub(super) use wire::encode_get_answer;
@@ -36,7 +33,7 @@ pub(super) use wire::{BODY_MAX_BYTES, GetAnswer};
 pub(super) struct Exchange {
     link: Arc<dyn Link>,
     this_node: NodeId,
-    nodes: watch::Receiver<Arc<KnownNodes>>,
+    published: Published,
     contents: Arc<Contents>,
     /// Who gives the members this node's report.
     reports: Taker<()>,
@@ -78,19 +75,19 @@ impl Drop for Serving {
 }
 
 impl Exchange {
-    /// The exchange of `this_node` with the other members among `nodes` over `link`.
+    /// The exchange of `this_node` with the other members `published` tells of, over `link`.
     ///
     /// Content is read from `contents`, and what is fetched is stored there.
     pub(super) fn new(
         link: Arc<dyn Link>,
         this_node: NodeId,
-        nodes: watch::Receiver<Arc<KnownNodes>>,
+        published: Published,
         contents: Arc<Contents>,
     ) -> Arc<Self> {
         Arc::new(Self {
             link,
             this_node,
-            nodes,
+            published,
             contents,
             reports: Taker::default(),
             sessions: Taker::default(),
@@ -100,31 +97,32 @@ impl Exchange {
     /// Answer what the other members ask this node from now on, until [`Serving::stop`] or until
     /// the link takes no more.
     ///
-    /// Log appends go to `on_append` one at a time, in the order they arrived. Handed commands go
-    /// to `on_submit`, and puts and gets of content are answered here, each on its own, so that
-    /// none waits for another. Every other question goes to whoever takes its kind. A request that
-    /// does not decode, or that its handler answers with none, goes unanswered: its sender finds no
-    /// answer. An answer that panics loses only itself, and [`Serving::stop`] reports the first
-    /// such panic.
+    /// Log appends go to `on_append` one at a time, in the order they arrived. Every other question
+    /// to the replica goes to `on_question`; puts and gets of content, and requests for the newest
+    /// records this node has seen of the Space's nodes, are answered here. Each of these is
+    /// answered on its own, so that none waits for another. What is left goes to whoever takes its
+    /// kind. A request that does not decode, or that its handler answers with none, goes
+    /// unanswered: its sender finds no answer. An answer that panics loses only itself, and
+    /// [`Serving::stop`] reports the first such panic.
     ///
     /// `on_removed` runs once a member says that this node was removed from the Space.
-    pub(super) fn serve<A, S, FA, FS>(
+    pub(super) fn serve<A, Q, FA, FQ>(
         self: &Arc<Self>,
         on_append: A,
-        on_submit: S,
+        on_question: Q,
         on_removed: impl Future<Output = ()> + Send + 'static,
     ) -> Serving
     where
         A: Fn(Vec<u8>) -> FA + Send + Sync + 'static,
-        S: Fn(Vec<u8>) -> FS + Send + Sync + 'static,
+        Q: Fn(Vec<u8>) -> FQ + Send + Sync + 'static,
         FA: Future<Output = Option<Vec<u8>>> + Send + 'static,
-        FS: Future<Output = Option<Vec<u8>>> + Send + 'static,
+        FQ: Future<Output = Option<Vec<u8>>> + Send + 'static,
     {
         let (appends, queued) = mpsc::unbounded_channel();
         let inbound = Inbound {
             exchange: Arc::clone(self),
             appends,
-            on_submit,
+            on_question,
         };
         let stop = CancellationToken::new();
         let mut tasks = JoinSet::new();
@@ -151,15 +149,19 @@ impl Exchange {
         self.link.request(member, wire::encode_append(body)).await
     }
 
-    /// Hand `member` the command `body`, and its answer.
+    /// The answer of `member`'s replica to the question `body`.
     ///
     /// Fails as [`Link::request`] does: with [`Unreached::Apart`] when nothing was sent.
-    pub(super) async fn submit(&self, member: NodeId, body: &[u8]) -> Result<Vec<u8>, Unreached> {
-        self.link.request(member, wire::encode_submit(body)).await
+    pub(super) async fn ask_replica(
+        &self,
+        member: NodeId,
+        body: &[u8],
+    ) -> Result<Vec<u8>, Unreached> {
+        self.link.request(member, wire::encode_replica(body)).await
     }
 
     /// How this node's link stands with each other member it knows right now.
-    pub(super) fn states(&self) -> BTreeMap<NodeId, LinkState> {
+    pub(super) fn links(&self) -> BTreeMap<NodeId, LinkState> {
         self.link.states()
     }
 
@@ -209,19 +211,50 @@ impl Exchange {
         BTreeMap<NodeId, Option<Vec<u8>>>,
     ) {
         let links = self.link.states();
+        let answers = self.ask_each(&links, wire::encode_report(), wait).await;
+        let reports = answers.map(|(node, answer)| (node, answer.and_then(taker::taken)));
+        let reports = reports.collect();
+        (links, reports)
+    }
+
+    /// The newest records that each member this node is connected with has seen of the Space's
+    /// nodes.
+    ///
+    /// They are asked all at once. One that gives none within `wait`, or none this node reads, is
+    /// left out.
+    pub(super) async fn ask_newest_nodes(&self, wait: Duration) -> Vec<KnownNodes> {
+        let links = self.link.states();
+        let answers = self.ask_each(&links, wire::encode_nodes(), wait).await;
+        let read = |(member, answer): (NodeId, Option<Vec<u8>>)| {
+            let nodes = serde_json::from_slice(&answer?);
+            nodes
+                .inspect_err(|error| {
+                    tracing::error!(%error, %member, "the records a member gave are not ones this node reads");
+                })
+                .ok()
+        };
+        answers.filter_map(read).collect()
+    }
+
+    /// What each member that `links` have as connected answers to `request`, all asked at once,
+    /// each for at most `wait`; none for one that gives no answer in time.
+    async fn ask_each(
+        &self,
+        links: &BTreeMap<NodeId, LinkState>,
+        request: Vec<u8>,
+        wait: Duration,
+    ) -> impl Iterator<Item = (NodeId, Option<Vec<u8>>)> + use<> {
         let connected = links
             .iter()
             .filter(|(_, state)| **state == LinkState::Connected);
-        let asked = connected.map(|(&node, _)| async move {
-            let request = self.link.request(node, wire::encode_report());
-            let bytes = match tokio::time::timeout(wait, request).await {
-                Ok(Ok(answer)) => taker::taken(answer),
-                Ok(Err(_)) | Err(_) => None,
-            };
-            (node, bytes)
+        let asked = connected.map(|(&node, _)| {
+            let answer = self.link.request(node, request.clone());
+            async move {
+                let answer = tokio::time::timeout(wait, answer).await;
+                (node, answer.ok().and_then(Result::ok))
+            }
         });
-        let reports = futures_util::future::join_all(asked).await;
-        (links, reports.into_iter().collect())
+        futures_util::future::join_all(asked).await.into_iter()
     }
 }
 

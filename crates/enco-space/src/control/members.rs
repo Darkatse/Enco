@@ -3,7 +3,7 @@
 use super::{ControlWrite, Founded};
 use crate::{
     JoinRejection, Joined, MemberRecord, MemberState, Outcome, RelayChange, Removal,
-    RemoveMemberRejection, Resealed, UpdateMemberRejection,
+    RemoveMemberRejection, Resealed, SetVotersRejection, UpdateMemberRejection, is_majority,
 };
 use enco_core::{
     Addresses, DateTime, Member, NodeId, Relay, SecretName, SecretRecord, Uptime, Utc,
@@ -127,6 +127,43 @@ impl Founded {
             value: (),
             writes: reachability.into_iter().chain(uptime).collect(),
         }
+    }
+
+    pub(super) fn set_voters(&self, voters: &BTreeSet<NodeId>) -> Outcome<(), SetVotersRejection> {
+        let nodes: BTreeSet<_> = voters
+            .iter()
+            .filter(|node| !self.is_member(**node))
+            .copied()
+            .collect();
+        if !nodes.is_empty() {
+            return Outcome::Rejected(SetVotersRejection::NotMembers { nodes });
+        }
+        if voters.len().is_multiple_of(2) {
+            return Outcome::Rejected(SetVotersRejection::Even);
+        }
+        // A majority without a full node could decide commands, and no node of it could hold what
+        // a registration names.
+        if !is_majority(self.full_nodes().intersection(voters).count(), voters) {
+            return Outcome::Rejected(SetVotersRejection::TooManyWitnesses);
+        }
+        let changed = self.voters();
+        let changed = changed.symmetric_difference(voters);
+        Outcome::Accepted {
+            value: (),
+            writes: changed
+                .map(|&node| ControlWrite::Vote {
+                    node,
+                    votes: voters.contains(&node),
+                })
+                .collect(),
+        }
+    }
+
+    /// The members that are to vote.
+    pub(super) fn voters(&self) -> BTreeSet<NodeId> {
+        let votes = |record: &&MemberRecord| record.state == MemberState::Voting;
+        let voting = self.members.values().filter(votes);
+        voting.map(|record| record.member.node).collect()
     }
 
     /// The Space's members now, in node-identity order.

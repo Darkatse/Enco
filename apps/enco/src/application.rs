@@ -86,12 +86,12 @@ impl Base {
     }
 }
 
-/// This node's link to the other members of its Space, as the store lists them and goes on
-/// applying them.
+/// This node's link to the other members of its Space, by the newest records of them that the store
+/// goes on seeing.
 async fn link(paths: &Paths, store: &Opened) -> Result<IrohLink> {
     let keys = Keys::open(&paths.link_keys(), store.member())
         .context("open this node's keys for its link to the Space's other members")?;
-    IrohLink::bind(keys, SPACE_VERSION, store.nodes())
+    IrohLink::bind(keys, SPACE_VERSION, store.newest_nodes())
         .await
         .context("bind this node's link to the Space's other members")
 }

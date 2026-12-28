@@ -1,5 +1,5 @@
 //! One template per situation: a bold "path — situation" line, then one sentence per fact.
-use super::{capitalized, code, offered, path, sentence};
+use super::{capitalized, code, offered, path, sentence, voters};
 use crate::{
     development::FollowFailure,
     status::{AttentionKind, Divergence, GenerationFailure, Said, StopCause},
@@ -7,7 +7,7 @@ use crate::{
 use enco_core::{ContentHash, IntentPath, NodeName, PluginActivation, PluginCode};
 use enco_kernel::{
     Cause, DeclinedAlignment, HeldUp, HeldUpCause, MisnamedNode, MisnamedNodes, NotFullNode,
-    Unavailable, described,
+    Unavailable, described, why_missing,
 };
 
 #[expect(clippy::too_many_lines, reason = "one template per situation")]
@@ -141,23 +141,20 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
                 Unavailable::Stopped { reason } => {
                     format!("**Control plane stopped.** Cause: {reason}.")
                 }
-                Unavailable::Unreached { leader } => format!(
-                    "**Control plane out of reach.** This node does not lead it and is not connected with {}, which leads it. The Nodes list says how the link stands with it.",
-                    code(leader)
-                ),
-                Unavailable::SpaceVersion {
-                    leader,
-                    ours,
-                    theirs,
-                } => format!(
-                    "**Control plane out of reach.** {}, which leads it, speaks Space version {theirs} and this node speaks {ours}, and nodes of different versions do not connect.",
-                    code(leader)
+                Unavailable::OutOfReach { missing } => format!(
+                    "**Control plane out of reach.** {} The Nodes list says how the link stands with each node.",
+                    sentence(&why_missing(missing))
                 ),
             };
             format!(
-                "{what} Creating or archiving a root Session, registering the shared intent, setting a Space secret, saving or changing a memory, having a node join and removing a member fail meanwhile; Sessions that exist run on."
+                "{what} Creating or archiving a root Session, registering the shared intent, setting a Space secret, saving or changing a memory, having a node join, removing a member and changing who votes fail meanwhile; Sessions that exist run on."
             )
         }
+        AttentionKind::VoterIndispensable { node, others } => format!(
+            "**Nothing can be decided without {}.** {}",
+            code(node),
+            voters::indispensable(node, others)
+        ),
         AttentionKind::SchedulerStopped { reason } => {
             format!("**Scheduler stopped.** Cause: {reason}. Reminders are not delivered.")
         }

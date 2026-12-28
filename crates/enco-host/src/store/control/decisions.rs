@@ -9,8 +9,8 @@ use enco_kernel::StoreError;
 use enco_space::{
     ArchiveRootRejection, Archived, ChangeHolderRejection, CreateRootRejection, Decision,
     ForgetMemoryRejection, JoinRejection, Joined, RegisterRejection, RemoveMemberRejection,
-    RemoveSecretRejection, SaveMemoryRejection, SetSecretRejection, UpdateMemberRejection,
-    UpdateMemoryRejection,
+    RemoveSecretRejection, SaveMemoryRejection, SetSecretRejection, SetVotersRejection,
+    UpdateMemberRejection, UpdateMemoryRejection,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -168,6 +168,17 @@ pub(in crate::store) fn update_member_decision(
 ) -> Result<Result<(), UpdateMemberRejection>, StoreError> {
     applied_decision(connection, command, |decision| match decision {
         Decision::UpdateMember(result) => Ok(result),
+        other => Err(other),
+    })
+}
+
+/// How the `SetVoters` command `command` was decided; fails as [`applied_decision`] says.
+pub(in crate::store) fn set_voters_decision(
+    connection: &Connection,
+    command: CommandId,
+) -> Result<Result<(), SetVotersRejection>, StoreError> {
+    applied_decision(connection, command, |decision| match decision {
+        Decision::SetVoters(result) => Ok(result),
         other => Err(other),
     })
 }

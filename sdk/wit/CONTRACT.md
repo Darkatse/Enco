@@ -1091,9 +1091,9 @@ Why the Session did not get to another node; `from` and `to` are those of the
 | `not-connected` | `_` | `from` was not connected with `to`. |
 | `no-reply-model` | `unusable-profile` | `to` can use none of the reply models of a profile that this Session or one under it uses. |
 | `copy-stopped` | `_` | The copy of the history that `to` keeps has stopped, until Enco restarts there. |
-| `leader-not-connected` | `string` | `from` was not connected with the node named here, which records where each Session is. |
+| `control-plane-out-of-reach` | `list<string>` | `from` was not connected with the nodes named here, which help keep track of where each Session is. |
 | `control-plane-stopped` | `_` | `from` had stopped taking part in recording where each Session is, until Enco restarts there. |
-| `not-recorded` | `string` | The node named here, which records where each Session is, could not record the change. |
+| `not-recorded` | `_` | The Space did not record in time that the Session was leaving. |
 | `copy-incomplete` | `_` | The copy of the history that `to` keeps was not complete in time; it goes on receiving the rest. |
 | `restarted` | `_` | Enco restarted on `from` before the Session left. |
 

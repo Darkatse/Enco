@@ -25,6 +25,8 @@ pub(super) struct Script {
     plugins: Vec<(PluginId, PluginName)>,
     /// The members the script never asks to remove.
     pub kept: BTreeSet<NodeId>,
+    /// Whether the script names those that vote, now and then.
+    pub names_voters: bool,
     /// The content the registrations drawn so far name, in the order it was drawn: what their
     /// proposer holds.
     pub content: Vec<(ContentKind, Vec<u8>)>,
@@ -38,6 +40,7 @@ impl Script {
             node,
             plugins: Vec::new(),
             kept: BTreeSet::new(),
+            names_voters: true,
             content: Vec::new(),
         };
         let plugins = ["first", "second"].map(|name| (script.id(), name.parse().unwrap()));
@@ -113,7 +116,7 @@ impl Script {
             .roots()
             .map(|record| record.root.id())
             .collect();
-        match self.rng.random_range(0..30) {
+        match self.rng.random_range(0..31) {
             0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
                 root: self.root(&listed),
@@ -144,6 +147,7 @@ impl Script {
             },
             21..=24 => self.change_holder(model),
             25..=27 => self.memory(model),
+            29 if self.names_voters => self.set_voters(model),
             _ => CommandBody::Withdraw,
         }
     }

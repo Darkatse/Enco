@@ -7,10 +7,13 @@ use crate::{
     link::{LinkState, RelayState, Unserved},
     store::SpaceStore,
 };
-use enco_core::{Machine, Member, NodeId};
-use enco_kernel::{ControlPlane, StoreError, Unavailable};
+use enco_core::{Machine, Member, NodeId, RegistrationId};
+use enco_kernel::{RemovedNode, StoreError, Unavailable};
 use serde::Serialize;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 /// The host that runs, which stays the same until it stops.
 #[derive(Debug, Clone, Serialize)]
@@ -24,14 +27,24 @@ pub struct Host {
     pub machine: Machine,
 }
 
-/// The Space as this node sees it now: the control plane it has applied, and how it stands with the
-/// other members.
+/// The Space as this node sees it now: its nodes and how this one stands with them, and what the
+/// control plane has decided.
+///
+/// The nodes are as the newest records this node has seen have them, which its link goes by. A node
+/// that missed some of the log may have them from another member before it has applied as much.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SpaceView {
     /// This node's identity.
     pub this_node: NodeId,
-    /// The Space's control plane as this node has applied it.
-    pub control_plane: ControlPlane,
+    /// The Space's members, in node-identity order.
+    pub members: Vec<Member>,
+    /// The members that are to vote on what the control plane decides, as the owner named them.
+    pub voters: BTreeSet<NodeId>,
+    /// Whether the change to these voters is still under way: until it is complete, those that
+    /// voted before are needed as well.
+    pub voters_changing: bool,
+    /// What the control plane has decided besides, as this node has applied it.
+    pub control_plane: ControlPlaneView,
     /// How this node's link stands with each other member it knows.
     pub links: BTreeMap<NodeId, LinkState>,
     /// How this node stands with the relay each member's record declares, by the member that
@@ -46,6 +59,17 @@ pub struct SpaceView {
     unavailable: Option<Unavailable>,
 }
 
+/// What the Space's control plane has decided, besides who the Space's nodes are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ControlPlaneView {
+    /// The Space's version.
+    pub space: u32,
+    /// The latest registration accepted; none before the first.
+    pub registration: Option<RegistrationId>,
+    /// The nodes that were removed from the Space, in node-identity order.
+    pub removed: Vec<RemovedNode>,
+}
+
 impl SpaceView {
     /// What the node of `space` sees now.
     pub async fn read(space: &SpaceStore) -> Result<Self, StoreError> {
@@ -58,26 +82,35 @@ impl SpaceView {
         links: BTreeMap<NodeId, LinkState>,
     ) -> Result<Self, StoreError> {
         let control_plane = space.control_plane().await?;
-        let own = space.own_record(&control_plane)?;
+        let nodes = space.newest_nodes();
+        let this_node = space.member().node;
+        let own = nodes.member(this_node);
         Ok(Self {
-            this_node: own.node,
-            unserved: space.unserved(own),
-            control_plane,
+            this_node,
+            unserved: own.map(|own| space.unserved(own)).unwrap_or_default(),
+            members: nodes.members.clone(),
+            voters: nodes.voters.clone(),
+            voters_changing: nodes.voters_changing(),
+            control_plane: ControlPlaneView {
+                space: control_plane.space,
+                registration: control_plane.registration,
+                removed: control_plane.removed,
+            },
             relays: space.relays(),
-            unavailable: space.unavailable_with(&links)?,
+            unavailable: space.unavailable_with(&links),
             links,
         })
     }
 
-    /// This node's record.
+    /// This node's record; none once the others have removed it, until it learns so and stops.
     pub(super) fn own_record(&self) -> Option<&Member> {
-        let mut members = self.control_plane.members.iter();
+        let mut members = self.members.iter();
         members.find(|member| member.node == self.this_node)
     }
 
     /// Why the control plane takes no command from this node now, when it does not.
     ///
-    /// Read from the control plane against `links`, so it agrees with how each node is listed.
+    /// Read from the same records against `links`, so it agrees with how each node is listed.
     pub fn unavailable(&self) -> Option<&Unavailable> {
         self.unavailable.as_ref()
     }

@@ -1,12 +1,14 @@
-//! What [`Exchange`] guarantees of the requests it answers: a stalled `Submit` stalls neither
-//! `Append` nor `Get`, appends are answered one at a time in arrival order, and an answer that
-//! panics loses only itself while stopping reports the panic.
+//! What [`Exchange`] guarantees of the requests it answers: a stalled question to the replica
+//! stalls neither `Append` nor `Get`, appends are answered one at a time in arrival order, and an
+//! answer that panics loses only itself while stopping reports the panic.
 use super::{Exchange, wire};
 use crate::{
     link::Incoming,
     store::{
-        KnownNodes, StorePaths,
+        StorePaths,
+        consensus::Published,
         content::{Content, Contents},
+        database,
         test_link::TestLink,
     },
 };
@@ -16,10 +18,17 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, mpsc};
 
-/// This node's content, kept under `dir`.
-fn contents(dir: &Path) -> Arc<Contents> {
+/// The exchange of a node whose new store is under `dir`, and its content; it answers the requests
+/// sent on the channel this returns.
+fn over_channel(
+    dir: &Path,
+) -> (
+    Arc<Exchange>,
+    Arc<Contents>,
+    mpsc::UnboundedSender<Incoming>,
+) {
     let paths = StorePaths {
         home: Home::new(dir.into()).unwrap(),
         db: dir.join("enco.db"),
@@ -28,27 +37,23 @@ fn contents(dir: &Path) -> Arc<Contents> {
     };
     std::fs::create_dir_all(&paths.blobs).unwrap();
     std::fs::create_dir_all(&paths.artifacts).unwrap();
-    Arc::new(Contents::new(&paths))
-}
-
-/// An exchange that answers from `contents` the requests sent on the channel it returns.
-fn over_channel(contents: Arc<Contents>) -> (Arc<Exchange>, mpsc::UnboundedSender<Incoming>) {
+    let contents = Arc::new(Contents::new(&paths));
+    let mut database = database::open(&paths.db).unwrap();
+    let published = Published::read(&mut database.connection).unwrap();
     let (link, requests) = TestLink::answering(Vec::new());
-    let (_, nodes) = watch::channel(Arc::<KnownNodes>::default());
-    let exchange = Exchange::new(link, NodeId::new(), nodes, contents);
-    (exchange, requests)
+    let exchange = Exchange::new(link, database.node, published, Arc::clone(&contents));
+    (exchange, contents, requests)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stalled_submit_does_not_block_get_or_fifo_appends() {
+async fn a_stalled_question_blocks_neither_a_get_nor_the_appends_in_their_order() {
     let dir = tempfile::tempdir().unwrap();
-    let contents = contents(dir.path());
+    let (exchange, contents, tx) = over_channel(dir.path());
     let blob_bytes = b"stored payload";
     let blob_hash = contents.put(ContentKind::Blob, blob_bytes).await.unwrap();
-    let (exchange, tx) = over_channel(contents);
 
-    let submit_entered = Arc::new(Notify::new());
-    let release_submit = Arc::new(Notify::new());
+    let question_entered = Arc::new(Notify::new());
+    let release_question = Arc::new(Notify::new());
     let append1_entered = Arc::new(Notify::new());
     let release_append1 = Arc::new(Notify::new());
     let append_trace = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -73,29 +78,30 @@ async fn stalled_submit_does_not_block_get_or_fifo_appends() {
             }
         }
     };
-    let on_submit = {
-        let submit_entered = Arc::clone(&submit_entered);
-        let release_submit = Arc::clone(&release_submit);
+    let on_question = {
+        let question_entered = Arc::clone(&question_entered);
+        let release_question = Arc::clone(&release_question);
         move |body: Vec<u8>| {
-            let submit_entered = Arc::clone(&submit_entered);
-            let release_submit = Arc::clone(&release_submit);
+            let question_entered = Arc::clone(&question_entered);
+            let release_question = Arc::clone(&release_question);
             async move {
-                submit_entered.notify_one();
-                release_submit.notified().await;
+                question_entered.notify_one();
+                release_question.notified().await;
                 Some(body)
             }
         }
     };
 
-    let serving = exchange.serve(on_append, on_submit, async {});
+    let serving = exchange.serve(on_append, on_question, async {});
 
-    // 1. Send a Submit that stalls inside its handler.
-    let (submit_req, submit_ans) = Incoming::new(NodeId::new(), wire::encode_submit(b"cmd"));
-    tx.send(submit_req).unwrap();
-    submit_entered.notified().await;
+    // 1. Send a question that stalls inside its handler.
+    let (question, question_answered) = Incoming::new(NodeId::new(), wire::encode_replica(b"cmd"));
+    tx.send(question).unwrap();
+    question_entered.notified().await;
 
-    // 2. While Submit is stalled, send three Appends in arrival order. The first pauses briefly
-    //    on a Notify so we prove the second and third wait in FIFO order without interleaving.
+    // 2. While the question is stalled, send three Appends in arrival order. The first pauses
+    //    briefly on a Notify so we prove the second and third wait in FIFO order without
+    //    interleaving.
     let (a1, a1_ans) = Incoming::new(NodeId::new(), wire::encode_append(&[1]));
     let (a2, a2_ans) = Incoming::new(NodeId::new(), wire::encode_append(&[2]));
     let (a3, a3_ans) = Incoming::new(NodeId::new(), wire::encode_append(&[3]));
@@ -104,7 +110,8 @@ async fn stalled_submit_does_not_block_get_or_fifo_appends() {
     tx.send(a2).unwrap();
     tx.send(a3).unwrap();
 
-    // 3. While both Submit and Append(1) are stalled, a Get request still completes immediately.
+    // 3. While both the question and Append(1) are stalled, a Get request still completes
+    //    immediately.
     let (get_req, get_ans) =
         Incoming::new(NodeId::new(), wire::encode_get(Content::blob(blob_hash), 0));
     tx.send(get_req).unwrap();
@@ -119,23 +126,23 @@ async fn stalled_submit_does_not_block_get_or_fifo_appends() {
     );
 
     // 4. Release Append(1): all three Appends complete in strict sequential FIFO order,
-    //    even while Submit remains stalled.
+    //    even while the question remains stalled.
     release_append1.notify_one();
     assert_eq!(a1_ans.await.unwrap(), vec![1]);
     assert_eq!(a2_ans.await.unwrap(), vec![2]);
     assert_eq!(a3_ans.await.unwrap(), vec![3]);
     assert_eq!(*append_trace.lock().unwrap(), vec![1, 11, 2, 12, 3, 13]);
 
-    // 5. Release Submit and shut down cleanly.
-    release_submit.notify_one();
-    assert_eq!(submit_ans.await.unwrap(), b"cmd");
+    // 5. Release the question and shut down cleanly.
+    release_question.notify_one();
+    assert_eq!(question_answered.await.unwrap(), b"cmd");
     serving.stop().await.unwrap();
 }
 
 /// A request that `request` lays out whose answer panics, then one that is answered.
 async fn panics_then_answers(request: fn(&[u8]) -> Vec<u8>) {
     let dir = tempfile::tempdir().unwrap();
-    let (exchange, requests) = over_channel(contents(dir.path()));
+    let (exchange, _, requests) = over_channel(dir.path());
     let answering = |body: Vec<u8>| async move {
         if body == b"panic" {
             panic!("the answer panics");
@@ -155,5 +162,5 @@ async fn panics_then_answers(request: fn(&[u8]) -> Vec<u8>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_panicking_answer_loses_only_itself_and_stopping_reports_it() {
     panics_then_answers(wire::encode_append).await;
-    panics_then_answers(wire::encode_submit).await;
+    panics_then_answers(wire::encode_replica).await;
 }

@@ -44,5 +44,6 @@ mod store;
 mod support;
 mod takeover;
 mod tools;
+mod voting;
 mod witness;
 mod working_dir;

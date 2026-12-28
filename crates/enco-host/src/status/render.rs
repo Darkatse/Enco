@@ -12,6 +12,7 @@ mod report;
 mod secrets;
 mod situations;
 mod status;
+mod voters;
 use super::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps};
 use crate::{
     development::{APPLY, HomeState, Meaning, SettingsComparison},
@@ -20,9 +21,15 @@ use crate::{
 pub(crate) use actions::interrupted_document;
 pub use actions::registration_document;
 use enco_core::{Health, Initiator, InstructionsFile, IntentPath, NodeName, Scope};
+use enco_kernel::name_list;
 pub use link::removal_document;
 pub use overview::Waiting;
 use std::{borrow::Cow, ops::Deref};
+
+/// How the owner declares an address where the other members reach a node, given on that node.
+const DECLARE_ADDRESS: &str = "enco node set --address <ip:port>";
+/// How the owner has a node run a relay for the Space, given on that node.
+const DECLARE_RELAY: &str = "enco node set --relay <https://host:port>";
 
 fn caller(initiator: &Initiator) -> String {
     match initiator {
@@ -246,9 +253,19 @@ fn ask(action: &OwnerAction) -> String {
             "ask the owner to bring this node back into contact with {}; the status lists how the link stands with it",
             code(node)
         ),
+        OwnerAction::ReconnectEnough { nodes } => format!(
+            "ask the owner to bring this node back into contact with enough of {}; the status lists how the link stands with each",
+            name_list(nodes)
+        ),
         OwnerAction::SameSpaceVersion { node } => format!(
             "ask the owner to run Enco builds of one Space version on this node and {}",
             code(node)
+        ),
+        OwnerAction::MakeReachable { nodes } => format!(
+            "ask the owner to declare an address on one of {} with {}, or to run a relay on one that can be reached from outside with {}",
+            name_list(nodes),
+            code(DECLARE_ADDRESS),
+            code(DECLARE_RELAY)
         ),
         OwnerAction::RestartNode { node } => {
             format!("ask the owner to restart Enco on {}", code(node))

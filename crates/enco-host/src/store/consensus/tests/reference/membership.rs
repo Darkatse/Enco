@@ -12,12 +12,12 @@ pub(super) fn name_used_again(control: &Control) -> bool {
 }
 
 /// The entry of the log at `index` that carries `body`.
-fn entry(index: u64, body: CommandBody) -> Entry {
+pub(super) fn entry(index: u64, body: CommandBody) -> Entry {
     let leader = LeaderIdOf::<TypeConfig>::new(1, ReplicaId::from(1));
     let id = CommandId::new();
     Entry {
         log_id: LogId::new(leader, index),
-        payload: EntryPayload::Normal(Proposal(Command { id, body })),
+        payload: EntryPayload::Normal(Proposal::logged(Command { id, body }.into())),
     }
 }
 

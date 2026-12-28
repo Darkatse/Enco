@@ -1,6 +1,6 @@
 //! `self_roam`: a root's decision to go to another node, which it does once its Round has ended.
 use super::*;
-use crate::{builtin::RoamArguments, nodes::OtherNodes};
+use crate::{builtin::RoamArguments, nodes::OtherNodes, phrase::name_list};
 
 /// Where a call decided to go, and what it answers.
 pub(super) struct Decided {
@@ -62,8 +62,10 @@ pub(super) async fn decide(
         Some(RoamObstacle::CopyStopped) => format!(
             "You cannot go to `{there}` now: its copy of your history has stopped, and goes on only after Enco restarts there."
         ),
-        Some(RoamObstacle::LeaderNotConnected { leader }) => format!(
-            "You cannot leave `{here}` now: it is not connected with `{leader}`, which keeps track of where you are."
+        Some(RoamObstacle::ControlPlaneOutOfReach { nodes }) => format!(
+            "You cannot leave `{here}` now: it is not connected with {}, which {} keep track of where you are.",
+            name_list(&nodes),
+            if nodes.len() == 1 { "helps" } else { "help" },
         ),
         Some(RoamObstacle::ControlPlaneStopped) => format!(
             "You cannot leave `{here}` now: Enco here has stopped keeping track of where you are, and goes on only after a restart."

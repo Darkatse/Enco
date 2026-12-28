@@ -161,11 +161,11 @@ impl Exchange {
     /// Ask each other full node for `content` once, until one gives it or `deadline`; a witness
     /// holds none.
     ///
-    /// The members are those published when it asks. They are all asked at once, so one that
+    /// The members are those applied when it asks. They are all asked at once, so one that
     /// does not answer keeps none of the others from giving the bytes. Bytes count only once
     /// they match the content's address; a member that gives other bytes is passed over.
     async fn ask_content(&self, content: Content, deadline: Instant) -> Asked {
-        let nodes = self.nodes.borrow().clone();
+        let nodes = self.published.applied_nodes().borrow().clone();
         let others = nodes
             .full_nodes()
             .filter(|member| member.node != self.this_node);

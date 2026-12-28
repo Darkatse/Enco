@@ -137,21 +137,20 @@ fn a_roam_is_unsettled_until_its_end_or_what_supersedes_it() {
 /// came up later.
 #[test]
 fn a_failure_reads_back_as_it_was_recorded() {
-    let leader = || "vps".parse().unwrap();
     let no_reply_model = RoamObstacle::NoReplyModel {
         session: "main/research".parse().unwrap(),
         profile: "default".parse().unwrap(),
     };
     for (failure, kind) in [
         (RoamFailure::CopyIncomplete, "copy_incomplete"),
-        (
-            RoamFailure::NotRecorded { leader: leader() },
-            "not_recorded",
-        ),
+        (RoamFailure::NotRecorded, "not_recorded"),
         (no_reply_model.into(), "no_reply_model"),
         (
-            RoamObstacle::LeaderNotConnected { leader: leader() }.into(),
-            "leader_not_connected",
+            RoamObstacle::ControlPlaneOutOfReach {
+                nodes: vec!["vps".parse().unwrap(), "homelab".parse().unwrap()],
+            }
+            .into(),
+            "control_plane_out_of_reach",
         ),
     ] {
         let recorded = serde_json::to_value(&failure).unwrap();

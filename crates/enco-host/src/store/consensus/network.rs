@@ -1,34 +1,33 @@
 //! The replica's transport: what it sends goes to another member over the link, and what
 //! another member sends of the control plane is answered here.
+//!
+//! No request has a time limit of its own. It ends with its answer, or once the link says that the
+//! connection is lost or that the other end let go of it; how long entries take to cross says
+//! nothing about either.
 use super::{
-    Machine, ReplicaId, TypeConfig, Vote,
-    group::Alignment,
-    submit::{self, Admission},
-    wire::{self, Append, Appended, Submitted},
+    ReplicaId, TypeConfig, Vote,
+    recorder::Recorder,
+    replica::Replica,
+    wire::{self, Append, Appended, Question, Voted},
 };
 use crate::{
-    sqlite::Ordered,
-    store::{Database, content::Contents, control, exchange::Exchange},
+    link::Unreached,
+    store::{control, exchange::Exchange},
 };
 use enco_core::NodeId;
-use enco_kernel::{ControlError, SubmitError, Unavailable};
-use enco_space::Command;
+use enco_kernel::StoreError;
 use openraft::{
-    EmptyNode, Raft, RaftNetworkFactory, RaftNetworkV2,
-    errors::{RPCError, ReplicationClosed, StreamingError, Unreachable},
+    EmptyNode, RaftNetworkFactory, RaftNetworkV2,
+    errors::{RPCError, RaftError, ReplicationClosed, StreamingError, Unreachable},
     network::RPCOption,
-    raft::{AppendEntriesRequest, AppendResult, SnapshotResponse, VoteRequest, VoteResponse},
+    raft::{
+        AppendEntriesRequest, AppendResult, SnapshotResponse, TransferLeaderRequest,
+        TransferLeaderResponse, VoteRequest, VoteResponse,
+    },
     type_config::alias::SnapshotOf,
 };
-use std::{sync::Arc, time::Duration};
-
-/// How long a request to another member may take before the replica gives it up.
-///
-/// It is long enough for a request as large as a message may be to cross a slow connection:
-/// nothing waits for a member that only learns the log, and a lost connection fails its requests
-/// by itself. The time openraft offers with a request follows from its heartbeat interval, which
-/// says nothing about how long entries take to cross.
-const REQUEST_DEADLINE: Duration = Duration::from_secs(60);
+use serde::{Serialize, de::DeserializeOwned};
+use std::sync::Arc;
 
 /// The other members' replicas, each reached through the store's exchange.
 pub(super) struct Members {
@@ -62,6 +61,33 @@ fn unreached(reason: impl ToString) -> Unreachable<TypeConfig> {
     Unreachable::from_string(reason)
 }
 
+/// The answer of `member`'s replica to `question`.
+///
+/// An answer this node does not read counts as no answer.
+pub(super) async fn ask<T: DeserializeOwned>(
+    exchange: &Exchange,
+    member: NodeId,
+    question: &Question,
+) -> Result<T, Unreached> {
+    let unanswered = |reason: StoreError| Unreached::Unanswered {
+        reason: reason.to_string(),
+    };
+    let body = wire::encode(question).map_err(unanswered)?;
+    let answer = exchange.ask_replica(member, &body).await?;
+    wire::decode(&answer).map_err(unanswered)
+}
+
+impl ToMember {
+    /// The answer of the member's replica to `question`.
+    async fn ask<T: DeserializeOwned>(
+        &self,
+        question: Question,
+    ) -> Result<T, Unreachable<TypeConfig>> {
+        let answer = ask(&self.exchange, self.member, &question).await;
+        answer.map_err(unreached)
+    }
+}
+
 impl RaftNetworkV2<TypeConfig> for ToMember {
     type SnapshotData = Vec<control::TableWrite>;
 
@@ -71,23 +97,42 @@ impl RaftNetworkV2<TypeConfig> for ToMember {
         _: RPCOption,
     ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
         let body = Append::fitting(request).map_err(unreached)?;
-        let answer = self.exchange.append(self.member, &body);
-        let answer = tokio::time::timeout(REQUEST_DEADLINE, answer)
-            .await
-            .map_err(|_| unreached(format!("member {} did not answer in time", self.member)))?
-            .map_err(unreached)?;
+        let answer = self.exchange.append(self.member, &body).await;
+        let answer = answer.map_err(unreached)?;
         let appended: Appended = wire::decode(&answer).map_err(unreached)?;
         Ok(appended.into())
     }
 
-    /// One member votes, so no replica asks another for a vote; the request has no form on the
-    /// link.
     async fn vote(
         &mut self,
-        _: VoteRequest<TypeConfig>,
+        request: VoteRequest<TypeConfig>,
         _: RPCOption,
     ) -> Result<VoteResponse<TypeConfig>, RPCError<TypeConfig>> {
-        Err(unreached("no other member votes").into())
+        let voted: Voted = self.ask(Question::Vote(request.into())).await?;
+        Ok(voted.into())
+    }
+
+    /// A member that is not reached is an error here: the trait's own answer would count it as one
+    /// that would vote for this replica.
+    async fn pre_vote(
+        &mut self,
+        request: VoteRequest<TypeConfig>,
+        _: RPCOption,
+    ) -> Result<VoteResponse<TypeConfig>, RPCError<TypeConfig>> {
+        let voted: Voted = self.ask(Question::PreVote(request.into())).await?;
+        Ok(voted.into())
+    }
+
+    /// Why a member cannot lead yet is of no use to the one that asks it, which only asks again
+    /// later.
+    async fn transfer_leader(
+        &mut self,
+        request: TransferLeaderRequest<TypeConfig>,
+        _: RPCOption,
+    ) -> Result<TransferLeaderResponse<TypeConfig>, RPCError<TypeConfig>> {
+        let succeeds: Result<(), String> = self.ask(Question::Succeed(request.into())).await?;
+        succeeds.map_err(unreached)?;
+        Ok(Ok(()))
     }
 
     /// The log is never purged, so every member is sent entries; a snapshot has no form on the
@@ -103,28 +148,16 @@ impl RaftNetworkV2<TypeConfig> for ToMember {
     }
 }
 
-/// What answers the control plane's requests of the other members: this node's replica, and
-/// the gate a handed command passes before it is written.
+/// What answers the control plane's requests of the other members: this node's replica.
 pub(super) struct Answerer {
-    raft: Raft<TypeConfig, Machine>,
-    alignment: Arc<Alignment>,
-    database: Ordered<Database>,
-    contents: Arc<Contents>,
+    replica: Replica,
+    recorder: Arc<Recorder>,
 }
 
 impl Answerer {
-    pub(super) fn new(
-        raft: Raft<TypeConfig, Machine>,
-        alignment: Arc<Alignment>,
-        database: Ordered<Database>,
-        contents: Arc<Contents>,
-    ) -> Self {
-        Self {
-            raft,
-            alignment,
-            database,
-            contents,
-        }
+    /// What answers with `replica`, and has `recorder` record the commands it is handed.
+    pub(super) fn new(replica: Replica, recorder: Arc<Recorder>) -> Self {
+        Self { replica, recorder }
     }
 
     /// Answer an incoming `Append` body from the leader; none when it goes unanswered.
@@ -132,80 +165,81 @@ impl Answerer {
     /// A request that does not decode or that a stopped replica cannot take is let go unanswered:
     /// its sender finds no answer and sends again.
     pub(super) async fn append(&self, body: &[u8]) -> Option<Vec<u8>> {
-        let append: Append = match wire::decode(body) {
-            Ok(append) => append,
-            Err(error) => {
-                tracing::error!(
-                    %error,
-                    "an Append from another member is not one this replica reads"
-                );
-                return None;
+        let append: Append = decoded(body)?;
+        let appended = self.replica.raft.append_entries(append.into()).await;
+        answered(appended.map(Appended::from))
+    }
+
+    /// Answer an incoming [`Question`]; none when it does not decode, or this node's replica has
+    /// stopped and cannot answer it.
+    ///
+    /// A command is answered even then rather than leaving the sender waiting.
+    pub(super) async fn answer(&self, body: &[u8]) -> Option<Vec<u8>> {
+        let raft = &self.replica.raft;
+        match decoded(body)? {
+            Question::Submit(command) => encoded(&self.recorder.take(command).await),
+            Question::Vote(candidacy) => {
+                let request = VoteRequest::from(candidacy);
+                let voted = raft.vote(request.clone()).await;
+                answered(self.voted(&request, voted).await)
             }
-        };
-        match self.raft.append_entries(append.into()).await {
-            Ok(result) => encoded(&Appended::from(result)),
-            // A replica that cannot take the entries, above all one that has stopped, lets the
-            // request go unanswered: its sender finds no answer and sends again.
-            Err(error) => {
-                tracing::debug!(%error, "an Append of another member was not answered");
-                None
+            Question::PreVote(candidacy) => {
+                let request = VoteRequest::from(candidacy);
+                let voted = raft.pre_vote(request.clone()).await;
+                answered(self.voted(&request, voted).await)
+            }
+            Question::Succeed(succession) => {
+                let succeeds = raft.handle_transfer_leader(succession.into()).await;
+                answered(succeeds.map(|succeeds| succeeds.map_err(|refused| refused.to_string())))
             }
         }
     }
 
-    /// Answer an incoming `Submit` body handed to this node; none when it does not decode.
+    /// How this replica `voted` on `request`; a witness then leads for a moment when only it holds
+    /// what the candidate lacks.
     ///
-    /// Answers even after this node's replica has stopped (`Submitted::Stopped`) rather than
-    /// leaving the sender waiting.
-    pub(super) async fn submit(&self, body: &[u8]) -> Option<Vec<u8>> {
-        let command: Command = match wire::decode(body) {
-            Ok(command) => command,
-            Err(error) => {
-                tracing::error!(
-                    %error,
-                    "a Submit from another member is not one this replica reads"
-                );
-                return None;
-            }
-        };
-        encoded(&self.submitted(command).await)
-    }
-
-    /// How the command handed to this node came out.
-    ///
-    /// The one gate and the one write decide the answer, whether this node leads or not: a
-    /// node that does not lead is refused before anything is written, and answers `Failed`
-    /// rather than hand the command on. It always answers: a fault met with silence would cost
-    /// the sender the whole deadline, and nothing was written for one. The answer carries what
-    /// happened, not this node's words for it: the sender says it of the leader.
-    async fn submitted(&self, command: Command) -> Submitted {
-        let failed = |error: &dyn std::fmt::Display| Submitted::Failed {
-            reason: error.to_string(),
-        };
-        match submit::admit(&self.database, &self.contents, &command).await {
-            Ok(Admission::Decided) => Submitted::Decided,
-            Ok(Admission::Lacking(lacking)) => Submitted::Lacking {
-                content: lacking.into_content(),
-            },
-            Ok(Admission::Open) => {
-                match submit::write(&self.raft, &self.alignment, command).await {
-                    Ok(()) => Submitted::Decided,
-                    Err(SubmitError::Control(ControlError::Unavailable(
-                        Unavailable::Stopped { reason },
-                    ))) => Submitted::Stopped { reason },
-                    Err(SubmitError::Control(ControlError::DecisionUnknown { reason, .. })) => {
-                        Submitted::DecisionUnknown { reason }
-                    }
-                    Err(error) => failed(&error),
-                }
-            }
-            Err(error) => failed(&error),
+    /// A witness never campaigns by itself. But an entry may be decided by the leader and a witness
+    /// alone. When that leader is gone, no full node is elected, for none has the whole log, and
+    /// the witness is the only one that can bring it to them. It leads until it has, and steps
+    /// down. With a leader in contact this changes nothing: the witness then does not campaign.
+    async fn voted(
+        &self,
+        request: &VoteRequest<TypeConfig>,
+        voted: Result<VoteResponse<TypeConfig>, RaftError<TypeConfig>>,
+    ) -> Result<Voted, RaftError<TypeConfig>> {
+        let voted = voted?;
+        let candidate = request.vote.leader_id.node_id.node;
+        if self.replica.witness
+            && !voted.vote_granted
+            && request.last_log_id < voted.last_log_id
+            && self.replica.exchange.is_full_node(candidate)
+        {
+            self.replica.raft.trigger().elect(true).await?;
         }
+        Ok(voted.into())
     }
 }
 
+/// What the request body `bytes` says; none when it does not decode, which is a defect.
+fn decoded<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    wire::decode(bytes)
+        .inspect_err(
+            |error| tracing::error!(%error, "another member's request is not one this replica reads"),
+        )
+        .ok()
+}
+
+/// What the replica `came_to` as the bytes the link carries; none when it has stopped, so that the
+/// sender finds no answer and asks again.
+fn answered<T: Serialize, E: std::fmt::Display>(came_to: Result<T, E>) -> Option<Vec<u8>> {
+    let answer = came_to
+        .inspect_err(|error| tracing::debug!(%error, "another member's request was not answered"))
+        .ok()?;
+    encoded(&answer)
+}
+
 /// `answer` as the bytes the link carries; none when it does not encode.
-fn encoded(answer: &impl serde::Serialize) -> Option<Vec<u8>> {
+fn encoded(answer: &impl Serialize) -> Option<Vec<u8>> {
     wire::encode(answer)
         .inspect_err(
             |error| tracing::error!(%error, "the answer to another member was not encoded"),

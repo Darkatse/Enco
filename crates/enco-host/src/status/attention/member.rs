@@ -1,7 +1,8 @@
 //! The situations in what every member's status says.
 //!
-//! They are a control plane that takes no command here, what the node's record declares and the
-//! node does not serve, and what the other members said of themselves.
+//! They are a control plane that takes no command here, a voter that the others cannot do without,
+//! what the node's record declares and the node does not serve, and what the other members said of
+//! themselves.
 //!
 //! What a member says is its own words, which decide no step here: its own status lists what to do
 //! there. Only a node whose control plane has stopped needs the owner, who restarts it.
@@ -9,16 +10,17 @@ use crate::{
     link::NotServed,
     status::{
         Asked, Attention, AttentionKind, MemberStatus, OwnerAction, Report, Said, SpaceView, Step,
-        Steps, control_plane_action,
+        Steps, control_plane_steps,
     },
 };
 use enco_core::NodeName;
 use enco_kernel::Unavailable;
+use enco_space::{indispensable_voters, voting_members};
 
 /// The situation of a control plane that takes no command from this node.
 pub(super) fn unavailable<'a>(unavailable: Unavailable) -> Attention<'a> {
     Attention {
-        next: Steps::sequence(vec![Step::AskOwner(control_plane_action(&unavailable))]),
+        next: Steps::sequence(control_plane_steps(&unavailable)),
         kind: AttentionKind::ControlPlaneUnavailable { unavailable },
     }
 }
@@ -53,9 +55,27 @@ pub(super) fn unserved<'a>(space: &'a SpaceView, out: &mut Vec<Attention<'a>>) {
     }
 }
 
-/// What each other member said of itself, with its name, in the order the control plane lists them.
+/// The situations of the voters that the others that vote cannot do without.
+pub(super) fn indispensable<'a>(space: &'a SpaceView, out: &mut Vec<Attention<'a>>) {
+    for voter in indispensable_voters(&space.members, &space.voters) {
+        let others = voting_members(&space.members, &space.voters);
+        let others = others.filter(|other| other.node != voter.node);
+        let others: Vec<_> = others.map(|other| other.name.clone()).collect();
+        out.push(Attention {
+            next: Steps::sequence(vec![Step::AskOwner(OwnerAction::MakeReachable {
+                nodes: others.clone(),
+            })]),
+            kind: AttentionKind::VoterIndispensable {
+                node: &voter.name,
+                others,
+            },
+        });
+    }
+}
+
+/// What each other member said of itself, with its name, in node-identity order.
 pub(super) fn reports(status: &MemberStatus) -> impl Iterator<Item = (&NodeName, &Report)> {
-    let members = status.space.control_plane.members.iter();
+    let members = status.space.members.iter();
     members.filter_map(|member| match status.reports.get(&member.node)? {
         Asked::Reported(report) => Some((&member.name, report)),
         Asked::Unanswered => None,

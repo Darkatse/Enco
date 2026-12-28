@@ -102,9 +102,7 @@ async fn until_members(daemon: &Daemon, members: usize) -> serde_json::Value {
     tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let status = daemon.status().await;
-            let listed = status["node"]["control_plane"]["members"]
-                .as_array()
-                .unwrap();
+            let listed = status["node"]["members"].as_array().unwrap();
             let links = status["node"]["links"].as_object().unwrap();
             let connected = |state: &serde_json::Value| state["kind"] == "connected";
             if listed.len() == members
@@ -629,6 +627,71 @@ async fn a_witness_joins_and_says_where_everything_else_is_done() {
     until_members(&witness, 2).await;
     witness.stop().await;
     founder.stop().await;
+}
+
+/// Wait until `daemon` satisfies `reached`, read from its status, within a bound.
+async fn until_status(daemon: &Daemon, reached: impl Fn(&serde_json::Value) -> bool) {
+    let waiting = async {
+        while !reached(&daemon.status().await) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(60), waiting).await;
+    waited.expect("the status never came to say so");
+}
+
+/// A laptop joined and went away. Two more nodes joined meanwhile, and one of those records what
+/// the Space decides once the founder was gone for a while. The laptop has no record of it, and it
+/// cannot dial the laptop: the laptop learns of it from the founder, and goes on.
+#[tokio::test]
+async fn a_node_that_was_away_goes_on_with_nodes_that_joined_meanwhile() {
+    let server = MockServer::start().await;
+    let config = Daemon::config(&server, "openai-compatible");
+    let first = home_with_config(&config);
+    initialize_with_address(first.path(), free_address()).await;
+    let mut founder = Daemon::start_home(first).await;
+    let homes = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let [laptop, second, witness] = homes;
+    for (home, name) in [(&laptop, "laptop"), (&second, "second")] {
+        let ticket = invite(&founder).await;
+        printed(home.path(), &["join", &ticket, "--name", name]).await;
+    }
+    let ticket = invite(&founder).await;
+    let join = ["join", &ticket, "--name", "witness", "--witness"];
+    printed(witness.path(), &join).await;
+
+    // The second listens at the address it declares once it runs anew.
+    let mut second = Daemon::serve_home(second).await;
+    let address = free_address().to_string();
+    printed(second.root.path(), &["node", "set", "--address", &address]).await;
+    second.stop().await;
+    second.restart().await;
+    let mut witness = Daemon::serve_home(witness).await;
+    let links = |status: &serde_json::Value| {
+        let links = status["node"]["links"].as_object().unwrap().values();
+        links.filter(|state| state["kind"] == "connected").count()
+    };
+    until_status(&founder, |status| links(status) == 2).await;
+    let voters = ["node", "voters", NODE, "second", "witness"];
+    let named = printed(founder.root.path(), &voters).await;
+    assert!(named.contains("vote now"), "{named}");
+
+    // Two of the voters go on without the founder once they have met.
+    until_status(&second, |status| links(status) == 2).await;
+    founder.stop().await;
+    printed(second.root.path(), &["send", "--session", "work", "hello"]).await;
+    founder.restart().await;
+    let mut laptop = Daemon::serve_home(laptop).await;
+    let members = |status: &serde_json::Value| {
+        let members = status["node"]["members"].as_array();
+        members.unwrap().len()
+    };
+    until_status(&laptop, |status| members(status) == 4).await;
+    printed(laptop.root.path(), &["send", "--session", "notes", "hello"]).await;
+
+    for daemon in [&mut laptop, &mut witness, &mut second, &mut founder] {
+        daemon.stop().await;
+    }
 }
 
 #[tokio::test]

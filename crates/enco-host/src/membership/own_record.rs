@@ -75,13 +75,13 @@ impl OwnRecord {
         let relay = match relay {
             RelayChange::Keep => RelayChange::Keep,
             RelayChange::Run(url) => {
-                let running = self.now().await?.relay;
+                let running = self.now()?.relay;
                 RelayChange::Run(self.link.relay_record(url, running.as_ref()).await?)
             }
             RelayChange::Stop => RelayChange::Stop,
         };
         self.space.declare(addresses, relay, uptime).await??;
-        let member = self.now().await?;
+        let member = self.now()?;
         let unbound_ports = self.link.unserved(&member).unbound_ports;
         Ok(Declared {
             member,
@@ -90,8 +90,8 @@ impl OwnRecord {
     }
 
     /// The record as the control plane holds it now.
-    async fn now(&self) -> Result<Member, SubmitError> {
-        let control = self.space.control_plane().await?;
-        Ok(self.space.own_record(&control)?.clone())
+    fn now(&self) -> Result<Member, SubmitError> {
+        let nodes = self.space.applied_nodes();
+        Ok(self.space.own_record(&nodes)?.clone())
     }
 }

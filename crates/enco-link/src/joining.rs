@@ -280,7 +280,7 @@ impl IrohLink {
             Ok(members) => {
                 let (_, given) = watch::channel(Arc::new(KnownNodes {
                     members,
-                    removed: Vec::new(),
+                    ..KnownNodes::default()
                 }));
                 Ok(Self::start(this, endpoint, relay_key, pinned, given).await)
             }

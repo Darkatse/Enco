@@ -147,17 +147,20 @@ impl Opened {
         &self.member
     }
 
-    /// The nodes the Space has records of, as the store goes on applying them.
-    pub fn nodes(&self) -> watch::Receiver<Arc<KnownNodes>> {
-        self.published.nodes()
+    /// The newest records of the Space's nodes that this node has, for its link to go by.
+    ///
+    /// They are those the store goes on applying, or later ones that another member gave this node
+    /// while it heard from no one that sends it the log.
+    pub fn newest_nodes(&self) -> watch::Receiver<Arc<KnownNodes>> {
+        self.published.newest_nodes()
     }
 
     /// Start this node's replica of the Space's control plane, which reaches the other members
     /// over `link`.
     ///
-    /// On the node that founded the Space this returns once its replica leads and the database
-    /// reflects everything committed before. On a node that joined, the replica takes the log as
-    /// the leader sends it, and the database may lag behind what the Space has decided.
+    /// On a node that votes alone this returns once the database reflects everything decided
+    /// before. On any other it waits for no one: the database may lag behind what the Space has
+    /// decided, and catches up as the log reaches the node.
     pub async fn serve(self, link: Arc<dyn Link>) -> Result<Arc<SpaceStore>, StoreError> {
         let Self {
             database,
@@ -167,7 +170,7 @@ impl Opened {
             published,
         } = self;
         let contents = Arc::new(Contents::new(&paths));
-        let exchange = Exchange::new(link, member.node, published.nodes(), contents.clone());
+        let exchange = Exchange::new(link, member.node, published.clone(), contents.clone());
         let consensus = Consensus::start(
             &database,
             member.node,
@@ -216,13 +219,9 @@ impl Joining {
             published,
         } = self;
         let node = own.node;
-        let mut nodes = published.nodes();
+        let mut nodes = published.applied_nodes();
         let removed = published.removed().clone();
-        let own_member = |nodes: &Arc<KnownNodes>| {
-            let mut members = nodes.members.iter();
-            members.find(|member| member.node == node).cloned()
-        };
-        let exchange = Exchange::new(link, node, published.nodes(), contents.clone());
+        let exchange = Exchange::new(link, node, published.clone(), contents.clone());
         let consensus = Consensus::start(
             &database,
             node,
@@ -232,10 +231,11 @@ impl Joining {
             contents,
         )
         .await?;
-        let held = |nodes: &Arc<KnownNodes>| own_member(nodes).is_some();
         let member = tokio::select! {
             biased;
-            Ok(nodes) = nodes.wait_for(held) => Ok(own_member(&nodes)),
+            Ok(nodes) = nodes.wait_for(|nodes| nodes.member(node).is_some()) => {
+                Ok(nodes.member(node).cloned())
+            }
             () = removed.cancelled() => Err(OpenStoreError::Removed),
             reason = consensus.ended() => Err(StoreError::backend(reason).into()),
             () = give_up.cancelled() => Ok(None),
@@ -267,7 +267,7 @@ async fn found_in<E: From<OpenStoreError>>(
     .await?;
     let unlinked = Arc::new(Unlinked);
     let contents = Arc::new(Contents::new(paths));
-    let exchange = Exchange::new(unlinked, node, published.nodes(), contents.clone());
+    let exchange = Exchange::new(unlinked, node, published.clone(), contents.clone());
     let consensus = Consensus::start(
         &database,
         node,
@@ -318,13 +318,7 @@ async fn joining_in<E: From<OpenStoreError>>(
         }
     })
     .await?;
-    let record = published
-        .nodes()
-        .borrow()
-        .members
-        .iter()
-        .find(|member| member.node == node)
-        .cloned();
+    let record = published.applied_nodes().borrow().member(node).cloned();
     match record {
         Some(member) => Ok(Join::Joined(member)),
         None => {

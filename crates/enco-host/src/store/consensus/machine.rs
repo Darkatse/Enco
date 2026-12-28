@@ -6,7 +6,7 @@
 //! after it. What the database then holds is told to those that
 //! follow the control plane, in the order of the transactions.
 use super::{
-    BackendResult, Entry, LogId, Proposal, Published, Storage, StoredMembership, TypeConfig,
+    BackendResult, Entry, LogId, Published, Quorums, Storage, StoredMembership, TypeConfig,
     shapes::{Group, LogPosition},
 };
 use crate::sqlite::optional_document;
@@ -130,6 +130,12 @@ fn membership(connection: &Connection) -> Result<StoredMembership, StoreError> {
     }))
 }
 
+/// Whose votes count in the group the state machine has applied.
+pub(super) fn quorums(connection: &Connection) -> Result<Quorums, StoreError> {
+    let applied = membership(connection)?;
+    Ok(Quorums::of(applied.membership().get_joint_config()))
+}
+
 fn set_membership(
     connection: &Connection,
     membership: &StoredMembership,
@@ -173,7 +179,7 @@ pub(super) fn apply(
     let commands: Vec<_> = entries
         .iter()
         .filter_map(|entry| match &entry.payload {
-            EntryPayload::Normal(Proposal(command)) => Some(command),
+            EntryPayload::Normal(proposal) => Some(proposal.command()),
             EntryPayload::Blank | EntryPayload::Membership(_) => None,
         })
         .collect();

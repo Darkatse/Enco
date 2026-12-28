@@ -191,7 +191,7 @@ impl Copies {
     /// The copy then ends where the furthest of them does, the latest hold first. One that stopped
     /// stays where it is.
     pub(super) async fn gather(&self, root: SessionId) -> Result<(), StoreError> {
-        let connected = self.exchange.states().into_iter();
+        let connected = self.exchange.links().into_iter();
         let connected = connected.filter(|(_, state)| *state == LinkState::Connected);
         let with_trees = connected.filter(|(member, _)| self.exchange.is_full_node(*member));
         for (member, _) in with_trees {

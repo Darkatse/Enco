@@ -11,10 +11,12 @@
 mod applicant;
 mod own_record;
 mod ticket;
+mod voters;
 
 pub use applicant::{Answer, Applicant, Refusal};
 pub use own_record::{Declaration, DeclareError, Declared, OwnRecord};
 pub use ticket::{InvalidTicket, RelayPass, Relayed, Ticket, TicketSecret};
+pub use voters::{NamedVoters, VotersError};
 
 pub use crate::store::{DeclarationRefused, JoinRefused, StillVotes, TicketRefused};
 
@@ -26,7 +28,7 @@ use crate::{
 };
 use chrono::Duration;
 use enco_core::{ContentHash, DateTime, Member, NodeName, Utc};
-use enco_kernel::{Clock, RemovedNode, StoreError};
+use enco_kernel::{Clock, RemovedNode, StoreError, name_list};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -70,8 +72,8 @@ pub enum IssueError {
 pub enum RemoveError {
     /// No member of the Space has the name.
     #[error(
-        "no member of the Space is named {name}; its members are {}",
-        list(members)
+        "no member of the Space is named `{name}`; its members are {}",
+        name_list(members)
     )]
     NotAMember {
         /// The name asked for.
@@ -81,18 +83,27 @@ pub enum RemoveError {
     },
     /// The name is this node's, and the removal of a node ends what it hears of the Space, the
     /// answer to its own command included.
-    #[error("{name} is this node, which does not remove itself; another member can remove it")]
+    #[error("`{name}` is this node, which does not remove itself; another member can remove it")]
     ThisNode {
         /// This node's name.
         name: NodeName,
     },
     /// The control plane did not remove the member, which votes.
-    #[error("{name} was not removed: {refused}")]
+    #[error("`{name}` was not removed: {refused}")]
     StillVotes {
         /// The member's name.
         name: NodeName,
         /// Why not.
         refused: StillVotes,
+    },
+    /// The member votes no more, but its vote is needed until the change of the voters is complete,
+    /// which did not come about in time. Nothing was removed.
+    #[error(
+        "`{name}` cannot be removed yet: the change of who votes is still under way; `enco node list` shows when it is complete"
+    )]
+    VoteStillNeeded {
+        /// The member's name.
+        name: NodeName,
     },
     /// The Space's secrets could not be sealed anew, or this node has no decision on the removal.
     #[error(transparent)]
@@ -129,13 +140,11 @@ impl Membership {
     /// address and the Space runs no relay.
     pub async fn issue_ticket(&self) -> Result<Issued, IssueError> {
         let space = self.store.space();
-        let control = space.control_plane().await?;
-        let issuer = space.own_record(&control)?;
+        let nodes = space.applied_nodes();
+        let issuer = space.own_record(&nodes)?;
         let expires_at = self.clock.now() + TICKET_LIFETIME;
-        let relays = control
-            .members
-            .iter()
-            .filter_map(|member| member.relay.clone());
+        let relays = nodes.members.iter();
+        let relays = relays.filter_map(|member| member.relay.clone());
         let relayed = Relayed::new(relays.collect(), self.link.relay_pass(expires_at));
         let ticket =
             Ticket::of(issuer, relayed, TicketSecret::generate()).ok_or(IssueError::Undialable)?;
@@ -173,8 +182,8 @@ impl Membership {
         let with_it = |full: &[SecretRecipient]| [full, joining.as_slice()].concat();
         let join = |secrets| self.store.join(member.clone(), secrets);
         self.vault.change_members(with_it, join).await??;
-        let control = self.store.space().control_plane().await?;
-        Ok(control.members.into())
+        let nodes = self.store.space().applied_nodes();
+        Ok(nodes.members.clone().into())
     }
 
     /// Remove the member named `name` from the Space; the removed node, with the secrets it still
@@ -182,19 +191,32 @@ impl Membership {
     ///
     /// When it was a full node, every Space secret is sealed anew to those that remain, which takes
     /// back no value the node has read: those it knows are to be replaced. The node stops once it
-    /// learns of its removal, which this does not wait for. Fails when no member has the name, for
-    /// this node itself, for a member that votes, and when no decision on it reaches this node.
+    /// learns of its removal, which this does not wait for. For one that voted until just now it
+    /// waits until its vote is needed no more. Fails when no member has the name, for this node
+    /// itself, for a member that votes, and when no decision on it reaches this node.
     pub async fn remove(&self, name: &NodeName) -> Result<RemovedNode, RemoveError> {
-        let members = self.store.space().control_plane().await?.members;
-        let Some(member) = members.iter().find(|member| member.name == *name) else {
+        let space = self.store.space();
+        let nodes = space.applied_nodes();
+        let mut members = nodes.members.iter();
+        let Some(member) = members.find(|member| member.name == *name) else {
             return Err(RemoveError::NotAMember {
                 name: name.clone(),
-                members: members.into_iter().map(|member| member.name).collect(),
+                members: names_of(&nodes.members),
             });
         };
         let node = member.node;
         if node == self.store.member().node {
             return Err(RemoveError::ThisNode { name: name.clone() });
+        }
+        let still_votes = |refused| RemoveError::StillVotes {
+            name: name.clone(),
+            refused,
+        };
+        if nodes.voters.contains(&node) {
+            return Err(still_votes(StillVotes));
+        }
+        if !space.until_vote_unneeded(node).await {
+            return Err(RemoveError::VoteStillNeeded { name: name.clone() });
         }
         let without_it = |full: &[SecretRecipient]| {
             let remain = full.iter().filter(|full| full.node != node);
@@ -205,11 +227,8 @@ impl Membership {
         self.vault
             .change_members(without_it, remove)
             .await?
-            .map_err(|refused| RemoveError::StillVotes {
-                name: name.clone(),
-                refused,
-            })?;
-        let removed = self.store.space().control_plane().await?.removed;
+            .map_err(still_votes)?;
+        let removed = space.control_plane().await?.removed;
         let removed = removed.into_iter().find(|removed| removed.node == node);
         removed.ok_or_else(|| {
             StoreError::backend(format!("node {node} was removed and has no record")).into()
@@ -232,7 +251,7 @@ impl Membership {
     }
 }
 
-fn list(names: &[NodeName]) -> String {
-    let names: Vec<_> = names.iter().map(NodeName::as_str).collect();
-    names.join(", ")
+fn names_of<'a>(members: impl IntoIterator<Item = &'a Member>) -> Vec<NodeName> {
+    let members = members.into_iter();
+    members.map(|member| member.name.clone()).collect()
 }

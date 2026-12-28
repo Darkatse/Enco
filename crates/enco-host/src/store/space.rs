@@ -4,7 +4,7 @@
 //! what the node says to the other members. A node that runs Sessions has a
 //! [`FullNodeStore`](super::FullNodeStore) on top of it, in the same database.
 use super::{
-    CreatedTo, StoreError,
+    CreatedTo, KnownNodes, StoreError,
     consensus::{self, Consensus, Published},
     content::Contents,
     control,
@@ -52,14 +52,10 @@ impl SpaceStore {
         self.database.read(consensus::status).await
     }
 
-    /// This node's own record in `control`, which was read from this store.
-    pub(crate) fn own_record<'a>(
-        &self,
-        control: &'a ControlPlane,
-    ) -> Result<&'a Member, StoreError> {
-        let mut members = control.members.iter();
-        members
-            .find(|member| member.node == self.member.node)
+    /// This node's own record in `nodes`, which this store gave.
+    pub(crate) fn own_record<'a>(&self, nodes: &'a KnownNodes) -> Result<&'a Member, StoreError> {
+        nodes
+            .member(self.member.node)
             .ok_or_else(|| StoreError::backend("this node is not among the members of its Space"))
     }
 
@@ -81,9 +77,23 @@ impl SpaceStore {
         self.consensus.stop().await
     }
 
+    /// The records of the Space's nodes as this node has applied them.
+    ///
+    /// What a command of this node changed is among them once it has been decided here.
+    pub(crate) fn applied_nodes(&self) -> Arc<KnownNodes> {
+        self.published.applied_nodes().borrow().clone()
+    }
+
+    /// The newest records of the Space's nodes that this node has seen, which its link goes by.
+    ///
+    /// They may be newer than [`Self::applied_nodes`], when another member gave them.
+    pub(crate) fn newest_nodes(&self) -> Arc<KnownNodes> {
+        self.published.newest_nodes().borrow().clone()
+    }
+
     /// How this node's link stands with each other member now.
     pub(crate) fn links(&self) -> BTreeMap<NodeId, LinkState> {
-        self.exchange.states()
+        self.exchange.links()
     }
 
     /// How this node stands with the relay each member's record declares, as its link has it.

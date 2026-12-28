@@ -14,8 +14,8 @@ pub(super) mod secrets;
 pub(super) use decisions::{
     archive_root_decision, change_holder_decision, create_root_decision, decided,
     forget_memory_decision, is_decided, join_decision, register_decision, remove_member_decision,
-    remove_secret_decision, save_memory_decision, set_secret_decision, update_member_decision,
-    update_memory_decision,
+    remove_secret_decision, save_memory_decision, set_secret_decision, set_voters_decision,
+    update_member_decision, update_memory_decision,
 };
 
 use super::{BackendResult, FoundedError, encode, rows, signed};
@@ -208,6 +208,7 @@ fn write(connection: &Connection, row: &TableWrite) -> Result<(), StoreError> {
             ControlWrite::Uptime { node, uptime } => {
                 members::set_uptime(connection, *node, *uptime)
             }
+            ControlWrite::Vote { node, votes } => members::set_vote(connection, *node, *votes),
             ControlWrite::Root(root) => list_root(connection, root),
             ControlWrite::ChangeHolder { root, change } => change_holder(connection, *root, change),
             ControlWrite::ArchiveRoot { root, at } => archive_root(connection, *root, *at),

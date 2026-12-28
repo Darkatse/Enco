@@ -5,7 +5,7 @@ use enco_core::{
     Registration, Relay, Sealed, SecretName, SessionId, Statement, Uptime, Utc,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One request to the control plane, decided once, however often it arrives.
 ///
@@ -81,6 +81,15 @@ pub enum CommandBody {
         relay: RelayChange<Relay>,
         /// Whether its machine is there all the time from now on; none leaves that as it is.
         uptime: Option<Uptime>,
+    },
+    /// Have these members vote on the order of commands from now on, and no other.
+    ///
+    /// Accepted when each is a member, their number is odd, and full nodes are more than half of
+    /// them: so whichever of them come to a majority, a full node is among them. A list that names
+    /// those that vote already records nothing.
+    SetVoters {
+        /// Every member that is to vote.
+        voters: BTreeSet<NodeId>,
     },
     /// Give a name a root. Accepted unless the root's identity is already listed.
     CreateRoot {

@@ -57,10 +57,11 @@ pub enum RoamObstacle {
     },
     /// The other node's copy of the tree stopped, until Enco restarts there.
     CopyStopped,
-    /// The node that holds the tree is not connected with the one that leads the control plane.
-    LeaderNotConnected {
-        /// The node that leads the control plane.
-        leader: NodeName,
+    /// The node that holds the tree is not connected with nodes that it takes to record where the
+    /// tree goes.
+    ControlPlaneOutOfReach {
+        /// The nodes it is not connected with, at least one.
+        nodes: Vec<NodeName>,
     },
     /// The control plane stopped on the node that holds the tree, until Enco restarts there.
     ControlPlaneStopped,
@@ -70,11 +71,8 @@ pub enum RoamObstacle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RoamFailure {
-    /// The node that leads the control plane was asked for the change of holder and recorded none.
-    NotRecorded {
-        /// The node that leads the control plane.
-        leader: NodeName,
-    },
+    /// The control plane was asked for the change of holder and recorded none in time.
+    NotRecorded,
     /// The other node's copy of the tree was not complete in time.
     CopyIncomplete,
     /// Enco restarted on the node that holds the tree before the tree left it.

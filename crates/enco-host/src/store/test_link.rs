@@ -12,10 +12,11 @@ use std::{
 use tokio::sync::mpsc;
 
 /// A link whose requests from the members come over a channel, and whose own get `answers` in
-/// turn, then none.
+/// turn, then none. It stands with the members as `states` says.
 pub(super) struct TestLink {
     incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
     answers: Mutex<std::vec::IntoIter<Result<Vec<u8>, Unreached>>>,
+    states: BTreeMap<NodeId, LinkState>,
 }
 
 impl TestLink {
@@ -28,8 +29,19 @@ impl TestLink {
         let link = Arc::new(Self {
             incoming: tokio::sync::Mutex::new(incoming),
             answers: Mutex::new(answers.into_iter()),
+            states: BTreeMap::new(),
         });
         (link, requests)
+    }
+
+    /// The link that stands with the members as `states` says, and over which nothing goes.
+    pub(super) fn standing(states: BTreeMap<NodeId, LinkState>) -> Arc<Self> {
+        let (_, incoming) = mpsc::unbounded_channel();
+        Arc::new(Self {
+            incoming: tokio::sync::Mutex::new(incoming),
+            answers: Mutex::default(),
+            states,
+        })
     }
 }
 
@@ -53,7 +65,7 @@ impl Link for TestLink {
     }
 
     fn states(&self) -> BTreeMap<NodeId, LinkState> {
-        BTreeMap::new()
+        self.states.clone()
     }
 
     fn relays(&self) -> BTreeMap<NodeId, RelayState> {

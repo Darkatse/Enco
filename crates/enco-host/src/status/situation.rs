@@ -217,11 +217,19 @@ pub enum AttentionKind<'a> {
     /// The control plane takes no command from this node.
     ///
     /// Creating or archiving a root Session, registering the shared intent, setting a Space
-    /// secret, saving or changing a memory, having a node join and removing a member fail
-    /// meanwhile; Sessions that exist run on.
+    /// secret, saving or changing a memory, having a node join, removing a member and changing who
+    /// votes fail meanwhile; Sessions that exist run on.
     ControlPlaneUnavailable {
         /// Why the control plane takes no command from this node.
         unavailable: Unavailable,
+    },
+    /// While this voter is away nothing can be decided in the Space, though the others that vote
+    /// are a majority: they do not reach one another without it.
+    VoterIndispensable {
+        /// The voter.
+        node: &'a NodeName,
+        /// The others that vote.
+        others: Vec<NodeName>,
     },
     /// The Scheduler stopped after a failure, and reminders are not delivered.
     SchedulerStopped {

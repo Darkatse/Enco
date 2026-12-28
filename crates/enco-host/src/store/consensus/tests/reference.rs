@@ -8,6 +8,7 @@
 mod follow;
 mod membership;
 mod met;
+mod published;
 
 use super::{model::Model, script::Script, *};
 use crate::store::{consensus::Entry, registry, subtree};
@@ -26,7 +27,7 @@ use rand::RngExt;
 use rusqlite::Connection;
 use std::collections::BTreeMap;
 
-const SEEDS: u64 = 32;
+const SEEDS: u64 = 40;
 const STEPS: usize = 30;
 
 #[test]
@@ -62,7 +63,7 @@ fn a_snapshot_without_a_registration_the_node_runs_is_not_installed() {
     // The control plane as it was when the Space had just been founded.
     let node = run.script.node;
     let mut founded = Replica::new(node);
-    let found = EntryPayload::Normal(Proposal(Command::found(founder(node))));
+    let found = EntryPayload::Normal(Proposal::logged(Command::found(founder(node)).into()));
     founded.apply(&[run.entry(1, found)]).unwrap();
     let earlier = machine::snapshot(founded.connection()).unwrap();
     run.stepping.install(&earlier).unwrap_err();
@@ -258,7 +259,7 @@ impl Run {
                     Some(_) => {}
                 }
                 self.sent.push(command.clone());
-                EntryPayload::Normal(Proposal(command))
+                EntryPayload::Normal(Proposal::logged(command.into()))
             };
             let entry = self.entry(self.log.len() as u64 + 1, payload);
             self.log.push(entry);
@@ -303,6 +304,9 @@ impl Run {
     /// Both databases against the model, and against each other.
     fn check(&mut self, context: &str) {
         self.met.name_used_again |= membership::name_used_again(&self.model.control);
+        let control = &self.model.control;
+        self.met.founder_votes_no_more |=
+            control.is_founded() && !control.voters().contains(&self.script.node);
         let exported = self.model.exported();
         let position = self.log.last().map(|entry| entry.log_id.clone());
         let unfollowed = &self.model.control.registrations()[self.followed..];

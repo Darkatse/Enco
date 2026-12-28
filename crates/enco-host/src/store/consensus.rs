@@ -2,14 +2,20 @@
 //! in one order.
 //!
 //! Its log and state live in the store's database, and applying what it commits is the
-//! transaction that writes the control plane's tables. The founder alone votes, and so leads;
-//! every other member learns the log from it over the link.
-mod group;
+//! transaction that writes the control plane's tables. The members the owner named vote, and elect
+//! one of them to put the commands in order; every other member learns the log from it over the
+//! link. Which one that is changes by itself, and is no one's concern outside this module.
+mod keeping_up;
+mod leading;
 mod log;
 mod machine;
 mod network;
 mod published;
+mod quorums;
+mod recorder;
+mod replica;
 mod shapes;
+mod standing;
 mod submit;
 #[cfg(test)]
 mod tests;
@@ -19,40 +25,31 @@ use super::{
     BackendResult, Database, FoundedError,
     content::Contents,
     control,
-    database::{self, CreatedTo},
+    database::{self, CreatedTo, JoinAs},
     exchange::{Exchange, Serving},
 };
-use crate::{link::LinkState, sqlite::Ordered};
-use enco_core::{NodeId, NodeName, NodeRef};
-use enco_kernel::{ControlError, ControlPlane, RemovedNode, StoreError, SubmitError, Unavailable};
-use enco_space::{Command, MemberRecord, MemberState, SPACE_VERSION};
-use group::Alignment;
+use crate::{following::Following, link::LinkState, sqlite::Ordered};
+use enco_core::NodeId;
+use enco_kernel::{ControlPlane, RemovedNode, StoreError, Unavailable};
+use enco_space::{MemberRecord, MemberState, SPACE_VERSION};
+use leading::Leading;
 use log::Log;
 use machine::Machine;
 use network::Answerer;
 use openraft::{
-    Config, EmptyNode, Raft, RaftMetrics, SnapshotPolicy,
-    type_config::{
-        alias::{EntryOf, LogIdOf, StoredMembershipOf, VoteOf},
-        async_runtime::WatchReceiver,
-    },
+    EmptyNode,
+    type_config::alias::{EntryOf, LogIdOf, StoredMembershipOf, VoteOf},
 };
 pub use published::KnownNodes;
 pub(super) use published::{AppliedSpace, Published};
+pub use quorums::Quorums;
+use recorder::{Proposal, Recorder};
+use replica::Replica;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, io, sync::Arc};
-use submit::Admission;
-use submit::{Seat, unavailable};
-use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, DropGuard};
 pub(super) use wire::COMMAND_MAX_BYTES;
-
-/// How often the leader tells every other member how far the log is committed, in milliseconds.
-///
-/// A member applies only what it was told is committed, and does not keep that: one that stopped
-/// before it applied the last entries learns it anew from this, not from the next command.
-const HEARTBEAT_INTERVAL_MS: u64 = 5_000;
 
 /// A replica in the Space's Raft group: its node, and which of the node's joins it began with.
 ///
@@ -77,17 +74,6 @@ impl fmt::Display for ReplicaId {
     }
 }
 
-/// A command as the data of a log entry. openraft names an entry's data in its traces, and a
-/// command is named by its identity.
-#[derive(Debug, Clone)]
-pub(super) struct Proposal(Command);
-
-impl fmt::Display for Proposal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "command {}", self.0.id)
-    }
-}
-
 openraft::declare_raft_types!(
     /// The types of the Space's Raft group: its entries carry commands to the control plane, and
     /// a command's decision is read from the database, not from the reply.
@@ -99,22 +85,21 @@ type LogId = LogIdOf<TypeConfig>;
 type Vote = VoteOf<TypeConfig>;
 type StoredMembership = StoredMembershipOf<TypeConfig>;
 
-/// This node's replica, running.
+/// This node's replica, running, with the tasks around it.
 pub(super) struct Consensus {
-    raft: Raft<TypeConfig, Machine>,
-    /// Keeps the Raft group in step with the Space's members while this replica leads.
-    alignment: Arc<Alignment>,
+    replica: Replica,
+    /// Does what falls to the replica that leads, whenever this one does.
+    leading: Following,
+    /// Asks the other members what this node missed while it does not keep up.
+    keeping_up: Following,
+    /// Records the commands of this node and of the others while this node leads.
+    recorder: Arc<Recorder>,
     database: Ordered<Database>,
     /// This node's content: a registration goes on only while it holds what the registration
-    /// names, and what the leader lacks is brought from here.
+    /// names, and what the one that records it lacks is brought from here.
     contents: Arc<Contents>,
-    /// What reaches the other members: the replica's requests go out through it, and it hands
-    /// the replica what the others send it.
-    exchange: Arc<Exchange>,
-    /// The running inbound answering tasks started on `exchange`, owned by this replica.
+    /// The running tasks that answer the other members, owned by this replica.
     serving: Serving,
-    /// How far the replica has applied, as it publishes it.
-    applied: watch::Receiver<Option<u64>>,
     /// Cancelled once no task of the replica holds its storage any more.
     released: CancellationToken,
 }
@@ -123,18 +108,15 @@ impl Consensus {
     /// Start `node`'s replica over `database`, created to do `created_to`; it reaches the other
     /// members through `exchange` and tells `published` what it applies.
     ///
-    /// From then on, until it stops, `exchange` hands it the log the leader sends and the
-    /// commands the other members hand this node, and tells it when a member says that this node
-    /// was removed from the Space.
+    /// From then on, until it stops, `exchange` hands it the log the leader sends and the other
+    /// members' questions, and tells it when a member says that this node was removed from the
+    /// Space.
     ///
-    /// Either replica has published what its storage holds when this returns, so where a
-    /// command is decided is read from the stored vote from then on. The replica of a database
-    /// created to found a Space forms the Raft group by itself when the group does not exist,
-    /// and this returns once it leads, the database reflects everything committed before and
-    /// the Raft group is in step with the members, so what the caller reads next is current.
-    /// The replica of a database created to join one waits for no other member: it takes the
-    /// log from the leader as that reaches it, and the database may lag behind what the Space
-    /// has decided.
+    /// The replica of a database created to found a Space forms the Raft group by itself when the
+    /// group does not exist. One that votes alone, whoever founded the Space, is a majority by
+    /// itself: this returns once the database reflects everything decided before, so what the
+    /// caller reads next is current. Every other replica waits for no member: the database may lag
+    /// behind what the Space has decided, and catches up as the log reaches it.
     ///
     /// `published` was read from `database`: reading it refused a Space founded at another
     /// version than this host speaks, so no replica writes over one.
@@ -146,62 +128,34 @@ impl Consensus {
         published: Published,
         contents: Arc<Contents>,
     ) -> Result<Self, StoreError> {
-        let replica = ReplicaId::of(node);
-        // Nothing but a test takes a snapshot, and the log is never purged. The election
-        // timeouts only have to exceed the heartbeat interval: a voter alone in its group elects
-        // itself without waiting for them.
-        let config = Config {
-            heartbeat_interval: HEARTBEAT_INTERVAL_MS,
-            election_timeout_min: 2 * HEARTBEAT_INTERVAL_MS,
-            election_timeout_max: 3 * HEARTBEAT_INTERVAL_MS,
-            snapshot_policy: SnapshotPolicy::Never,
-            ..Config::default()
-        };
-        let nodes = exchange.nodes();
+        let witness = created_to == CreatedTo::Join(JoinAs::Witness);
         let record = database
             .run(|database| control::load(&mut database.connection))
             .await
             .backend()??;
         let (storage, released) = Storage::over(database.clone());
-        let raft = Raft::new(
-            replica.clone(),
-            Arc::new(config.validate().backend()?),
-            network::Members::over(Arc::clone(&exchange)),
+        let replica = Replica::new(
+            node,
+            witness,
+            Arc::clone(&exchange),
+            published.clone(),
             Log::new(storage.clone()),
             Machine::new(storage, published.clone(), record),
         )
-        .await
-        .backend()?;
-        let alignment = Arc::new(Alignment::new(raft.clone(), nodes));
-        // The replica answers only once it has published what its storage holds, and `seat`
-        // reads what it publishes: asked before that, it would find no vote and so no leader.
-        let started: Result<(), StoreError> = async {
-            let initialized = raft.is_initialized().await.backend()?;
-            if created_to == CreatedTo::Found {
-                if !initialized {
-                    raft.initialize(BTreeMap::from([(replica, EmptyNode {})]))
-                        .await
-                        .backend()?;
-                }
-                raft.wait_for_recovery(None).await.backend()?;
-                alignment.at_start().await?;
-            }
-            Ok(())
-        }
-        .await;
-        // A replica that cannot start is stopped, and lets go of the database, before the
+        .await?;
+        // A replica that cannot begin is stopped, and lets go of the database, before the
         // failure is returned; that failure is the one told.
-        if let Err(error) = started {
-            let _ = raft.try_shutdown().await;
+        if let Err(error) = replica.begin(created_to).await {
+            let _ = replica.raft.try_shutdown().await;
             released.cancelled().await;
             return Err(error);
         }
-        let answerer = Arc::new(Answerer::new(
-            raft.clone(),
-            Arc::clone(&alignment),
+        let recorder = Arc::new(Recorder::new(
+            replica.clone(),
             database.clone(),
-            contents.clone(),
+            Arc::clone(&contents),
         ));
+        let answerer = Arc::new(Answerer::new(replica.clone(), Arc::clone(&recorder)));
         let appending = Arc::clone(&answerer);
         let removed = published.removed().clone();
         let serving = exchange.serve(
@@ -211,87 +165,30 @@ impl Consensus {
             },
             move |body| {
                 let answerer = Arc::clone(&answerer);
-                async move { answerer.submit(&body).await }
+                async move { answerer.answer(&body).await }
             },
             record_removal(database.clone(), removed),
         );
         Ok(Self {
-            raft,
-            alignment,
+            leading: Leading::start(replica.clone()),
+            keeping_up: keeping_up::start(replica.clone()),
+            replica,
+            recorder,
             database: database.clone(),
             contents,
-            exchange,
             serving,
-            applied: published.applied(),
             released,
         })
     }
 
-    /// Have the control plane decide `command`: here when this node leads it, and otherwise by
-    /// the member that leads, to which the command is handed over the link.
-    ///
-    /// When this returns `Ok`, the database holds the command's decision, the rows it added and
-    /// this node's Session rows as they follow them. A command this node has seen decided is
-    /// decided: nothing is written or sent for it again, which is how a caller that derives a
-    /// command's identity from its cause settles it after a crash.
-    ///
-    /// A failure says what is known to have happened. After [`ControlError::Unavailable`] and
-    /// [`ControlError::LeaderTookNothing`], nothing happened. After
-    /// [`ControlError::DecisionUnknown`], the command was taken, or may have been, and no decision
-    /// reached this node: it may have taken effect, or may yet. A registration naming content this
-    /// node does not hold fails with [`StoreError::Artifact`] or [`StoreError::Blob`] for the first
-    /// of it, and nothing is written or sent.
-    pub(super) async fn submit(&self, command: Command) -> Result<(), SubmitError> {
-        let admission = submit::admit(&self.database, &self.contents, &command).await?;
-        match admission {
-            Admission::Decided => return Ok(()),
-            Admission::Lacking(lacking) => return Err(lacking.missing().into()),
-            Admission::Open => {}
-        }
-        match self.seat()? {
-            Seat::Stopped { reason } => {
-                Err(ControlError::Unavailable(Unavailable::Stopped { reason }).into())
-            }
-            Seat::Leads => submit::write(&self.raft, &self.alignment, command).await,
-            Seat::Follows { leader } => self.hand(&leader, command).await,
-        }
-    }
-
-    /// Where a command of this node is decided now.
-    ///
-    /// Fails only for the faults: this node neither leads nor knows a leader, or the leader is
-    /// not among the published members.
-    fn seat(&self) -> Result<Seat, StoreError> {
-        if let Some(reason) = self.stopped() {
-            return Ok(Seat::Stopped { reason });
-        }
-        let forward = match self.raft.as_leader() {
-            Ok(_) => return Ok(Seat::Leads),
-            Err(forward) => forward,
-        };
-        let node = forward
-            .leader_id
-            .ok_or_else(|| StoreError::backend("this node does not lead, and no leader is known"))?
-            .node;
-        let name = self.exchange.member_name(node).ok_or_else(|| {
-            StoreError::backend(format!("the leader {node} is not a member of the Space"))
-        })?;
-        Ok(Seat::Follows {
-            leader: NodeRef { id: node, name },
-        })
-    }
-
-    /// Why the replica stopped, when it has; it takes no command from then on.
-    ///
-    /// None as well for a replica that is stopping and has not said why yet;
-    /// [`Consensus::ended`] waits for that.
+    /// Why the replica stopped, when it has, as [`Replica::stopped`] says.
     pub(super) fn stopped(&self) -> Option<String> {
-        stopped(&self.raft)
+        self.replica.stopped()
     }
 
     /// Wait until the replica has ended by itself; why it stopped.
     pub(super) async fn ended(&self) -> String {
-        ended(&self.raft).await
+        self.replica.ended().await
     }
 
     /// Stop the exchange and the replica, and wait until both have ended and let go of the
@@ -301,12 +198,16 @@ impl Consensus {
     /// Fails when the replica or an answer of the exchange had panicked, after the same wait.
     pub(super) async fn stop(&self) -> Result<(), StoreError> {
         let serving_stopped = self.serving.stop().await;
-        let joined = self.raft.try_shutdown().await;
+        let leading_stopped = self.leading.shutdown().await;
+        let keeping_up_stopped = self.keeping_up.shutdown().await;
+        let joined = self.replica.raft.try_shutdown().await;
         self.released.cancelled().await;
         // An operation whose caller stopped waiting, as an answer given up does, still runs to its
         // end: the next in the queue starts after it.
         self.database.run(|_| ()).await.backend()?;
         joined.backend()?;
+        leading_stopped.backend()?;
+        keeping_up_stopped.backend()?;
         serving_stopped
     }
 }
@@ -328,8 +229,8 @@ async fn record_removal(database: Ordered<Database>, removed: CancellationToken)
 ///
 /// An open store's Space is founded, so a database that has applied no founding is a fault.
 pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError> {
-    let space = AppliedSpace::read(connection).map_err(FoundedError::into_store)?;
-    let Some(records) = space.records else {
+    let records = control::founded_records(connection).map_err(FoundedError::into_store)?;
+    let Some(records) = records else {
         return Err(StoreError::backend(
             "the store is open and its Space is not founded",
         ));
@@ -358,10 +259,9 @@ pub(super) fn status(connection: &Connection) -> Result<ControlPlane, StoreError
 impl super::SpaceStore {
     /// Why the control plane takes no command from this node now; none while it takes them.
     ///
-    /// It reads where this node's commands are decided now and how the link stands with the
-    /// member that leads, by the same rule a command of this node meets. Fails only for a fault
-    /// of this store: a node that neither leads nor knows which member does.
-    pub fn unavailable(&self) -> Result<Option<Unavailable>, StoreError> {
+    /// It says how things stand now. A command waits a while for them to change, as when the voters
+    /// are electing another leader.
+    pub fn unavailable(&self) -> Option<Unavailable> {
         self.unavailable_with(&self.links())
     }
 
@@ -370,54 +270,17 @@ impl super::SpaceStore {
     pub(crate) fn unavailable_with(
         &self,
         links: &BTreeMap<NodeId, LinkState>,
-    ) -> Result<Option<Unavailable>, StoreError> {
-        Ok(unavailable(&self.consensus.seat()?, links))
-    }
-
-    /// The member that leads the control plane, by its name; none when this node does, or its
-    /// replica stopped.
-    pub(super) fn leader(&self) -> Result<Option<NodeName>, StoreError> {
-        Ok(match self.consensus.seat()? {
-            Seat::Follows { leader } => Some(leader.name),
-            Seat::Leads | Seat::Stopped { .. } => None,
-        })
+    ) -> Option<Unavailable> {
+        self.consensus.replica.unavailable(links)
     }
 
     /// Why this node's replica of the control plane stopped, when it has.
     ///
     /// A stopped replica applies nothing more until the host restarts, so the node learns of no
-    /// later registration or memory. It is the replica's own fact, read without asking which member
-    /// leads.
+    /// later registration or memory.
     pub(crate) fn control_plane_stopped(&self) -> Option<String> {
         self.consensus.stopped()
     }
-}
-
-/// Why `raft`'s replica stopped, when it has; it takes no command from then on.
-fn stopped(raft: &Raft<TypeConfig, Machine>) -> Option<String> {
-    raft.metrics()
-        .borrow_watched()
-        .running_state
-        .as_ref()
-        .err()
-        .map(ToString::to_string)
-}
-
-/// Wait until `raft`'s replica has ended; why it stopped.
-///
-/// The replica is left to stop by itself, so the reason is its own: told to shut down first, it
-/// would give that as the reason. Once its main task is joined it takes no command.
-async fn ended(raft: &Raft<TypeConfig, Machine>) -> String {
-    let is_stopped = |metrics: &RaftMetrics<TypeConfig>| metrics.running_state.is_err();
-    // It ends without giving a reason only by panicking, which the join then reports.
-    let _ = raft
-        .wait(None)
-        .metrics(is_stopped, "the replica stops")
-        .await;
-    let joined = raft.try_shutdown().await;
-    stopped(raft)
-        .or_else(|| joined.err().map(|panicked| panicked.to_string()))
-        .unwrap_or_else(|| "no reason was given".into())
 }
 
 /// What each task of the replica holds of the store: its database, and a share of the guard

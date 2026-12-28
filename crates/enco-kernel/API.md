@@ -125,6 +125,8 @@ Session execution through explicit ports.
 - struct `LogReader` — A reader of one Session's Log, which gives each entry once, in order, as it is committed.
 - struct `MisnamedNode` — A name in the `nodes` of an entry that is no full node's.
 - struct `MisnamedNodes` — An entry of the configuration whose `nodes` name what is no full node of the Space: the entry is in effect on none of them.
+- enum `Missing` — Why a node cannot count on another one to decide a command.
+- struct `MissingNode` — A node that it takes to decide a command, and that this node cannot count on now.
 - enum `Need` — A use's interface and behavior requirements, shared by wiring checks and real probes.
 - struct `NewRoot` — A root Session to list in the root directory, the authority over root names.
 - enum `NoReplyModel` — Why a Session has no reply model on this node; its next Round fails for the same reason.
@@ -133,7 +135,7 @@ Session execution through explicit ports.
 - struct `NodeSettings` — The tables of a node's own configuration, `node/config.toml`: those that concern the node alone.
 - struct `NodeState` — This node's references and observations; another node keeps its own.
 - enum `NotFullNode` — Why a name is no full node's, so that no work can go to a node by it.
-- enum `NotTaken` — Why the member that leads the control plane took nothing of a command handed to it.
+- enum `NotTaken` — Why a member took nothing of a command it was handed to record.
 - struct `OfferedMemories` — The memories offered for one Round, and what could not be offered.
 - struct `OpenSecret` — One secret as a node opened it.
 - struct `OpenSecrets` — What a secrets store publishes: the secrets a node can open, and every record that holds a value, as it stood on the node then.
@@ -238,10 +240,12 @@ Session execution through explicit ports.
 - fn `builtin_tool_specs` — The declarations of the kernel's own tools, for whoever declares every tool of a host.
 - fn `described` — Names a plugin's code for the model and the owner, saying which host shipped factory code.
 - fn `fork_notice` — What the root is told of a fork: of `parts`, its own first, and of the `unread` inputs; none when there is nothing to tell.
+- fn `name_list` — `names` as one phrase: "`a`", "`a` and `b`", or "`a`, `b` and `c`".
 - fn `one_line` — The words of `texts`, joined by single spaces, on one line of at most `max` characters, which ends in `…` when it is cut.
 - fn `parse_table` — Parse one owner's table without interpreting other tables.
 - fn `plugin_settings` — Parse plugin settings using the same ownership boundary as registration.
 - fn `required_arguments` — What a call of `tool` was given for each argument the tool requires, in the order in which `plan` lists them; what else it was given is left out.
+- fn `why_missing` — Why this node cannot count on `missing`, as clauses that go on after a colon.
 - type `ComposerOptions` — A profile's composer options: a JSON object whose shape the composer's schema declares.
 - const `CHANNEL_MAX_BACKOFF` — The longest wait between attempts of a channel operation, and how long a socket must stay open before its reconnect skips the wait.
 - const `ENDPOINT_TABLE` — Named endpoint entries: `[endpoint.<name>]`.
@@ -2227,9 +2231,12 @@ impl Debug for ContextUsage
 ```rust
 pub enum ControlError {
     Unavailable(super::Unavailable),
-    LeaderTookNothing {
-        leader: NodeName,
+    TookNothing {
+        node: NodeName,
         cause: NotTaken,
+    },
+    Unclaimed {
+        seconds: u64,
     },
     DecisionUnknown {
         command: CommandId,
@@ -2241,10 +2248,13 @@ pub enum ControlError {
 Why this node has no decision of the control plane on a command, while its own store is whole.
 
 - `Unavailable` — The control plane takes no command from this node now: nothing happened.
-- `LeaderTookNothing` — The member that leads the control plane was handed the command and took nothing, so
-  nothing happened. The failure is that member's: this node's store is whole.
-  - `leader` — The member that leads.
+- `TookNothing` — The member that was to record the command took nothing, so nothing happened. The failure is
+  that member's: this node's store is whole.
+  - `node` — The member, where the failure is to be looked into.
   - `cause` — Why it took nothing.
+- `Unclaimed` — No member took the command in time, though this node reaches as many as it takes: nothing
+  happened.
+  - `seconds` — How long this node tried.
 - `DecisionUnknown` — The control plane took the command, or may have, and no decision reached this node.
 
   Whether it was decided is not known here: it may have taken effect, or may yet.
@@ -4513,6 +4523,69 @@ impl PartialEq for MisnamedNodes
 impl Serialize for MisnamedNodes
 ```
 
+## enum `Missing`
+
+`src/ports/store/control.rs`
+
+```rust
+pub enum Missing {
+    NotConnected,
+    SpaceVersion {
+        ours: u32,
+        theirs: u32,
+    },
+    Stopped {
+        reason: String,
+    },
+}
+```
+
+Why a node cannot count on another one to decide a command.
+
+- `NotConnected` — The two are not connected.
+- `SpaceVersion` — The two speak different Space versions, and such nodes do not connect.
+  - `ours` — The version this node speaks.
+  - `theirs` — The version the other one speaks.
+- `Stopped` — The other one answered that its replica of the control plane has stopped, until its host
+  restarts.
+  - `reason` — Why it stopped.
+
+Implements:
+
+```rust
+impl Clone for Missing
+impl Debug for Missing
+impl Eq for Missing
+impl PartialEq for Missing
+impl Serialize for Missing
+```
+
+## struct `MissingNode`
+
+`src/ports/store/control.rs`
+
+```rust
+pub struct MissingNode {
+    pub node: NodeName,
+    pub why: Missing,
+}
+```
+
+A node that it takes to decide a command, and that this node cannot count on now.
+
+- `node` — The node's name.
+- `why` — Why this node cannot count on it; in JSON its fields sit beside the name.
+
+Implements:
+
+```rust
+impl Clone for MissingNode
+impl Debug for MissingNode
+impl Eq for MissingNode
+impl PartialEq for MissingNode
+impl Serialize for MissingNode
+```
+
 ## enum `Need`
 
 `src/registry.rs`
@@ -4770,9 +4843,6 @@ impl Serialize for NotFullNode
 
 ```rust
 pub enum NotTaken {
-    Stopped {
-        reason: String,
-    },
     Failed {
         reason: String,
     },
@@ -4780,13 +4850,10 @@ pub enum NotTaken {
 }
 ```
 
-Why the member that leads the control plane took nothing of a command handed to it.
+Why a member took nothing of a command it was handed to record.
 
 Its text speaks of that member, so whoever shows it names the member first.
 
-- `Stopped` — Its replica of the control plane stopped after a failure; it takes nothing until its
-  host restarts.
-  - `reason` — Why it stopped.
 - `Failed` — A fault of its store kept it from taking the command.
   - `reason` — The fault, as that member gives it.
 - `Lacking` — It went on lacking content the command names until the handoff ended.
@@ -7612,13 +7679,8 @@ pub enum Unavailable {
     Stopped {
         reason: String,
     },
-    Unreached {
-        leader: NodeName,
-    },
-    SpaceVersion {
-        leader: NodeName,
-        ours: u32,
-        theirs: u32,
+    OutOfReach {
+        missing: Vec<MissingNode>,
     },
 }
 ```
@@ -7628,19 +7690,13 @@ Why the Space's control plane takes no command from this node.
 Meanwhile the Sessions this node holds run on, delegating and archiving their children as
 before, and this node's own registrations and secrets are written. Creating or archiving a
 root, registering the shared intent, setting a Space secret, saving or changing a memory,
-having a node join and removing a member fail with the reason this names.
+having a node join, removing a member and changing who votes fail with the reason this names.
 
 - `Stopped` — This node's replica of the control plane stopped after a failure; it takes and applies
   nothing until the host restarts.
   - `reason` — Why it stopped.
-- `Unreached` — This node does not lead the control plane and is not connected with the member that
-  does.
-  - `leader` — The member that leads.
-- `SpaceVersion` — The member that leads speaks another Space version, and nodes of different versions do
-  not connect.
-  - `leader` — The member that leads.
-  - `ours` — The version this node speaks.
-  - `theirs` — The version the leader speaks.
+- `OutOfReach` — This node misses nodes that it takes to decide its commands.
+  - `missing` — The nodes it misses, at least one.
 
 Implements:
 
@@ -9025,6 +9081,16 @@ when there is nothing to tell.
 that the entries name, by which a call is told with the arguments its tool requires. All of it
 is in `record`, whose items can be read at `path`.
 
+## fn `name_list`
+
+`src/phrase.rs`
+
+```rust
+pub fn name_list(names: impl IntoIterator<Item = impl Display>) -> String
+```
+
+`names` as one phrase: "`a`", "`a` and `b`", or "`a`, `b` and `c`".
+
 ## fn `one_line`
 
 `src/phrase.rs`
@@ -9068,6 +9134,16 @@ pub fn required_arguments<'a>(plan: &enco_core::ContextPlan, tool: &str, argumen
 
 What a call of `tool` was given for each argument the tool requires, in the order in which
 `plan` lists them; what else it was given is left out.
+
+## fn `why_missing`
+
+`src/ports/store/control.rs`
+
+```rust
+pub fn why_missing(missing: &[MissingNode]) -> String
+```
+
+Why this node cannot count on `missing`, as clauses that go on after a colon.
 
 ## type `ComposerOptions`
 

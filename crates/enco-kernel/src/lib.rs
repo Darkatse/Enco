@@ -40,7 +40,7 @@ pub use kernel::*;
 pub use limits::{CHANNEL_MAX_BACKOFF, IMAGE_MAX_BYTES, TRIAL_CALLS};
 pub use log_reader::LogReader;
 pub use nodes::NotFullNode;
-pub use phrase::{one_line, required_arguments};
+pub use phrase::{name_list, one_line, required_arguments};
 pub use ports::*;
 pub use profile::*;
 pub use registry::*;

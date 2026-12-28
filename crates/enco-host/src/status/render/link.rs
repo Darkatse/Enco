@@ -6,7 +6,7 @@
 //! Each line gives what a member declares, its addresses and its relay, and how this node stands
 //! with the relay and with the member; the status adds the machine each member runs on, and the
 //! registration each other member says it is at.
-use super::{code, udp_ports};
+use super::{code, udp_ports, voters};
 use crate::{
     link::{Apart, DialFailure, LinkState, NotServed, RelayFailure, RelayState},
     membership::Declared,
@@ -15,7 +15,7 @@ use crate::{
 use enco_core::{Member, Uptime};
 use enco_kernel::RemovedNode;
 
-/// One line per member, in the order the control plane lists them, with what each said of itself.
+/// One line per member, in node-identity order, with what each said of itself.
 pub(super) fn members(status: &MemberStatus) -> String {
     let space = &status.space;
     let line = |member: &Member| {
@@ -26,17 +26,16 @@ pub(super) fn members(status: &MemberStatus) -> String {
         };
         format!("{} · {told}\n", space.line(member))
     };
-    space.control_plane.members.iter().map(line).collect()
+    let lines = space.members.iter().map(line);
+    lines.chain(voters::who_votes(space)).collect()
 }
 
 impl SpaceView {
-    /// One line per member, in the order the control plane lists them, as `enco node list`
-    /// shows them.
+    /// One line per member, in node-identity order, as `enco node list` shows them.
     pub fn document(&self) -> String {
-        let members = self.control_plane.members.iter();
-        members
-            .map(|member| format!("{}\n", self.line(member)))
-            .collect()
+        let members = self.members.iter();
+        let lines = members.map(|member| format!("{}\n", self.line(member)));
+        lines.chain(voters::who_votes(self)).collect()
     }
 
     /// The line of `member`: what it declares, and how this node stands with its relay and

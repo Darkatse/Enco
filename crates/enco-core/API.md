@@ -5605,9 +5605,7 @@ impl Serialize for ReplyDestination
 
 ```rust
 pub enum RoamFailure {
-    NotRecorded {
-        leader: crate::NodeName,
-    },
+    NotRecorded,
     CopyIncomplete,
     Restarted,
     Obstacle(RoamObstacle),
@@ -5616,8 +5614,7 @@ pub enum RoamFailure {
 
 Why a tree is still where it was, though it was to go to another node.
 
-- `NotRecorded` — The node that leads the control plane was asked for the change of holder and recorded none.
-  - `leader` — The node that leads the control plane.
+- `NotRecorded` — The control plane was asked for the change of holder and recorded none in time.
 - `CopyIncomplete` — The other node's copy of the tree was not complete in time.
 - `Restarted` — Enco restarted on the node that holds the tree before the tree left it.
 - `Obstacle` — Something stood in the way.
@@ -5647,8 +5644,8 @@ pub enum RoamObstacle {
         profile: crate::ProfileName,
     },
     CopyStopped,
-    LeaderNotConnected {
-        leader: crate::NodeName,
+    ControlPlaneOutOfReach {
+        nodes: Vec<crate::NodeName>,
     },
     ControlPlaneStopped,
 }
@@ -5662,8 +5659,9 @@ What stands in the way of a tree that is to go to another node.
   - `session` — A Session of the tree that uses the profile.
   - `profile` — The profile none of whose reply models can be used there.
 - `CopyStopped` — The other node's copy of the tree stopped, until Enco restarts there.
-- `LeaderNotConnected` — The node that holds the tree is not connected with the one that leads the control plane.
-  - `leader` — The node that leads the control plane.
+- `ControlPlaneOutOfReach` — The node that holds the tree is not connected with nodes that it takes to record where the
+  tree goes.
+  - `nodes` — The nodes it is not connected with, at least one.
 - `ControlPlaneStopped` — The control plane stopped on the node that holds the tree, until Enco restarts there.
 
 Implements:

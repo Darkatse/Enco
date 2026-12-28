@@ -26,7 +26,7 @@ async fn init_founds_the_space_with_the_named_node_and_keeps_its_name() {
         })
         .await
         .unwrap();
-    let members = &status["node"]["control_plane"]["members"];
+    let members = &status["node"]["members"];
     assert_eq!(members.as_array().unwrap().len(), 1);
     assert_eq!(members[0]["name"], NODE);
     assert_eq!(members[0]["node"], status["node"]["this_node"]);

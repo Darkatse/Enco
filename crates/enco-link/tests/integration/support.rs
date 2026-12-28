@@ -136,6 +136,7 @@ pub fn without(removed: &[&Member], members: &[&Member]) -> Arc<KnownNodes> {
     Arc::new(KnownNodes {
         members: records(members),
         removed: records(removed),
+        ..KnownNodes::default()
     })
 }
 

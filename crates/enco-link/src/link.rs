@@ -145,8 +145,8 @@ impl IrohLink {
         let node = keys.node;
         let addresses = {
             let now = nodes.borrow();
-            let own = now.members.iter().find(|member| member.node == node);
-            own.ok_or(BindError::NotAMember(node))?.addresses.clone()
+            let own = now.member(node).ok_or(BindError::NotAMember(node))?;
+            own.addresses.clone()
         };
         let Keys {
             node,

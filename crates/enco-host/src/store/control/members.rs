@@ -140,12 +140,7 @@ pub(in crate::store) fn remove(
             params![encode(removal)?, node.to_string()],
         )
         .backend()?;
-    if updated != 1 {
-        return Err(StoreError::backend(format!(
-            "removal matched {updated} members that follow for node {node}"
-        )));
-    }
-    Ok(())
+    one_updated(updated, "removal", node)
 }
 
 /// Write where the member `node` is reached; fails when it is no member.
@@ -162,12 +157,7 @@ pub(in crate::store) fn set_reachability(
             params![encode(addresses)?, relay, node.to_string()],
         )
         .backend()?;
-    if updated != 1 {
-        return Err(StoreError::backend(format!(
-            "reachability update matched {updated} rows for member {node}"
-        )));
-    }
-    Ok(())
+    one_updated(updated, "reachability", node)
 }
 
 /// Write the uptime of the full node `node`; fails when it is no full node.
@@ -182,12 +172,33 @@ pub(in crate::store) fn set_uptime(
             params![encode(&uptime)?, node.to_string()],
         )
         .backend()?;
-    if updated != 1 {
-        return Err(StoreError::backend(format!(
-            "an uptime matched {updated} rows for full node {node}"
-        )));
+    one_updated(updated, "uptime", node)
+}
+
+/// Write whether the member `node` votes; fails when it is no member.
+pub(in crate::store) fn set_vote(
+    connection: &Connection,
+    node: NodeId,
+    votes: bool,
+) -> Result<(), StoreError> {
+    let updated = connection
+        .execute(
+            "UPDATE members SET votes = ? WHERE node = ? AND removal IS NULL",
+            params![votes, node.to_string()],
+        )
+        .backend()?;
+    one_updated(updated, "vote", node)
+}
+
+/// Fails unless the update of the `what` of `node` changed one row, for which it had to be in a
+/// state that takes it.
+fn one_updated(updated: usize, what: &str, node: NodeId) -> Result<(), StoreError> {
+    if updated == 1 {
+        return Ok(());
     }
-    Ok(())
+    Err(StoreError::backend(format!(
+        "the {what} of node {node} matched {updated} rows"
+    )))
 }
 
 /// Delete every record.

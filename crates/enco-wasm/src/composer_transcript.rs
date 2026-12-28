@@ -105,7 +105,7 @@ fn item(
 
 fn roam_failure(failure: &RoamFailure) -> wire::RoamFailure {
     match failure {
-        RoamFailure::NotRecorded { leader } => wire::RoamFailure::NotRecorded(leader.to_string()),
+        RoamFailure::NotRecorded => wire::RoamFailure::NotRecorded,
         RoamFailure::CopyIncomplete => wire::RoamFailure::CopyIncomplete,
         RoamFailure::Restarted => wire::RoamFailure::Restarted,
         RoamFailure::Obstacle(obstacle) => match obstacle {
@@ -118,8 +118,9 @@ fn roam_failure(failure: &RoamFailure) -> wire::RoamFailure {
                 })
             }
             RoamObstacle::CopyStopped => wire::RoamFailure::CopyStopped,
-            RoamObstacle::LeaderNotConnected { leader } => {
-                wire::RoamFailure::LeaderNotConnected(leader.to_string())
+            RoamObstacle::ControlPlaneOutOfReach { nodes } => {
+                let nodes = nodes.iter().map(ToString::to_string);
+                wire::RoamFailure::ControlPlaneOutOfReach(nodes.collect())
             }
             RoamObstacle::ControlPlaneStopped => wire::RoamFailure::ControlPlaneStopped,
         },

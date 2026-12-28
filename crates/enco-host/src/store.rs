@@ -43,7 +43,7 @@ mod tree_commits;
 use crate::{following::Following, sqlite::Ordered};
 pub(crate) use baselines::{BaselineEntry, HomeBaselines};
 use changes::ChangeSenders;
-pub use consensus::KnownNodes;
+pub use consensus::{KnownNodes, Quorums};
 pub use content::{CONTENT_MAX_BYTES, blob_path};
 use copies::Copies;
 use database::Database;

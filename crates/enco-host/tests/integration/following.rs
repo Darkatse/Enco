@@ -36,14 +36,13 @@ async fn parted_from_the_leader_sessions_run_on_and_the_control_plane_is_out_of_
         .await
         .unwrap();
     finish(&mut rx).await;
-    // Opening a new root and archiving one of its own fail with `Unreached` naming the founder.
+    // Opening a new root and archiving one of its own fail, naming the founder.
     let error = second.kernel.open_session("new-root").await.err().unwrap();
     assert!(
         matches!(
-            error,
-            KernelError::Control(enco_kernel::ControlError::Unavailable(
-                Unavailable::Unreached { .. }
-            ))
+            &error,
+            KernelError::Control(enco_kernel::ControlError::Unavailable(unavailable))
+                if *unavailable == misses("first", Missing::NotConnected)
         ),
         "{error:?}"
     );
@@ -55,19 +54,15 @@ async fn parted_from_the_leader_sessions_run_on_and_the_control_plane_is_out_of_
         .unwrap();
     assert!(
         matches!(
-            error,
-            KernelError::Control(enco_kernel::ControlError::Unavailable(
-                Unavailable::Unreached { .. }
-            ))
+            &error,
+            KernelError::Control(enco_kernel::ControlError::Unavailable(unavailable))
+                if *unavailable == misses("first", Missing::NotConnected)
         ),
         "{error:?}"
     );
     let status = second.status().await;
     let unavailable = status.node.member.space.unavailable();
-    assert!(
-        matches!(&unavailable, Some(Unavailable::Unreached { leader }) if leader.as_str() == "first"),
-        "{unavailable:?}"
-    );
+    assert_eq!(unavailable, Some(&misses("first", Missing::NotConnected)));
     let situation = status
         .attention()
         .into_iter()
@@ -104,10 +99,8 @@ async fn a_follower_knows_who_leads_as_soon_as_its_store_serves() {
     );
     let store = full_store(opened, mesh.link(node), root).await;
     assert_eq!(
-        store.space().unavailable().unwrap(),
-        Some(Unavailable::Unreached {
-            leader: "first".parse().unwrap()
-        })
+        store.space().unavailable(),
+        Some(misses("first", Missing::NotConnected))
     );
     store.close().await.unwrap();
     first.stop().await;
@@ -200,11 +193,8 @@ async fn a_registration_handed_to_a_stopped_leader_asks_for_a_restart_there() {
     assert!(
         matches!(failed.common(),
             Some(CommonError::Registry(RegistryError::Control(
-                enco_kernel::ControlError::LeaderTookNothing {
-                    leader,
-                    cause: NotTaken::Stopped { .. },
-                }
-            ))) if leader.as_str() == "first"),
+                enco_kernel::ControlError::Unavailable(unavailable)
+            ))) if has_stopped("first", unavailable)),
         "{failed}"
     );
     assert_eq!(

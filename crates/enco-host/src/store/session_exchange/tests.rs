@@ -6,7 +6,8 @@ use crate::{
     link::{Incoming, Unreached},
     sqlite::Ordered,
     store::{
-        KnownNodes, StorePaths,
+        StorePaths,
+        consensus::Published,
         content::{Content, Contents},
         database,
         exchange::{Exchange, GetAnswer, encode_get_answer, encoded},
@@ -21,7 +22,6 @@ use enco_core::{
 use enco_kernel::{Refusal, RemoteCall, RemoteCallError};
 use std::sync::Arc;
 use tempfile::TempDir;
-use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 /// A node with a new database whose own requests get `answers` in turn, and its content.
@@ -38,10 +38,10 @@ fn node(
     std::fs::create_dir_all(&paths.blobs).unwrap();
     std::fs::create_dir_all(&paths.artifacts).unwrap();
     let contents = Arc::new(Contents::new(&paths));
-    let database = database::open(&paths.db).unwrap();
+    let mut database = database::open(&paths.db).unwrap();
+    let published = Published::read(&mut database.connection).unwrap();
     let (link, _) = TestLink::answering(answers);
-    let (_, nodes) = watch::channel(Arc::<KnownNodes>::default());
-    let exchange = Exchange::new(link, database.node, nodes, Arc::clone(&contents));
+    let exchange = Exchange::new(link, database.node, published, Arc::clone(&contents));
     let changes = database.change_senders.tree.clone();
     let trees = Trees::new(Ordered::new(database), changes);
     (dir, SessionExchange::new(exchange, trees), contents)

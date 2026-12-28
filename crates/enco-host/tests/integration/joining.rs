@@ -6,7 +6,7 @@
     clippy::panic,
     reason = "test helpers fail by panicking"
 )]
-use crate::support::{Mesh, full_store, home_at};
+use crate::support::{Mesh, full_store, has_stopped, home_at, misses};
 use enco_core::{
     Addresses, EndpointId, IdentityKey, Member, MemberKind, NodeId, RelayUrl, Scope, SealingKey,
     SecretName,
@@ -21,7 +21,7 @@ use enco_host::{
     secrets::{Vault, VaultError, ensure_key_pair},
 };
 use enco_kernel::{
-    Clock, NotTaken, OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError,
+    Clock, Missing, OpenSecrets, SecretValue, SecretVersion, Secrets, Store, StoreError,
     Unavailable,
 };
 use enco_space::{RelayChange, SPACE_VERSION};
@@ -599,18 +599,15 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
     assert!(
         matches!(
             &set,
-            Err(VaultError::Control(enco_kernel::ControlError::Unavailable(
-                Unavailable::Unreached { leader: named }
-            ))) if *named == member_name("first")
+            Err(VaultError::Control(enco_kernel::ControlError::Unavailable(unavailable)))
+                if *unavailable == misses("first", Missing::NotConnected)
         ),
         "{set:?}"
     );
-    // The store itself says the same: who leads, read from this node's own database.
+    // The store itself says the same: whom it misses, read from this node's own database.
     assert_eq!(
-        joined.store.space().unavailable().unwrap(),
-        Some(Unavailable::Unreached {
-            leader: member_name("first")
-        })
+        joined.store.space().unavailable(),
+        Some(misses("first", Missing::NotConnected))
     );
     // A ticket's holder is answered that the member cannot have it join; it is free to try
     // another member or this one later.
@@ -637,6 +634,10 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
     // versions out of it.
     let (ours, theirs) = (SPACE_VERSION, enco_space::SpaceVersion(SPACE_VERSION.0 + 1));
     let failure = DialFailure::SpaceVersion { ours, theirs };
+    let versions = Missing::SpaceVersion {
+        ours: ours.0,
+        theirs: theirs.0,
+    };
     for apart in [
         Apart::Dialing {
             failed: Some(failure.clone()),
@@ -650,9 +651,8 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
         assert!(
             matches!(
                 &set,
-                Err(VaultError::Control(enco_kernel::ControlError::Unavailable(
-                    Unavailable::SpaceVersion { leader: named, ours: o, theirs: t }
-                ))) if *named == member_name("first") && *o == ours.0 && *t == theirs.0
+                Err(VaultError::Control(enco_kernel::ControlError::Unavailable(unavailable)))
+                    if *unavailable == misses("first", versions.clone())
             ),
             "{set:?}"
         );
@@ -661,10 +661,6 @@ async fn a_member_parted_from_the_leader_knows_why_the_control_plane_takes_no_co
 
     joined.stop().await;
     founder.stop().await;
-}
-
-fn member_name(name: &str) -> enco_core::NodeName {
-    name.parse().unwrap()
 }
 
 // Several workers, as the daemon has: the member's submit waits on the leader's answer while
@@ -705,11 +701,8 @@ async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_leaves_i
     assert!(
         matches!(
             &set,
-            Err(VaultError::Control(enco_kernel::ControlError::LeaderTookNothing {
-                leader,
-                cause: NotTaken::Stopped { .. },
-            }))
-            if *leader == member_name("first")
+            Err(VaultError::Control(enco_kernel::ControlError::Unavailable(unavailable)))
+                if has_stopped("first", unavailable)
         ),
         "{set:?}"
     );
@@ -719,7 +712,8 @@ async fn a_leader_that_stopped_took_nothing_and_one_holding_the_command_leaves_i
 }
 
 /// A member whose replica stops while it waits for a decision gives the replica's own reason:
-/// the decision reaches it no more, though the leader may have taken it.
+/// the decision reaches it no more, though the leader may have taken it. From then on it hands over
+/// nothing: whatever became of a command, it would not learn.
 #[tokio::test(start_paused = true)]
 async fn a_member_whose_replica_stops_while_it_waits_for_a_decision_says_why() {
     let mesh = Mesh::default();
@@ -744,6 +738,21 @@ async fn a_member_whose_replica_stops_while_it_waits_for_a_decision_says_why() {
         "{set:?}"
     );
     founder.opens("token", Some("in hand")).await;
+
+    let decided = founder.store.applied().borrow().unwrap();
+    let set = joined.set("token", "after the stop").await;
+    assert!(
+        matches!(
+            &set,
+            Err(VaultError::Control(enco_kernel::ControlError::Unavailable(
+                Unavailable::Stopped { reason }
+            ))) if reason.contains("secrets unavailable")
+        ),
+        "{set:?}"
+    );
+    // The next command follows the last one that the leader took before.
+    founder.set("token", "next").await.unwrap();
+    assert_eq!(*founder.store.applied().borrow(), Some(decided + 1));
 
     joined.stop().await;
     founder.stop().await;
@@ -943,8 +952,11 @@ async fn a_join_cut_short_after_its_decision_is_joined_and_finished_at_the_next_
         .await
         .unwrap();
     assert!(members.contains(&member));
+    // The join does not wait for the group, so a command does: none is recorded any more, and it
+    // comes back once the replica has ended.
+    founder.set("token", "too late").await.unwrap_err();
     assert!(matches!(
-        founder.store.space().unavailable().unwrap(),
+        founder.store.space().unavailable(),
         Some(Unavailable::Stopped { .. })
     ));
 

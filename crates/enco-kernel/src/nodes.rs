@@ -1,6 +1,6 @@
 //! Finding a node to work on by its name: only a full node is one, and whoever names another is
 //! told why.
-use crate::{ControlPlane, OtherNode, phrase::names};
+use crate::{ControlPlane, OtherNode, phrase::name_list};
 use enco_core::{FullMember, Member, NodeId, NodeName, NodeRef};
 
 /// Why a name is no full node's, so that no work can go to a node by it.
@@ -69,7 +69,7 @@ impl OtherNodes {
 
     /// What to tell a Session that named `name`, where it cannot work, with the nodes where it can.
     fn cannot_work_on(&self, name: &str) -> String {
-        let known = names(self.full.iter().map(|other| other.node.name.as_str()));
+        let known = name_list(self.full.iter().map(|other| &other.node.name));
         let known = match self.full.len() {
             0 => "Your Space has no other node you can work on now.".into(),
             1 => format!("The other node you can work on is {known}."),

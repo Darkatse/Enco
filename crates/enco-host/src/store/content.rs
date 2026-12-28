@@ -227,11 +227,11 @@ impl Contents {
         Ok((!lacking.is_empty()).then(|| Lacking(lacking.into_iter().collect())))
     }
 
-    /// What to bring a leader that lacks `lacking` of the content `command` names: each item
+    /// What to bring a member that lacks `lacking` of the content `command` names: each item
     /// listed, and with a source manifest every file it lists.
     ///
-    /// The leader lists a tree it holds no manifest of as the manifest alone, so the files go
-    /// with it and the leader has nothing left to ask for. Fails with [`Content::missing`] for
+    /// The member lists a tree it holds no manifest of as the manifest alone, so the files go
+    /// with it and the member has nothing left to ask for. Fails with [`Content::missing`] for
     /// a manifest among them that this node does not hold.
     pub(super) async fn to_bring(
         &self,

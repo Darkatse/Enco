@@ -570,11 +570,11 @@ async fn an_unanswered_put_mid_handoff_settles_as_not_taken() {
         matches!(
             &failed,
             Err(enco_kernel::SubmitError::Control(
-                enco_kernel::ControlError::LeaderTookNothing {
-                    leader,
+                enco_kernel::ControlError::TookNothing {
+                    node,
                     cause: NotTaken::Lacking,
                 }
-            )) if leader.as_str() == "first"
+            )) if node.as_str() == "first"
         ),
         "{failed:?}"
     );

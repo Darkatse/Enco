@@ -33,6 +33,24 @@ pub use development::*;
 pub use mesh::{Mesh, Pause};
 pub use schedules::*;
 
+/// A control plane out of reach of a node that misses `node` alone, for `why`.
+pub fn misses(node: &str, why: Missing) -> Unavailable {
+    let node = node.parse().unwrap();
+    Unavailable::OutOfReach {
+        missing: vec![MissingNode { node, why }],
+    }
+}
+
+/// Whether `unavailable` says that the control plane has stopped on `node`, and that nothing else
+/// is missing.
+pub fn has_stopped(node: &str, unavailable: &Unavailable) -> bool {
+    let Unavailable::OutOfReach { missing } = unavailable else {
+        return false;
+    };
+    matches!(&missing[..], [missing] if missing.node.as_str() == node
+        && matches!(missing.why, Missing::Stopped { .. }))
+}
+
 /// A plugin whose admission probe has a fixed result.
 pub struct ScriptedLifecycle(pub Result<(), Failure>);
 

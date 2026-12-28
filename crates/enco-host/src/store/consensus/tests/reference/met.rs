@@ -21,6 +21,8 @@ pub(super) struct Met {
     pub(super) witness_joined: bool,
     /// A full node declared that it is often offline.
     pub(super) often_offline: bool,
+    /// Others came to vote in place of the founder.
+    pub(super) founder_votes_no_more: bool,
     /// The control plane rejected a join whose secrets were not those it was to carry.
     pub(super) rejected_join: bool,
     /// A node joined under the name of one that was removed.
@@ -55,6 +57,7 @@ impl Met {
             value_sealed_anew: true,
             witness_joined: true,
             often_offline: true,
+            founder_votes_no_more: true,
             rejected_join: true,
             name_used_again: true,
             child_archived_with_its_root: true,
@@ -80,6 +83,7 @@ impl Met {
             value_sealed_anew: self.value_sealed_anew || other.value_sealed_anew,
             witness_joined: self.witness_joined || other.witness_joined,
             often_offline: self.often_offline || other.often_offline,
+            founder_votes_no_more: self.founder_votes_no_more || other.founder_votes_no_more,
             rejected_join: self.rejected_join || other.rejected_join,
             name_used_again: self.name_used_again || other.name_used_again,
             child_archived_with_its_root: self.child_archived_with_its_root

@@ -14,7 +14,8 @@ use enco_core::{
 use enco_space::{
     Command, CommandBody, Control, ControlWrite, Decision, JoinRejection, Joined, MemberState,
     NodeSession, NodeSessions, RegisterRejection, RelayChange, RemoveMemberRejection,
-    ResealRejection, RootRecord, SetSecretRejection, UpdateMemberRejection, align, violations,
+    ResealRejection, RootRecord, SetSecretRejection, SetVotersRejection, UpdateMemberRejection,
+    align, violations,
 };
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};
@@ -689,6 +690,28 @@ fn voter_kept(_: &Space, world: &World) -> bool {
     )
 }
 
+fn three_vote(_: &Space, world: &World) -> bool {
+    let mut nodes = world.nodes.iter();
+    nodes.any(|tables| tables.control.voters().len() == 3)
+}
+
+fn founder_removed(_: &Space, world: &World) -> bool {
+    let voters: BTreeSet<NodeId> = [id(101)].into();
+    decided(world, 6, &Decision::RemoveMember(Ok(())))
+        && world
+            .nodes
+            .iter()
+            .any(|tables| tables.control.voters() == voters)
+}
+
+fn removed_node_named(_: &Space, world: &World) -> bool {
+    // The witness has not joined in the shortest log that shows it.
+    let nodes = [id(100), id(102)].into();
+    let rejected = SetVotersRejection::NotMembers { nodes };
+    decided(world, 4, &Decision::SetVoters(Err(rejected)))
+        && decided(world, 6, &Decision::RemoveMember(Ok(())))
+}
+
 /// A member and a removed node have the same name.
 fn name_used_again(_: &Space, world: &World) -> bool {
     world.nodes.iter().any(|tables| {
@@ -952,6 +975,33 @@ fn a_removal_keeps_its_promises_in_every_reachable_state() {
             ),
             ("a member that votes stays", voter_kept),
             ("a removed node's name is used again", name_used_again),
+            ("a command is applied twice", applied_twice),
+        ],
+    });
+}
+
+/// Others come to vote and the founder is removed, in any order of arrival: a list that names a
+/// removed node and the removal of a node that votes are rejected, and in every state an odd number
+/// of members votes, most of them full nodes.
+#[test]
+fn a_change_of_the_voters_keeps_its_promises_in_every_reachable_state() {
+    check(Space {
+        nodes: [id(100), id(101)],
+        commands: vec![
+            found(1),
+            join(2, member(101, "vps"), &[], &[]),
+            join(3, witness(102, "witness"), &[], &[]),
+            set_voters(4, &[100, 101, 102]),
+            set_voters(5, &[101]),
+            remove_member(6, 100, &[], &[]),
+        ],
+        children: Vec::new(),
+        longest_log: 5,
+        reachable: vec![
+            ("three members vote", three_vote),
+            ("the founder votes no more and is removed", founder_removed),
+            ("a member that votes stays", voter_kept),
+            ("a list names a removed node", removed_node_named),
             ("a command is applied twice", applied_twice),
         ],
     });

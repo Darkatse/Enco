@@ -1,42 +1,92 @@
 //! What the store tells those that follow the control plane on this node.
 //!
-//! It is how far the store has applied, which nodes the Space has records of, and that this node
-//! was removed from it. All are told after each transaction that applies entries or installs a snapshot, and are
-//! read from the database in one transaction. The position is a hint to look again: what
-//! changed is in the database, and a follower reads it there. The nodes are the records
-//! themselves as of that position, for those that take them as given: the link, which reads
-//! nothing else of the control plane, and the replica's own tasks.
-use super::machine;
+//! It is how far the store has applied, which nodes the Space has records of and which of them
+//! vote, and that this node was removed from the Space. All are told after each transaction that
+//! applies entries or installs a snapshot, and are read from the database in one transaction. The
+//! position is a hint to look again: what changed is in the database, and a follower reads it
+//! there. The nodes are the records themselves as of that position, for whoever takes them as
+//! given.
+//!
+//! The nodes are told twice. What this node does as a member goes by those it has applied: what it
+//! proposes and records, whose content it asks for and whose Sessions it follows. How it stands
+//! with the others goes by the newest it has seen, which may be those another member gave it: whom
+//! its link connects with, whether a command can be decided now, what its status lists, and what it
+//! gives a member that asks. A node that was away long enough could not take the log otherwise,
+//! from members it has no record of.
+use super::{machine, quorums::Quorums};
 use crate::store::{BackendResult, FoundedError, control, database};
-use enco_core::{FullMember, Member};
+use enco_core::{FullMember, Member, NodeId};
 use enco_kernel::StoreError;
 use enco_space::{MemberRecord, MemberState};
 use rusqlite::Connection;
-use std::sync::Arc;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, sync::Arc};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-/// The nodes the Space has records of, as this node has applied them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The nodes the Space has records of, and which of them vote, as of a position in its log.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnownNodes {
+    /// The index of a log entry that they are the state after; none before the first. Of two, the
+    /// one with the later entry is the newer.
+    pub as_of: Option<u64>,
     /// The Space's members, in node-identity order; none before the Space is founded.
     pub members: Vec<Member>,
+    /// The members that are to vote on the order of commands, as the owner named them.
+    pub voters: BTreeSet<NodeId>,
+    /// Whose votes count, which follows the change to `voters` a moment later.
+    pub quorums: Quorums,
     /// The nodes that were removed from the Space, each with the record it had, in node-identity
     /// order.
     pub removed: Vec<Member>,
 }
 
 impl KnownNodes {
-    /// The nodes of `records`, each where its state puts it.
-    fn of(records: Vec<MemberRecord>) -> Self {
-        let mut nodes = Self::default();
+    /// The nodes of `records`, each where its state puts it, of which `quorums` vote, after the
+    /// entry `as_of`.
+    pub(super) fn of(records: Vec<MemberRecord>, quorums: Quorums, as_of: Option<u64>) -> Self {
+        let mut nodes = Self {
+            as_of,
+            quorums,
+            ..Self::default()
+        };
         for MemberRecord { member, state } in records {
             match state {
-                MemberState::Voting | MemberState::Following => nodes.members.push(member),
+                MemberState::Voting => {
+                    nodes.voters.insert(member.node);
+                    nodes.members.push(member);
+                }
+                MemberState::Following => nodes.members.push(member),
                 MemberState::Removed(_) => nodes.removed.push(member),
             }
         }
         nodes
+    }
+
+    /// Whether all else is the same as in `other`, whichever entry each is the state after.
+    fn is_same_as(&self, other: &Self) -> bool {
+        let Self {
+            as_of: _,
+            members,
+            voters,
+            quorums,
+            removed,
+        } = self;
+        *members == other.members
+            && *voters == other.voters
+            && *quorums == other.quorums
+            && *removed == other.removed
+    }
+
+    /// Whether the change to `voters` is still under way: until it is complete, those that voted
+    /// before are needed as well.
+    pub(crate) fn voters_changing(&self) -> bool {
+        !self.quorums.settled_on(&self.voters)
+    }
+
+    /// The record of `node`; none when it is no member.
+    pub fn member(&self, node: NodeId) -> Option<&Member> {
+        self.members.iter().find(|member| member.node == node)
     }
 
     /// The members that are full nodes, in node-identity order.
@@ -45,29 +95,33 @@ impl KnownNodes {
     }
 }
 
-/// What the database has applied of the Space: how far, and once the Space is founded, which
-/// nodes it has records of as of that position.
+/// What the database has applied of the Space: how far, and as of that position whose votes count,
+/// and once the Space is founded, which nodes it has records of.
 pub(in crate::store) struct AppliedSpace {
     /// The index of the last log entry applied; none before the first.
     pub(in crate::store) applied: Option<u64>,
+    /// Whose votes count in the Raft group.
+    pub(in crate::store) quorums: Quorums,
     /// The record of every node that is or was a member, in node-identity order; none before the
     /// Space is founded.
     pub(in crate::store) records: Option<Vec<MemberRecord>>,
 }
 
 impl AppliedSpace {
-    /// Read both in the caller's transaction.
+    /// Read all of it in the caller's transaction.
     ///
     /// Fails when the Space was founded at another version than this host speaks.
     pub(in crate::store) fn read(connection: &Connection) -> Result<Self, FoundedError> {
         Ok(Self {
             applied: machine::applied(connection)?.map(|applied| applied.index()),
+            quorums: machine::quorums(connection)?,
             records: control::founded_records(connection)?,
         })
     }
 
     fn into_nodes(self) -> Arc<KnownNodes> {
-        Arc::new(self.records.map(KnownNodes::of).unwrap_or_default())
+        let records = self.records.unwrap_or_default();
+        Arc::new(KnownNodes::of(records, self.quorums, self.applied))
     }
 }
 
@@ -75,7 +129,9 @@ impl AppliedSpace {
 #[derive(Clone)]
 pub(in crate::store) struct Published {
     applied: watch::Sender<Option<u64>>,
-    nodes: watch::Sender<Arc<KnownNodes>>,
+    applied_nodes: watch::Sender<Arc<KnownNodes>>,
+    /// Those of `applied_nodes`, or newer ones that another member gave this node.
+    newest_nodes: watch::Sender<Arc<KnownNodes>>,
     /// Cancelled once this node knows that it was removed from the Space.
     removed: CancellationToken,
 }
@@ -84,9 +140,12 @@ impl Published {
     /// What `space` holds, as the caller's transaction read it, of a node that does not know of
     /// its own removal.
     pub(in crate::store) fn from_space(space: AppliedSpace) -> Self {
+        let applied = space.applied;
+        let nodes = space.into_nodes();
         Self {
-            applied: watch::Sender::new(space.applied),
-            nodes: watch::Sender::new(space.into_nodes()),
+            applied: watch::Sender::new(applied),
+            applied_nodes: watch::Sender::new(Arc::clone(&nodes)),
+            newest_nodes: watch::Sender::new(nodes),
             removed: CancellationToken::new(),
         }
     }
@@ -102,21 +161,16 @@ impl Published {
 
     /// Tell the followers what the database behind `connection` holds now.
     ///
-    /// The nodes are told only when they changed, and before the position, so whoever wakes
-    /// for the position finds the nodes that go with it.
+    /// The nodes are told before the position, so whoever wakes for the position finds those that
+    /// go with it.
     pub(super) fn publish(&self, connection: &mut Connection) -> Result<(), StoreError> {
         let tx = connection.transaction().backend()?;
         let space = AppliedSpace::read(&tx).map_err(FoundedError::into_store)?;
         let removed = database::is_removed(&tx)?;
         let applied = space.applied;
         let nodes = space.into_nodes();
-        self.nodes.send_if_modified(|published| {
-            let changed = *published != nodes;
-            if changed {
-                *published = nodes;
-            }
-            changed
-        });
+        take_newer(&self.applied_nodes, Arc::clone(&nodes));
+        self.offer_nodes(nodes);
         self.applied.send_replace(applied);
         if removed {
             self.removed.cancel();
@@ -130,9 +184,27 @@ impl Published {
         self.applied.subscribe()
     }
 
-    /// The nodes the Space has records of; none before the Space is founded here.
-    pub(in crate::store) fn nodes(&self) -> watch::Receiver<Arc<KnownNodes>> {
-        self.nodes.subscribe()
+    /// The nodes the Space has records of, as this node has applied them; none before the Space is
+    /// founded here.
+    ///
+    /// Whoever follows them is woken when more than their position changes.
+    pub(in crate::store) fn applied_nodes(&self) -> watch::Receiver<Arc<KnownNodes>> {
+        self.applied_nodes.subscribe()
+    }
+
+    /// Take `nodes`, the records another member gave or this node has applied, as the newest unless
+    /// this node has seen later ones.
+    pub(super) fn offer_nodes(&self, nodes: Arc<KnownNodes>) {
+        take_newer(&self.newest_nodes, nodes);
+    }
+
+    /// The newest records of the Space's nodes that this node has seen, which say how it stands
+    /// with them.
+    ///
+    /// They are those it has applied, or later ones that another member gave it since it started.
+    /// Whoever follows them is woken when more than their position changes.
+    pub(in crate::store) fn newest_nodes(&self) -> watch::Receiver<Arc<KnownNodes>> {
+        self.newest_nodes.subscribe()
     }
 
     /// What is cancelled once this node knows that it was removed from the Space.
@@ -142,4 +214,20 @@ impl Published {
     pub(in crate::store) fn removed(&self) -> &CancellationToken {
         &self.removed
     }
+}
+
+/// Have `kept` hold `nodes` when they are the newer, and wake whoever follows it when they differ
+/// in more than their position.
+///
+/// Newer and different are two questions: entries applied at once may change a record and change it
+/// back. The records then read as before, and still take the place of any from in between.
+fn take_newer(kept: &watch::Sender<Arc<KnownNodes>>, nodes: Arc<KnownNodes>) {
+    kept.send_if_modified(|held| {
+        if nodes.as_of <= held.as_of {
+            return false;
+        }
+        let differ = !nodes.is_same_as(held);
+        *held = nodes;
+        differ
+    });
 }

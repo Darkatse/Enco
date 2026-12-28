@@ -6,7 +6,7 @@
 //! task of its own: one that panics loses only that answer, and the first panic is raised again
 //! once answering ends, so that stopping the exchange reports it.
 use super::{
-    Exchange,
+    Exchange, encoded,
     wire::{self, GetAnswer, Request},
 };
 use crate::{
@@ -46,20 +46,20 @@ pub(super) async fn append_in_order<A, FA>(
 
 /// What reads the requests the other members send this node, and hands each to the one that
 /// answers it.
-pub(super) struct Inbound<S> {
+pub(super) struct Inbound<Q> {
     /// What the requests arrive over, and what answers or hands on those that no other field is
     /// for.
     pub(super) exchange: Arc<Exchange>,
     /// The log appends, which the replica takes one at a time in the order they arrived.
     pub(super) appends: mpsc::UnboundedSender<Queued>,
-    /// What answers a handed command.
-    pub(super) on_submit: S,
+    /// What answers a question to the replica.
+    pub(super) on_question: Q,
 }
 
-impl<S, FS> Inbound<S>
+impl<Q, FQ> Inbound<Q>
 where
-    S: Fn(Vec<u8>) -> FS,
-    FS: Future<Output = Option<Vec<u8>>> + Send + 'static,
+    Q: Fn(Vec<u8>) -> FQ,
+    FQ: Future<Output = Option<Vec<u8>>> + Send + 'static,
 {
     /// Read requests until `stop` or until the link takes no more; then wait for the answers
     /// still being given, which `stop` gives up.
@@ -96,8 +96,8 @@ where
                 // No one takes appends after `stop`: such a one goes unanswered.
                 let _ = self.appends.send((incoming, body));
             }
-            Request::Submit(body) => {
-                let answering = (self.on_submit)(body.to_vec());
+            Request::Replica(body) => {
+                let answering = (self.on_question)(body.to_vec());
                 answers.spawn_until(stop, answer(incoming, answering));
             }
             Request::Put {
@@ -113,6 +113,10 @@ where
             Request::Get { content, from } => {
                 let answering = async move { Some(held(&exchange.contents, content, from).await) };
                 answers.spawn_until(stop, answer(incoming, answering));
+            }
+            Request::Nodes => {
+                let nodes = exchange.published.newest_nodes().borrow().clone();
+                incoming.answer(encoded(&*nodes));
             }
             Request::Report => exchange.reports.hand((), incoming),
             Request::Sessions(body) => {

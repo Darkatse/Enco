@@ -1,7 +1,8 @@
 //! How the control plane decides a command: what each comes to, and what is recorded of it.
 use crate::ControlWrite;
-use enco_core::{MemoryId, RegistrationId, RelayUrl, SessionId};
+use enco_core::{MemoryId, NodeId, RegistrationId, RelayUrl, SessionId};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// What deciding one command yields before its rows are folded: an acceptance with rows, or a
 /// rejection with none.
@@ -155,6 +156,21 @@ pub enum UpdateMemberRejection {
     Witness,
 }
 
+/// Why a list of the members that are to vote was rejected.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetVotersRejection {
+    /// These nodes on the list are no members.
+    NotMembers {
+        /// The nodes, at least one.
+        nodes: BTreeSet<NodeId>,
+    },
+    /// The list names an even number of members, or none.
+    Even,
+    /// Half of the list or more only vote.
+    TooManyWitnesses,
+}
+
 /// Why a request to set a Space secret was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -223,6 +239,8 @@ pub enum Decided {
     /// Changing what a member declares of itself, with a row for where it is reached and one for
     /// its uptime, each when the declaration changes it.
     UpdateMember(Outcome<(), UpdateMemberRejection>),
+    /// Naming the members that vote, with a row for each that votes now or no longer does.
+    SetVoters(Outcome<(), SetVotersRejection>),
     /// Setting a Space secret: the version the value has, with the name's new record.
     SetSecret(Outcome<u64, SetSecretRejection>),
     /// Removing a Space secret's value, with the name's record that holds none.
@@ -272,6 +290,10 @@ impl Decided {
             Self::UpdateMember(outcome) => {
                 let (result, writes) = outcome.into_parts();
                 (Decision::UpdateMember(result), writes)
+            }
+            Self::SetVoters(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::SetVoters(result), writes)
             }
             Self::SetSecret(outcome) => {
                 let (result, writes) = outcome.into_parts();
@@ -324,6 +346,8 @@ pub enum Decision {
     RemoveMember(Result<(), RemoveMemberRejection>),
     /// Changing what a member declares of itself.
     UpdateMember(Result<(), UpdateMemberRejection>),
+    /// Naming the members that vote, which may have changed nothing.
+    SetVoters(Result<(), SetVotersRejection>),
     /// Setting a Space secret: the version the value has, one more than the name's latest,
     /// starting at one.
     SetSecret(Result<u64, SetSecretRejection>),
