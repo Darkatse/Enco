@@ -91,8 +91,14 @@ pub(super) async fn prepare_takeover(
     store.copies.gather_tree(root).await?;
     Ok(match before_takeover(store, root).await? {
         // Another hold may have begun meanwhile, and that one was not to be ended.
-        BeforeTakeover::Ready { holder, until, .. } => BeforeTakeover::Ready {
+        BeforeTakeover::Ready {
+            node,
+            holder,
+            until,
+            ..
+        } => BeforeTakeover::Ready {
             held,
+            node,
             holder,
             until,
         },
@@ -121,6 +127,7 @@ async fn before_takeover(
         }
         Ok(BeforeTakeover::Ready {
             held: binding.epoch,
+            node: binding.node,
             holder,
             until: tree_commits::last_at(connection, root)?,
         })
@@ -128,10 +135,12 @@ async fn before_takeover(
     store.database.read(read).await
 }
 
-/// Have the control plane give the tree of `root` to this node, which `by` allows, unless the hold
-/// `held` has ended or the node that holds the tree is back.
+/// Have the control plane, by `command`, give the tree of `root` to this node, as `by` allows.
+///
+/// It does not once the hold `held` has ended or the node that holds the tree is back.
 pub(super) async fn take_over(
     store: &FullNodeStore,
+    command: CommandId,
     root: SessionId,
     held: Epoch,
     by: TakeoverBy,
@@ -145,7 +154,8 @@ pub(super) async fn take_over(
     let decided = move |connection: &Connection, command| {
         Ok(
             match control::change_holder_decision(connection, command)? {
-                // That hold has ended, by this command or by one before it, or its node is back.
+                // That hold has ended, by this command or by one before it, or its node is back. Of
+                // a command sent again, this was of the hold that it named the first time.
                 Some(
                     Ok(())
                     | Err(ChangeHolderRejection::AnotherHold | ChangeHolderRejection::HolderBack),
@@ -167,7 +177,7 @@ pub(super) async fn take_over(
             },
         )
     };
-    store.space.decide(body, decided).await
+    store.space.decide_as(command, body, decided).await
 }
 
 /// Have `to` ready to hold the paused tree of `root`; why it is not.

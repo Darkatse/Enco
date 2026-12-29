@@ -368,8 +368,8 @@ fn signal(daemon: &Daemon, signal: &str) {
     assert!(sent.success());
 }
 
-/// The node that holds `main` stands still, and the owner takes `main` over on the other, once they
-/// confirmed it. Whoever waits at the first for an outcome that only it could have had is told
+/// The node that holds `main` stands still, and the owner takes `main` over on the other by naming
+/// it. Whoever waits at the first for an outcome that only it could have had is told
 /// where `main` is instead.
 #[tokio::test]
 async fn the_owner_takes_a_session_over_from_a_node_out_of_reach() {
@@ -396,7 +396,7 @@ async fn the_owner_takes_a_session_over_from_a_node_out_of_reach() {
     assert!(created.status.success(), "{}", stderr(&created));
     until_logged(&joined, "main", "attempt_started", 1).await;
     until_followed(&founder, &joined, "main").await;
-    let refused = enco(&here, &["takeover", "main", "--confirm"]).await;
+    let refused = enco(&here, &["takeover", "main"]).await;
     assert!(!refused.status.success());
     let instead = format!("run `enco roam main {NODE}`");
     assert!(stderr(&refused).contains(&instead), "{}", stderr(&refused));
@@ -417,23 +417,18 @@ async fn the_owner_takes_a_session_over_from_a_node_out_of_reach() {
     until_logged(&joined, "main", "attempt_started", 2).await;
     signal(&joined, "-STOP");
     founder.restart().await;
-    let explained = enco(&here, &["takeover", "main"]).await;
-    assert!(explained.status.success(), "{}", stderr(&explained));
-    let explained = String::from_utf8(explained.stdout).unwrap();
-    assert!(
-        explained.starts_with(
-            "`main` is on `second`, which is not connected now. The copy here ends at"
-        ),
-        "{explained}"
-    );
-    let how = "To go ahead, run `enco takeover main --confirm`.";
-    assert_eq!(explained.lines().last(), Some(how));
-    let now_here = format!("`main` is on `{NODE}` now.\n");
+    let listed = enco(&here, &["takeover"]).await;
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    let there = "\nOn `second`, not connected:\n- `main`: the copy here ends at ";
+    assert!(listed.contains(there), "{listed}");
+    let now_here = format!("`main` is on `{NODE}` now, and goes on from ");
     let already = format!("`main` is already on `{NODE}`.\n");
     for said in [now_here, already] {
-        let taken = enco(&here, &["takeover", "main", "--confirm"]).await;
+        let taken = enco(&here, &["takeover", "main"]).await;
         assert!(taken.status.success(), "{}", stderr(&taken));
-        assert_eq!(String::from_utf8(taken.stdout).unwrap(), said);
+        let taken = String::from_utf8(taken.stdout).unwrap();
+        assert!(taken.starts_with(&said), "{taken}");
     }
 
     signal(&joined, "-CONT");
@@ -524,7 +519,7 @@ async fn a_removed_node_stops_and_does_not_start_again() {
         " on, `notes` goes on here, on `{NODE}`, by itself. To have it go on here now, run `enco takeover notes`."
     );
     assert!(note.contains(waits) && note.ends_with(&goes_on), "{note}");
-    let taken = enco(founder.root.path(), &["takeover", "notes", "--confirm"]).await;
+    let taken = enco(founder.root.path(), &["takeover", "notes"]).await;
     assert!(taken.status.success(), "{}", stderr(&taken));
     let answered = tokio::time::timeout(Duration::from_secs(60), waiting.wait_with_output());
     let answered = answered.await.unwrap().unwrap();

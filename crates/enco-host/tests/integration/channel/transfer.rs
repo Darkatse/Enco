@@ -604,6 +604,49 @@ async fn a_message_that_two_sessions_were_given_is_answered_by_both() {
     scene.stop().await;
 }
 
+/// The owner has the second node take `work` over from the third, which is out of reach. The second
+/// is gone before the first could copy that it did, and the first reads the same message again. The
+/// owner agreed to end what the third held and no more, so `work` stays with the second, which may
+/// still go on with it. Asked anew, the first takes it over.
+#[tokio::test(start_paused = true)]
+async fn a_takeover_that_another_node_reads_again_is_not_done_again() {
+    let mut scene = Scene::new(&listing(&["second", "first"])).await;
+    scene.exchange("hello", "one").await;
+    let work = scene.third.side.open("work").await;
+    for host in [&scene.first, &scene.second] {
+        host.side.node.follows(&scene.third.side.node).await;
+    }
+    scene.others_know().await;
+    let [first, second, third] = [&scene.first, &scene.second, &scene.third];
+    for host in [first, second] {
+        part(&scene.mesh, &host.side.node, &third.side.node);
+    }
+    let refused = refuse(&first.side, "INSERT ON connection_commits");
+    let holder = async || {
+        let there = first.side.node.store.elsewhere(work.id).await.unwrap();
+        there.map(|elsewhere| elsewhere.holder.name.to_string())
+    };
+    scene.service.take_over("work");
+    while holder().await.as_deref() != Some("second") {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    scene.lose_second();
+    allow(&refused);
+    assert!(scene.service.keeps_anything());
+
+    let not_again = "`work` is on `second` now: that came first";
+    scene.service.until_shown(not_again).await;
+    assert!(first.has(1).await);
+    assert_eq!(scene.service.speakers(), ["second", "first"]);
+    assert_eq!(holder().await.as_deref(), Some("second"));
+
+    scene.service.take_over("work");
+    while holder().await.is_some() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    scene.stop().await;
+}
+
 /// The node that serves the account is out of contact with its Space, and still reaches the
 /// service. What the owner writes then stays with the service, so the node that goes on has it too.
 #[tokio::test(start_paused = true)]

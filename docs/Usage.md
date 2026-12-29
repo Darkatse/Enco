@@ -157,7 +157,7 @@ GH_TOKEN = { secret = "GITHUB_TOKEN" }
 | 查看会话列表、日志或检视某次模型请求 | `enco sessions [--archived]`、`enco log [--session <name-or-id>]`、`enco inspect [--session <name-or-id>] [--attempt <id>]` |
 | 取消当前 Run 或叫停会话子树 | `enco cancel [--session <name>]`、`enco halt [--session <name>]` |
 | 让一个根会话连同它的子会话到另一个节点上继续（见「漫游」） | `enco roam <session> <node>` |
-| 持有它的节点连不上时，不等到期就让本节点接着一个根会话连同它的子会话（见「接管」） | `enco takeover <session> [--confirm]` |
+| 持有它的节点连不上时，不等到期就让本节点接着一个根会话连同它的子会话；不带名字时列出可以接的（见「接管」） | `enco takeover [<session>]` |
 | 单向归档会话及其子树 | `enco archive <session>` |
 | 将对话回溯到指定日志位置 | `enco backtrack [--session <name>] <epoch>:<seq>` |
 | 设置会话工作目录 | `enco working-dir <session> <path>` |
@@ -219,7 +219,7 @@ Agent 可以用 `session_send(to, text, profile)` 把任务委派给子 Session�
 
 - `enco cancel [--session <name>]` 或 `/cancel`：只停止当前这一个 Run，后台运行的子 Session 不受影响。
 - `enco halt [--session <name>]` 或 `/halt [<name>]`（`enco chat` 中输入 `/halt`）：叫停该 Session 及整棵子树，等待工作静止，此前未回答的输入不再回答；之后发消息即可继续。本节点断开得太久、什么都写不下时，命令不一直等，写明叫停要到重新连上才生效。Session 在别的节点上时，由那个节点叫停，命令接纳了就返回。
-- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档在别的节点上的根 Session 时，命令在归档记下之后就返回，由那个节点停下它；它不在线时，要等它再连上；它已被移除时，归档只释放名字。子 Session 只能在它所在的节点上归档。`enco halt` 与 `enco archive` 的输出形状相同，分别在 `halted` 与 `archived` 之下：在本节点停下的列在 `sessions`，在别的节点上的写明 `holder` 与 `copy`。对已归档的 Session 再叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停与归档在私聊中进行。
+- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档在别的节点上的根 Session 时，命令在归档记下之后就返回，由那个节点停下它；它不在线时，要等它再连上；它已被移除时，归档只释放名字。子 Session 只能在它所在的节点上归档。`enco halt` 与 `enco archive` 的输出形状相同，分别在 `halted` 与 `archived` 之下：在本节点停下的列在 `sessions`，在别的节点上的写明 `holder` 与 `copy`。对已归档的 Session 再叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停、归档与接管在私聊中进行。
 
 `enco status` 按树显示未归档 Session 的 profile、工作目录，与它在做什么：运行、等待名额、正在离开、停止或空闲；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session；`enco status --json` 的 `node.sessions` 用同一种 JSON，未归档与已归档的都在其中。一个 Session 与它的根在同一个节点上运行，起初是创建这个根的节点，漫游之后是它去的那个；别的节点各有一份副本，连着时随它推进：在哪个节点上都列得出每个 Session，看得到它的日志、请求、定时与子 Session，`enco chat` 也能跟着看。不在本节点上的，`enco status` 写明它在哪里，没连着时写明本节点的副本停在什么时候；JSON 里写明那个节点（`holder.name`）、它是否已被移除（`holder.removed`）与副本里最后一次提交的时间（`copy.until`）。在本节点上的，JSON 里用 `state` 写它在做什么：`running`，`waiting` 另带排在第几位（`position`），`leaving` 另带去哪个节点（`to`），`stopped` 另带原因（`reason`），或 `idle`；不在本节点上的没有这一项。副本因故障走不下去时，列进需要关注的条目，重启 Enco 之后接着走。在哪个节点上都可以对它发消息、回溯、叫停、压缩、改 profile 与工作目录、取消定时，由它所在的节点处理，附件随消息送到。两个节点没连着时，输入留在接纳它的节点上，连上之后按先后一起送到；命令行在标准错误里（JSON 里是 `note`，等的节点是 `holder`）、渠道在回执里写明它在等哪个节点，那个节点断开着时还写明到什么时候会在这里接着做，`enco status` 把等着的输入列进需要关注的条目，JSON 里是 `held_up`。那个节点断开着时，JSON 里还有 `holder_absence`：从什么时候起、到什么时候为止、是不是已经到了，以及有事情要做而本节点接不了的原因（`obstacle`）。只有取消当前的 Run 与归档一个子 Session 要在它所在的节点上进行，在别的节点上会失败并写明它在哪里。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错，并列出那些 ID，在哪个节点上都这样回答；归档之后才加入的节点没有它的历史，就不列 ID。
 
@@ -258,9 +258,14 @@ Space 里有别的节点时，带主人上下文的 Session 不必搬过去，�
 
 ### 接管
 
-不想等到期，或者要指定由谁来接，主人可以自己让一个节点接着一个根 Session，连同它下面的全部子 Session。在要接着的那个节点上运行 `enco takeover <session>`：它写明 Session 在哪个节点上、本节点的副本停在什么时候、什么时候会自动接走，什么都不改；看过之后加上 `--confirm` 才接管。对着子 Session 提出会失败，要对着它的根。
+不想等到期，或者要指定由谁来接，主人可以自己让一个节点接着一个根 Session，连同它下面的全部子 Session。命令行里由运行命令的节点来接，渠道的私聊里由正在收发这个渠道的节点来接，两处的写法相同：
 
-- 它从已经到了这里的最后一项接着做。两次运行都先向连着的每个节点取更新的部分，所以接在够得着的里面最新的一份之后。那时没有做完的 Run 记为中断，不会自己接着做；还没有回答的输入照常回答。环境、工作目录与渠道的变化和漫游一样。
+- `enco takeover` 或 `/takeover`：列出现在可以接过来的根 Session。它们按所在的节点分开，写明那个节点怎样断开、什么时候起会自己接着做，再逐个写明这里的副本停在什么时候；本节点接不了的，写明原因。此刻够不着控制平面，一个也接不了时，也会写明缺的是哪个节点。什么都不改。
+- `enco takeover <session>` 或 `/takeover <session>`：写上名字就接过来，不再询问，接完写明从什么时候接着做。对着子 Session 提出会失败，要对着它的根。
+
+接管时会发生这些事：
+
+- 它从已经到了这里的最后一项接着做。列出与接管都先向连着的每个节点取更新的部分，所以列表里写的就是接着做的起点，也就是够得着的里面最新的一份。那时没有做完的 Run 记为中断，不会自己接着做；还没有回答的输入照常回答。环境、工作目录与渠道的变化和漫游一样。
 - 原来的节点若还开着，在它的期限以内会照旧做自己的事。重新连上时它立即停下，它多做的不在日志里，由一条输入告诉根 Session：收到与回复了什么，跑了哪些工具、结局如何，主人下过什么命令。原样的记录存成一个文件，路径写在这条输入的末尾。那边新建的子 Session 随之消失；那边改的 profile 与工作目录、取消的定时不会重做，还要的话再说一次。
 - 持有它的节点连着、也没有断开时不能接管，用 `enco roam` 让它过来；它在那里因故障停下、走不了时，先停掉那台机器上的 Enco，再接管。
 - 接管要够得着控制平面，自动的也是。只有一个节点投票时，它失联就不能接管；三个节点投票时，断开一个仍可以（见「由谁投票」）。
@@ -310,9 +315,9 @@ Telegram、Discord 与 QQ 中，主人可以用 `/status` 查看当前会话的 
 2. 在 Discord 设置中启用开发者模式，复制你的用户 ID 填入 `owner`。
 3. 邀请 bot 时勾选 `bot` 与 `applications.commands` 作用域，为它要服务的频道开启查看频道、发送消息、在线程中发送消息、读取消息历史、附加文件与嵌入链接权限；要显示子 Session，还需创建公开子区与管理子区的权限。
 
-私聊要求你与 bot 至少同在一个服务器里；bot 能读到的频道消息会进入映射记录，只开放必要的频道即可。Discord 使用原生 `/session`（私聊与声明为私有的服务器）、`/cancel`、`/halt`、`/archive`、`/everyone`（仅服务器）斜杠命令与消息右键菜单中的 **Backtrack here**。原生菜单还有 `/status`、`/compact` 与 `/clear`（见「会话状态与压缩」），私信与服务器频道都可用。命令与按钮回执只有操作者自己可见，在普通消息里手打斜杠命令不会触发它。
+私聊要求你与 bot 至少同在一个服务器里；bot 能读到的频道消息会进入映射记录，只开放必要的频道即可。Discord 使用原生 `/session`（私聊与声明为私有的服务器）、`/cancel`、`/halt`、`/archive`、`/takeover`、`/everyone`（仅服务器）斜杠命令与消息右键菜单中的 **Backtrack here**。原生菜单还有 `/status`、`/compact` 与 `/clear`（见「会话状态与压缩」），私信与服务器频道都可用。命令与按钮回执只有操作者自己可见，在普通消息里手打斜杠命令不会触发它。
 
-在 `[channel.discord]` 中设 `private_realms = ["<服务器 ID>"]`，可以声明只属于主人的服务器。其中的频道与子区各自建立带主人上下文的根 Session，名字取自频道或子区名。主人可以直接说话，使用 `/session`、`/archive` 与按名字 `/halt`；未声明的服务器按公开群处理。
+在 `[channel.discord]` 中设 `private_realms = ["<服务器 ID>"]`，可以声明只属于主人的服务器。其中的频道与子区各自建立带主人上下文的根 Session，名字取自频道或子区名。主人可以直接说话，使用 `/session`、`/archive`、`/takeover` 与按名字 `/halt`；未声明的服务器按公开群处理。
 
 ### QQ（OneBot v11）
 
@@ -335,7 +340,7 @@ context = 0
 
 `base_url` 使用实际启用 WebSocket 的 HTTP 服务地址。SnowLuma 与 Enco 部署在同一台机器时，只监听本机地址。启用群聊时，按下文配置独立的 `group_profile`。
 
-私聊使用文字命令 `/session`、`/cancel`、`/halt [<name>]`、`/archive <name>`、`/backtrack`；群里发送 `/everyone on|off` 开关成员提问。私聊和群里都可以用 `/status`、`/compact` 与 `/clear`（见「会话状态与压缩」）。引用一条消息并发送 `/backtrack` 即可回溯。普通群消息以 @ bot 为准；QQ 引用回复通常附带 @，手动删除它之后就不触发提问。其他人的命令静默忽略，带附件的文字按普通消息处理。
+私聊使用文字命令 `/session`、`/cancel`、`/halt [<name>]`、`/archive <name>`、`/takeover [<name>]`、`/backtrack`；群里发送 `/everyone on|off` 开关成员提问。私聊和群里都可以用 `/status`、`/compact` 与 `/clear`（见「会话状态与压缩」）。引用一条消息并发送 `/backtrack` 即可回溯。普通群消息以 @ bot 为准；QQ 引用回复通常附带 @，手动删除它之后就不触发提问。其他人的命令静默忽略，带附件的文字按普通消息处理。
 
 回复以 Markdown 原文发送，长文字分段，图片随文字发送，其他文件单独上传。发送节奏由 `onebot` 插件给出，初始最短间隔 1.5 秒，再增加至多 1.5 秒随机延迟。Run 进行时，手机 QQ 私聊显示可能短暂间断的「正在输入」；Mac QQ 与群聊不显示，取消使用 `/cancel`。
 

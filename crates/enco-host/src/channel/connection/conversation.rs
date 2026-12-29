@@ -1,6 +1,6 @@
 //! Where a conversation goes, by the one rule messages and commands share, and the two commands
 //! that change the conversation: `/clear` and `/compact`.
-use super::*;
+use super::{input::Asked, *};
 
 const NO_SESSION: &str = "This conversation has no Session yet; its first message starts one.";
 const NOTHING_TO_COMPACT: &str = "Nothing to compact yet.";
@@ -40,16 +40,15 @@ impl Destination {
 }
 
 impl Connection {
-    /// Where `target` goes now: its live route, otherwise `main` or a Session of its own.
+    /// Where the conversation goes now: its live route, otherwise `main` or a Session of its own.
     ///
     /// `Err` is the refusal for a group chat the connection has no profile for.
     pub(super) async fn destination(
         &self,
         state: &State,
-        target: &str,
-        kind: &transport::ConversationKind,
+        asked: &Asked,
     ) -> Result<Result<Routed, String>, ChannelError> {
-        let (profile, name) = match kind {
+        let (profile, name) = match &asked.kind {
             transport::ConversationKind::Main => (None, None),
             transport::ConversationKind::Root { name } => {
                 (Some(ProfileName::default()), name.clone())
@@ -59,7 +58,8 @@ impl Connection {
                 None => return Ok(Err(input::NO_GROUP_PROFILE.into())),
             },
         };
-        let route = Route::of(&self.kernel, &self.account, &state.routes, target).await?;
+        let conversation = &asked.conversation;
+        let route = Route::of(&self.kernel, &self.account, &state.routes, conversation).await?;
         let destination = match (&route, profile) {
             (Route::Live(session), _) => Destination::Session(*session),
             (_, None) => match self.kernel.find_session(MAIN_SESSION).await {
@@ -101,19 +101,18 @@ impl Connection {
     pub(super) async fn addressed(
         &self,
         state: &mut State,
-        target: &str,
-        kind: &transport::ConversationKind,
+        asked: &Asked,
     ) -> Result<Result<(SessionId, Option<String>), String>, ChannelError> {
         let Routed {
             destination,
             archived,
-        } = match self.destination(state, target, kind).await? {
+        } = match self.destination(state, asked).await? {
             Ok(routed) => routed,
             Err(refusal) => return Ok(Err(refusal)),
         };
         Ok(match destination.session() {
             Some(session) => {
-                state.routes.insert(target.into(), session);
+                state.routes.insert(asked.conversation.clone(), session);
                 Ok((session, self.rerouted(archived, session).await?))
             }
             None => Err(match archived {
@@ -128,38 +127,32 @@ impl Connection {
     pub(super) async fn clear(
         &mut self,
         mut state: State,
-        key: String,
-        source: EventSource,
-        target: &str,
-        kind: &transport::ConversationKind,
+        asked: Asked,
     ) -> Result<Option<String>, ChannelError> {
-        let (session, notice) = match self.addressed(&mut state, target, kind).await? {
+        let (session, notice) = match self.addressed(&mut state, &asked).await? {
             Ok(addressed) => addressed,
-            Err(receipt) => return self.receipt(state, key, receipt).await,
+            Err(receipt) => return self.receipt(state, asked.key, receipt).await,
         };
         let body = EventBody::Backtrack { to: None };
-        let submitted = self.submit(state, session, source, body, key).await?;
+        let submitted = self.submit(state, asked, session, body).await?;
         Ok(commanded(submitted, notice, CLEARED))
     }
 
     pub(super) async fn compact(
         &mut self,
         mut state: State,
-        key: String,
-        source: EventSource,
-        target: &str,
-        kind: &transport::ConversationKind,
+        asked: Asked,
     ) -> Result<Option<String>, ChannelError> {
-        let (session, notice) = match self.addressed(&mut state, target, kind).await? {
+        let (session, notice) = match self.addressed(&mut state, &asked).await? {
             Ok(addressed) => addressed,
-            Err(receipt) => return self.receipt(state, key, receipt).await,
+            Err(receipt) => return self.receipt(state, asked.key, receipt).await,
         };
         if !self.kernel.can_request_compaction(session).await? {
             let receipt = with_notice(notice, NOTHING_TO_COMPACT);
-            return self.receipt(state, key, receipt).await;
+            return self.receipt(state, asked.key, receipt).await;
         }
         let submitted = self
-            .submit(state, session, source, EventBody::Compact, key)
+            .submit(state, asked, session, EventBody::Compact)
             .await?;
         Ok(commanded(submitted, notice, COMPACTION_REQUESTED))
     }

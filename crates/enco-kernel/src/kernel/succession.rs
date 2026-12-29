@@ -175,7 +175,8 @@ async fn go_on_with(
         let absence = tree.holder.absence;
         let by = TakeoverBy::Absence { absence };
         // The one answer besides is that it was archived meanwhile: nothing more is to be done.
-        let _ = deps.store.take_over(root, held, by).await?;
+        let command = CommandId::new();
+        let _ = deps.store.take_over(command, root, held, by).await?;
     }
     Ok(obstacle)
 }
@@ -245,7 +246,7 @@ impl Kernel {
 
 impl SessionDeps {
     /// As [`Kernel::hold_obstacle`] says.
-    async fn hold_obstacle(
+    pub(super) async fn hold_obstacle(
         &self,
         root: SessionId,
         profiles: Option<BTreeMap<ProfileName, SessionName>>,

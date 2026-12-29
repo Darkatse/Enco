@@ -13,11 +13,12 @@ use crate::{
     status::{CallStep, Status, Step},
 };
 use enco_core::{
-    ContentHash, Health, InstructionsFile, IntentPath, NodeId, NodeName, PluginCode,
-    RegistrationId, SessionRecord, Tz,
+    ContentHash, DateTime, Health, InstructionsFile, IntentPath, NodeId, NodeName, PluginCode,
+    RegistrationId, SessionRecord, Tz, Utc,
 };
 use enco_kernel::{
-    Activation, ActorState, Elsewhere, HolderAbsence, Place, Running, SessionStatus, described,
+    AbsentNode, Activation, ActorState, Elsewhere, Holder, HolderAbsence, Place, Running,
+    SessionStatus, described,
 };
 use std::collections::BTreeMap;
 
@@ -265,27 +266,39 @@ pub(super) fn whereabouts(
 ) -> String {
     let Elsewhere { holder, copy, .. } = elsewhere;
     let connected = connected(session, links);
-    let mut text = format!("on {}", code(&holder.name));
-    if holder.removed {
-        text.push_str(", which was removed from the Space");
-    } else if let Some(absence) = absence {
-        text.push_str(&format!(
-            ", out of contact since {}",
-            local_time(absence.holder.since, timezone)
-        ));
-    } else if !connected {
-        text.push_str(", not connected");
-    }
-    if holder.removed || !connected || copy.stopped.is_some() {
-        match copy.until {
-            Some(until) => {
-                text.push_str(&format!(
-                    "; the copy here ends at {}",
-                    local_time(until, timezone)
-                ));
-            }
-            None => text.push_str("; nothing of it is here yet"),
-        }
+    let absence = absence.map(|absence| &absence.holder);
+    let cut_off = holder.removed || !connected;
+    let mut text = if cut_off || absence.is_some() {
+        out_of_reach(holder, absence, timezone)
+    } else {
+        format!("on {}", code(&holder.name))
+    };
+    if cut_off || copy.stopped.is_some() {
+        text.push_str(&format!("; {}", copy_ends(copy.until, timezone)));
     }
     text
+}
+
+/// Where a tree is whose `holder` is out of reach, and how it is: removed from the Space, absent,
+/// or only not connected with this node.
+pub(super) fn out_of_reach(holder: &Holder, absence: Option<&AbsentNode>, timezone: Tz) -> String {
+    let on = format!("on {}", code(&holder.name));
+    if holder.removed {
+        return format!("{on}, which was removed from the Space");
+    }
+    match absence {
+        Some(absence) => format!(
+            "{on}, out of contact since {}",
+            local_time(absence.since, timezone)
+        ),
+        None => format!("{on}, not connected"),
+    }
+}
+
+/// How far this node's copy of a tree goes: to what came `until` then, or to nothing.
+pub(super) fn copy_ends(until: Option<DateTime<Utc>>, timezone: Tz) -> String {
+    match until {
+        Some(until) => format!("the copy here ends at {}", local_time(until, timezone)),
+        None => "nothing of it is here yet".into(),
+    }
 }

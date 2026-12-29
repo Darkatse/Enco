@@ -290,6 +290,7 @@ impl Reader {
             ChannelAction::Everyone(open) => Action::Everyone(open),
             ChannelAction::Halt(name) => Action::Halt(name),
             ChannelAction::Archive(name) => Action::Archive(name),
+            ChannelAction::Takeover(name) => Action::Takeover(name),
         };
         Ok(Input {
             conversation: input.conversation,

@@ -5,7 +5,7 @@ use crate::{
     protocol::{Command, FullNodeCommand, Output, ServerMessage},
 };
 use enco_core::*;
-use enco_host::status::Waiting;
+use enco_host::status::{OwnerAt, Waiting};
 use enco_kernel::{
     Accepted, Kernel, KernelError, LogReader, RegistryError, RoamRequested, Scheduled,
     SessionArchived, SessionLookupError,
@@ -13,6 +13,9 @@ use enco_kernel::{
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
+
+/// Where the owner reads what these commands answer.
+const OWNER: OwnerAt = OwnerAt::CommandLine;
 
 /// Why a command failed, as the client is told.
 pub(crate) struct CommandError {
@@ -40,9 +43,6 @@ impl From<KernelError> for CommandError {
                 | KernelError::Lookup(SessionLookupError::Unknown(_)) => "unknown_session",
                 KernelError::Backtrack { .. }
                 | KernelError::Lookup(_)
-                | KernelError::NotARoot { .. }
-                | KernelError::HolderConnected { .. }
-                | KernelError::TakenElsewhere { .. }
                 | KernelError::NotFullNode { .. } => "bad_request",
                 _ => "kernel",
             },
@@ -173,7 +173,7 @@ async fn noted(
     session: SessionId,
     mut reply: Value,
 ) -> Result<Value, CommandError> {
-    if let Some(Waiting { holder, note }) = node.overview.waiting(session).await? {
+    if let Some(Waiting { holder, note }) = node.overview.waiting(session, Some(OWNER)).await? {
         reply["holder"] = json!(holder);
         reply["note"] = note.into();
     }
@@ -267,7 +267,10 @@ impl FullNode {
                 let session = kernel.find_session(&name).await?;
                 let halted = kernel.halt(session.id).await?;
                 let mut reply = json!({ "halted": halted });
-                if let Some(note) = self.overview.why_halt_waits(session.id, &halted).await? {
+                let waits = self
+                    .overview
+                    .why_halt_waits(session.id, &halted, Some(OWNER));
+                if let Some(note) = waits.await? {
                     reply["note"] = note.into();
                 }
                 reply
@@ -283,11 +286,15 @@ impl FullNode {
                 let asked = json!({ "session": session.name, "from": from, "to": to });
                 noted(self, session.id, asked).await?
             }
+            FullNodeCommand::Takeover { session: None } => {
+                let holders = kernel.takeover_candidates().await?;
+                let listing = self.overview.takeover_candidates(&holders, OWNER);
+                listing.into()
+            }
             FullNodeCommand::Takeover {
-                session: name,
-                confirm,
+                session: Some(name),
             } => {
-                let (root, came_to) = kernel.take_over(&name, confirm).await?;
+                let (root, came_to) = kernel.take_over(CommandId::new(), &name).await?;
                 self.overview.takeover(&root.name, &came_to).into()
             }
             FullNodeCommand::Archive { session: name } => {

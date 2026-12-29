@@ -219,7 +219,12 @@ fn native_commands_and_buttons_defer_ephemerally_then_answer() -> Result<(), Str
         .ok_or("missing answer")?;
         assert_eq!(answer.method, "PATCH");
         assert_eq!(answer.url, "/webhooks/app/continuation/messages/@original");
-        assert_eq!(body(&answer)?["content"], "Only the owner can use this.");
+        let answer = body(&answer)?;
+        assert_eq!(answer["flags"], 32768);
+        assert_eq!(
+            answer["components"][0]["components"],
+            json!([{"type": 10, "content": "Only the owner can use this."}])
+        );
     }
     Ok(())
 }

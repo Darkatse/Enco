@@ -1,7 +1,7 @@
 //! Discord messages and native interactions translated once at the external boundary.
 use crate::{
     channel::{Command, Fault, HttpRequest, Inbound},
-    wire,
+    outgoing, wire,
 };
 use enco_sdk::channel::{Action, CommandKind, ConversationName};
 use serde::{Deserialize, Serialize};
@@ -192,11 +192,7 @@ pub(super) fn respond(handle: &str, text: Option<String>) -> Result<Option<HttpR
         wire::path(&handle.token)
     );
     Ok(Some(match text {
-        Some(text) => wire::request(
-            "PATCH",
-            url,
-            Some(json!({"content": text, "allowed_mentions": {"parse": []}})),
-        ),
+        Some(text) => outgoing::answer(url, text),
         None => wire::request("DELETE", url, None),
     }))
 }
@@ -212,6 +208,7 @@ fn option(kind: CommandKind) -> Option<(&'static str, &'static str, &'static [&'
         CommandKind::Session => ("name", "Session to switch to", &[]),
         CommandKind::Halt => ("name", "Session to halt", &[]),
         CommandKind::Archive => ("name", "Session to archive", &[]),
+        CommandKind::Takeover => ("name", "Session to take over", &[]),
         CommandKind::Everyone => ("open", "Open the group to everyone", &["on", "off"]),
         CommandKind::Cancel
         | CommandKind::Backtrack
@@ -237,6 +234,7 @@ fn command(command: Command) -> Value {
         | CommandKind::Everyone
         | CommandKind::Halt
         | CommandKind::Archive
+        | CommandKind::Takeover
         | CommandKind::Status
         | CommandKind::Compact
         | CommandKind::Clear => (command.kind.name(), 1),

@@ -180,12 +180,9 @@ enum Action {
     },
     /// Take a root Session over with its descendants, from a node that is out of reach. It carries
     /// on on this node, from the last thing that has arrived here or at a node this one is
-    /// connected with. Without --confirm it says what that means and changes nothing.
+    /// connected with. Without a name, list those there are to take over and change nothing.
     Takeover {
-        session: String,
-        /// Go ahead.
-        #[arg(long)]
-        confirm: bool,
+        session: Option<String>,
     },
     /// Archive a Session and its descendants so they accept no more input.
     Archive {
@@ -418,9 +415,7 @@ async fn main() -> Result<()> {
             println!("{}", roam::roam(&paths, session, node).await?);
             return Ok(());
         }
-        Action::Takeover { session, confirm } => {
-            FullNodeCommand::Takeover { session, confirm }.into()
-        }
+        Action::Takeover { session } => FullNodeCommand::Takeover { session }.into(),
         Action::Archive { session } => FullNodeCommand::Archive { session }.into(),
         Action::Backtrack { session, to } => FullNodeCommand::Backtrack {
             session,

@@ -15,7 +15,7 @@ use enco_core::*;
 use enco_host::{
     link::Apart,
     membership::Declaration,
-    status::{AttentionKind, HostBuild, NodeOverview},
+    status::{AttentionKind, HostBuild, NodeOverview, OwnerAt},
 };
 use enco_kernel::*;
 use enco_space::RelayChange;
@@ -81,16 +81,30 @@ async fn answer(side: &mut Side) {
     let _ = tokio::time::timeout(Duration::from_secs(5), answers).await;
 }
 
-/// What `side` tells whoever says something to `session` there now.
-async fn waits(side: &Side, session: SessionId) -> Option<String> {
+fn overview(side: &Side) -> NodeOverview {
     let build = HostBuild {
         version: "test".into(),
         revision: "test".into(),
     };
     let node = &side.node;
-    let overview = NodeOverview::new(build, node.kernel.clone(), node.store.clone());
-    let waiting = overview.waiting(session).await.unwrap();
+    NodeOverview::new(build, node.kernel.clone(), node.store.clone())
+}
+
+/// What `side` tells the owner who says something to `session` on its command line now.
+async fn waits(side: &Side, session: SessionId) -> Option<String> {
+    waits_read_by(side, session, Some(OwnerAt::CommandLine)).await
+}
+
+/// What `side` tells whoever says something to `session` where `owner` reads it, or others too.
+async fn waits_read_by(side: &Side, session: SessionId, owner: Option<OwnerAt>) -> Option<String> {
+    let waiting = overview(side).waiting(session, owner).await.unwrap();
     waiting.map(|waiting| waiting.note)
+}
+
+/// What there is for `side` to take over, as its command line lists it.
+async fn listed(side: &Side) -> String {
+    let holders = side.node.kernel.takeover_candidates().await.unwrap();
+    overview(side).takeover_candidates(&holders, OwnerAt::CommandLine)
 }
 
 async fn scene() -> Scene {
@@ -788,6 +802,14 @@ async fn a_node_that_cannot_go_on_with_a_tree_leaves_it_and_says_why() {
     };
     assert!(absence.holder.gone);
     assert_eq!(absence.obstacle, Some(none));
+    let cannot = "`first` cannot go on with it: none of the reply models of profile `default`, which `main` is set to use, is available there.";
+    let told = waits(&scene.first, main.id).await.unwrap();
+    let elsewhere = " Take it over on another node with `enco takeover main`.";
+    assert!(told.ends_with(&format!("{cannot}{elsewhere}")), "{told}");
+    let told = waits_read_by(&scene.first, main.id, None).await.unwrap();
+    assert!(told.ends_with(cannot), "{told}");
+    let listed = listed(&scene.first).await;
+    assert!(listed.contains(cannot), "{listed}");
 
     scene.second.take_over("main").await;
     let asked = scene.second.asked("are you there").await;
@@ -1061,29 +1083,37 @@ async fn whoever_says_something_is_told_why_it_waits_and_until_when() {
         part(&scene.mesh, &side.node, &scene.second.node);
     }
     tokio::time::sleep(LAPTOP_GONE).await;
-    let takeover = |root: &str| format!("run `enco takeover {root}`.");
-    let told = waits(&scene.laptop, notes.id).await.unwrap();
     let still = "`notes` is on `second`, which is out of contact. This waits here. If `second` is not back by ";
-    assert!(told.starts_with(still), "{told}");
-    let then = ", `notes` goes on here, on `laptop`, by itself. To have it go on here now, ";
-    assert!(
-        told.ends_with(&format!("{then}{}", takeover("notes"))),
-        "{told}"
-    );
-    let (_, asked) = scene
-        .laptop
-        .node
-        .kernel
-        .take_over("notes", false)
-        .await
-        .unwrap();
-    assert!(matches!(
-        asked,
-        Takeover::Unconfirmed {
-            absence: Some(_),
-            ..
-        }
-    ));
+    let then = ", `notes` goes on here, on `laptop`, by itself.";
+    for (owner, now) in [
+        (
+            Some(OwnerAt::CommandLine),
+            " To have it go on here now, run `enco takeover notes`.",
+        ),
+        (
+            Some(OwnerAt::PrivateConversation),
+            " To have it go on here now, send `/takeover notes`.",
+        ),
+        // In a group chat no one can.
+        (None, ""),
+    ] {
+        let told = waits_read_by(&scene.laptop, notes.id, owner).await.unwrap();
+        assert!(told.starts_with(still), "{told}");
+        assert!(told.ends_with(&format!("{then}{now}")), "{told}");
+    }
+    let shown = listed(&scene.laptop).await;
+    let lines: Vec<_> = shown.lines().collect();
+    let [those, "", second_is, notes_there, "", how] = lines[..] else {
+        panic!("{shown}")
+    };
+    assert_eq!(those, "These Sessions are on nodes that are out of reach.");
+    let since = "On `second`, out of contact since ";
+    assert!(second_is.starts_with(since), "{shown}");
+    let by_itself = " on, each goes on by itself at a node that can take it, once there is something to do in it:";
+    assert!(second_is.ends_with(by_itself), "{shown}");
+    assert_eq!(notes_there, "- `notes`: nothing of it is here yet.");
+    let now = "To have one go on here, on `laptop`, run `enco takeover <name>`. ";
+    assert!(how.starts_with(now), "{shown}");
 
     part(&scene.mesh, &scene.first.node, &scene.laptop.node);
     tokio::time::sleep(LAPTOP_GONE).await;
@@ -1101,6 +1131,12 @@ async fn whoever_says_something_is_told_why_it_waits_and_until_when() {
         assert!(told.starts_with(&format!("{on}{lost}")), "{told}");
         assert!(told.ends_with(&format!("{missing}{until}")), "{told}");
     }
+    // The one node that votes is among those it misses, so it can take nothing over either.
+    let shown = listed(&scene.laptop).await;
+    let notes_there = "\n\nOn `second`, not connected:\n- `notes`: nothing of it is here yet.\n";
+    assert!(shown.contains(notes_there), "{shown}");
+    let none_now = "\n\nFor now none of them can go on here, on `laptop`, because the control plane is out of reach: this node is not connected with `first`.";
+    assert!(shown.ends_with(none_now), "{shown}");
     // Its time is up, so nothing that is said to it here waits.
     assert_eq!(waits(&scene.first, main.id).await, None);
     scene.stop().await;

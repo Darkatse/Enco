@@ -109,6 +109,7 @@ Session execution through explicit ports.
 - struct `HolderAbsence` — How the node that holds a tree is absent, and what keeps this one from going on with the tree.
 - enum `HolderChangeOutcome` — What became of a tree that this node asked the control plane to give to another.
 - enum `HolderOnly` — What only the node that holds a Session does with it.
+- struct `HolderOutOfReach` — A node whose trees cannot come by themselves, with those that this node can take over from it.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
 - enum `IntroductionError` — Why a node did not introduce itself.
@@ -205,7 +206,7 @@ Session execution through explicit ports.
 - struct `SessionChanges` — The Sessions the store changes in one way, each told once the transaction that changed it has committed.
 - struct `SessionDelivery` — One input handed from a Session owner to another Session's Inbox.
 - enum `SessionDeliveryKind` — Meaning of a cross-Session write within its owning Session's commit.
-- enum `SessionLookupError` — Why a name or an ID given by the owner leads to no Session to act on.
+- enum `SessionLookupError` — Why a name or an ID given by the owner leads to no Session to act on: there is none, or what was asked cannot be done to the one there is.
 - struct `SessionOverview` — One Session as its owner reads it, from its actor, its Log and the running configuration.
 - enum `SessionSelector` — How the owner names a Session: by its ID, or by the name it has while it is unarchived.
 - struct `SessionStatus` — A Session this node knows, with where it runs and what this node sees of it there, which serialize beside the record's own fields.
@@ -216,7 +217,8 @@ Session execution through explicit ports.
 - enum `SubmitError` — Why an operation that submits a command to the control plane failed.
 - struct `TableDeclaration` — What one owner's tables say beyond their own settings: the invocations they configure, and the nodes their entries name.
 - struct `TableOwner` — A host-owned group of tables and its pure declaration function.
-- enum `Takeover` — What came of the owner's request to take a tree over.
+- enum `Takeover` — What came of the owner's request that this node take a tree over.
+- struct `TakeoverCandidate` — A root whose tree this node can take over from the node that holds it.
 - struct `Transcript` — Model-facing projection of immutable Log facts.
 - enum `TranscriptFact` — What a transcript item records.
 - struct `TranscriptItem` — One canonical message and its immutable source.
@@ -707,6 +709,7 @@ pub enum BeforeTakeover {
     Connected(NodeName),
     Ready {
         held: Epoch,
+        node: NodeId,
         holder: super::Holder,
         until: Option<DateTime<Utc>>,
     },
@@ -721,8 +724,9 @@ How a tree stands for being taken over by this node.
 - `Ready` — It can be taken over, to go on from where this node's copy ends.
   - `held` — The hold that a takeover would end: the one the tree was in as this was asked, before
     the copy took what others have.
-  - `holder` — The node that holds it now, which is not connected or out of contact with the control
+  - `node` — The node that holds it now, which is not connected or out of contact with the control
     plane, or was removed from the Space.
+  - `holder` — That node as the owner knows it.
   - `until` — The time of the last commit the copy has; none when it has none of the tree.
 
 Implements:
@@ -1022,7 +1026,7 @@ impl<N> Serialize for ChangedBy<N> where N: Serialize
 
 ## enum `ChannelAction`
 
-`src/ports/channel.rs`
+`src/ports/channel/message.rs`
 
 ```rust
 pub enum ChannelAction<T = ChannelAttachment, Q = ChannelQuote> {
@@ -1037,6 +1041,7 @@ pub enum ChannelAction<T = ChannelAttachment, Q = ChannelQuote> {
     Everyone(Option<bool>),
     Halt(Option<String>),
     Archive(Option<String>),
+    Takeover(Option<String>),
 }
 ```
 
@@ -1053,6 +1058,7 @@ The meaning of an incoming message, independent of protocol command syntax.
 - `Everyone` — Open or close a group to members; absent queries its current setting.
 - `Halt` — Halt a named subtree, or the conversation Session when absent.
 - `Archive` — Archive a named subtree, or list archivable Sessions when absent.
+- `Takeover` — Take a named root's tree over, or list those there are to take over when absent.
 
 ## struct `ChannelActivity`
 
@@ -1130,7 +1136,7 @@ impl Clone for ChannelActivityUpdate
 
 ## struct `ChannelAttachment`
 
-`src/ports/channel.rs`
+`src/ports/channel/message.rs`
 
 ```rust
 pub struct ChannelAttachment {
@@ -1241,6 +1247,7 @@ pub enum ChannelCommandKind {
     Everyone,
     Halt,
     Archive,
+    Takeover,
 }
 ```
 
@@ -1255,10 +1262,11 @@ The commands understood by the connection owner.
 - `Everyone` — Change who can address the Agent in a group.
 - `Halt` — Halt a Session subtree.
 - `Archive` — Archive a named Session subtree.
+- `Takeover` — Take a named root's tree over from a node that is out of reach.
 
 ## struct `ChannelContent`
 
-`src/ports/channel.rs`
+`src/ports/channel/message.rs`
 
 ```rust
 pub struct ChannelContent<T, Q = ChannelQuote> {
@@ -1285,7 +1293,7 @@ impl<T, Q> From<String> for ChannelContent<T, Q>
 
 ## enum `ChannelConversationName`
 
-`src/ports/channel.rs`
+`src/ports/channel/message.rs`
 
 ```rust
 pub enum ChannelConversationName {
@@ -1373,7 +1381,7 @@ impl Clone for ChannelIdentity
 
 ## struct `ChannelInput`
 
-`src/ports/channel.rs`
+`src/ports/channel/message.rs`
 
 ```rust
 pub struct ChannelInput {
@@ -1411,7 +1419,7 @@ An incoming message, before host authorization or attachment fetching.
 
 ## struct `ChannelMessage`
 
-`src/ports/channel.rs`
+`src/ports/channel/message.rs`
 
 ```rust
 pub struct ChannelMessage {
@@ -1452,7 +1460,7 @@ impl Copy for ChannelPacingGap
 
 ## struct `ChannelQuote`
 
-`src/ports/channel.rs`
+`src/ports/channel/message.rs`
 
 ```rust
 pub struct ChannelQuote {
@@ -1474,7 +1482,7 @@ impl Debug for ChannelQuote
 
 ## enum `ChannelQuoted`
 
-`src/ports/channel.rs`
+`src/ports/channel/message.rs`
 
 ```rust
 pub enum ChannelQuoted {
@@ -1498,7 +1506,7 @@ impl Debug for ChannelQuoted
 
 ## struct `ChannelQuotedMessage`
 
-`src/ports/channel.rs`
+`src/ports/channel/message.rs`
 
 ```rust
 pub struct ChannelQuotedMessage {
@@ -3058,7 +3066,7 @@ impl PartialEq for FetchWait
 
 ## struct `Fetched`
 
-`src/ports/channel.rs`
+`src/ports/channel/message.rs`
 
 ```rust
 pub struct Fetched<T> {
@@ -3548,6 +3556,36 @@ impl Copy for HolderOnly
 impl Debug for HolderOnly
 impl Eq for HolderOnly
 impl PartialEq for HolderOnly
+```
+
+## struct `HolderOutOfReach`
+
+`src/kernel/takeover.rs`
+
+```rust
+pub struct HolderOutOfReach {
+    pub holder: Holder,
+    pub absence: Option<crate::AbsentNode>,
+    pub roots: Vec<TakeoverCandidate>,
+}
+```
+
+A node whose trees cannot come by themselves, with those that this node can take over from it.
+
+- `holder` — The node.
+- `absence` — How it is absent; none when it and this node are only not connected with each other.
+
+  Once it is gone, a tree of it is taken over without the owner as soon as there is something
+  to do in the tree.
+- `roots` — The roots of the trees, by name, at least one.
+
+Implements:
+
+```rust
+impl Clone for HolderOutOfReach
+impl Debug for HolderOutOfReach
+impl Eq for HolderOutOfReach
+impl PartialEq for HolderOutOfReach
 ```
 
 ## struct `Inspection`
@@ -4060,23 +4098,42 @@ pub async fn holder_absence(&self, session: &SessionRecord) -> Result<Option<Hol
 How the node that holds `session` is absent; none while it is there, as far as this node can
 tell, or is this node, and none for an archived Session.
 
+### `Kernel::takeover_candidates`
+
+`src/kernel/takeover.rs`
+
+```rust
+pub async fn takeover_candidates(&self) -> Result<Vec<HolderOutOfReach>, KernelError>
+```
+
+The unarchived roots whose trees this node can take over, under the nodes that hold them,
+which are in the order of their names.
+
+Its copies first take whatever more of those trees the connected nodes have, as they do
+before a takeover, so each tells where its tree would go on from. Whether the control plane
+decides a command of this node now, which every takeover takes, is not asked.
+
 ### `Kernel::take_over`
 
 `src/kernel/takeover.rs`
 
 ```rust
-pub async fn take_over(&self, selector: &str, confirmed: bool) -> Result<(SessionRef, Takeover), KernelError>
+pub async fn take_over(&self, command: CommandId, selector: &str) -> Result<(SessionRef, Takeover), KernelError>
 ```
 
-Take over the tree of the root `selector` names, once the owner `confirmed` it; returns the
-root with what came of that.
+Take over the tree of the root `selector` names, as the owner asks; returns the root with
+what came of that.
 
-Confirmed or not, this node's copy first takes whatever more of the tree the connected nodes
-have. The tree goes on from where the copy ends. Whatever the node that held it did after
-that is left out, and that node tells the root of it once it is back.
+This node's copy first takes whatever more of the tree the connected nodes have. The tree
+goes on from where the copy ends. Whatever the node that held it did after that is left out,
+and that node tells the root of it once it is back.
 
 Whether the tree can go on here is not asked: a Session whose profile has no reply model
 here says so in its next Round.
+
+`command` identifies the request, for the owner agrees to end one hold of the tree and no
+other. Sent again, by this node or another, it ends none, and the answer is where the tree
+is by then.
 
 Fails with `NotARoot` for a child, with `Archived` when the root is, with `HolderConnected`
 when the tree can come by itself, and with `TakenElsewhere` when another change of its
@@ -4262,20 +4319,6 @@ pub enum KernelError {
     Lookup(SessionLookupError),
     UnknownProfile(ProfileName),
     InvalidWorkingDir(InvalidWorkingDir),
-    NotARoot {
-        child: SessionName,
-        root: SessionName,
-        asked: RootOnly,
-    },
-    HolderConnected {
-        root: SessionName,
-        holder: NodeName,
-        here: NodeName,
-    },
-    TakenElsewhere {
-        root: SessionName,
-        holder: Holder,
-    },
     NotFullNode {
         node: NodeName,
         why: NotFullNode,
@@ -4306,17 +4349,6 @@ Public command failure; Round failures are recorded in the Log instead.
 - `Lookup` — A name or ID did not resolve to a Session to act on.
 - `UnknownProfile` — The requested profile is absent from the node configuration.
 - `InvalidWorkingDir` — The requested working directory is not an absolute UTF-8 path.
-- `NotARoot` — A child goes where its root goes, so only a root is asked to go or taken over.
-  - `child` — The child the owner addressed.
-  - `root` — The root it goes with.
-  - `asked` — What was asked.
-- `HolderConnected` — A tree is not taken over from a node that this one is connected with.
-  - `root` — The root of the tree.
-  - `holder` — The node that holds it.
-  - `here` — This node.
-- `TakenElsewhere` — Another node came to hold a tree before this one took it over.
-  - `root` — The root of the tree.
-  - `holder` — The node that holds it now.
 - `NotFullNode` — A root was to go to a node where no Session works.
   - `node` — The name given.
   - `why` — Why no Session works there.
@@ -6908,7 +6940,7 @@ impl Serialize for Rollback
 
 ## enum `RootOnly`
 
-`src/kernel/lifecycle.rs`
+`src/ports/store/lookup.rs`
 
 ```rust
 pub enum RootOnly {
@@ -7456,10 +7488,25 @@ pub enum SessionLookupError {
         holder: Holder,
         asked: HolderOnly,
     },
+    NotARoot {
+        child: SessionName,
+        root: SessionName,
+        asked: RootOnly,
+    },
+    HolderConnected {
+        root: SessionName,
+        holder: NodeName,
+        here: NodeName,
+    },
+    TakenElsewhere {
+        root: SessionName,
+        holder: Holder,
+    },
 }
 ```
 
-Why a name or an ID given by the owner leads to no Session to act on.
+Why a name or an ID given by the owner leads to no Session to act on: there is none, or what was
+asked cannot be done to the one there is.
 
 - `InvalidName` — The name breaks the rule for name segments.
 - `Unknown` — This node knows of no Session that has this ID, or that has or had this name.
@@ -7471,6 +7518,19 @@ Why a name or an ID given by the owner leads to no Session to act on.
   - `session` — The Session's name.
   - `holder` — The node that holds it.
   - `asked` — What was asked.
+- `NotARoot` — The Session is a child, which goes where its root goes, and what was asked moves a whole
+  tree.
+  - `child` — The child the owner addressed.
+  - `root` — The root it goes with.
+  - `asked` — What was asked.
+- `HolderConnected` — The tree was to be taken over, and can come by itself: the node that holds it is connected
+  with this one.
+  - `root` — The root of the tree.
+  - `holder` — The node that holds it.
+  - `here` — This node.
+- `TakenElsewhere` — The tree was to be taken over, and another node came to hold it first.
+  - `root` — The root of the tree.
+  - `holder` — The node that holds it now.
 
 Implements:
 
@@ -7830,27 +7890,20 @@ A host-owned group of tables and its pure declaration function.
 ```rust
 pub enum Takeover {
     Already,
-    Unconfirmed {
+    Done {
         holder: Holder,
         until: Option<DateTime<Utc>>,
-        absence: Option<crate::AbsentNode>,
     },
-    Done,
 }
 ```
 
-What came of the owner's request to take a tree over.
+What came of the owner's request that this node take a tree over.
 
-- `Already` — The tree is here already.
-- `Unconfirmed` — It can be taken over, and was not: the owner has yet to confirm it.
-  - `holder` — The node that holds it.
-  - `until` — The time of the last thing here that the tree would go on from; none when nothing of it
-    is here.
-  - `absence` — How that node is absent; none when the two nodes are only not connected with each other.
-
-    Once it is gone, the tree is taken over without the owner as soon as there is something
-    to do in it.
+- `Already` — The tree was here already.
 - `Done` — This node holds the tree now.
+  - `holder` — The node that held it.
+  - `until` — The time of the last thing here, from which the tree goes on; none when nothing of it
+    was here.
 
 Implements:
 
@@ -7859,6 +7912,34 @@ impl Clone for Takeover
 impl Debug for Takeover
 impl Eq for Takeover
 impl PartialEq for Takeover
+```
+
+## struct `TakeoverCandidate`
+
+`src/kernel/takeover.rs`
+
+```rust
+pub struct TakeoverCandidate {
+    pub root: SessionName,
+    pub until: Option<DateTime<Utc>>,
+    pub obstacle: Option<HoldObstacle>,
+}
+```
+
+A root whose tree this node can take over from the node that holds it.
+
+- `root` — The root's name.
+- `until` — The time of the last thing here, from which the tree would go on; none when nothing of it is
+  here.
+- `obstacle` — What keeps this node from going on with the tree; none when nothing does.
+
+Implements:
+
+```rust
+impl Clone for TakeoverCandidate
+impl Debug for TakeoverCandidate
+impl Eq for TakeoverCandidate
+impl PartialEq for TakeoverCandidate
 ```
 
 ## struct `Transcript`
@@ -9020,7 +9101,7 @@ where it is.
 ### `Store::take_over`
 
 ```rust
-async fn take_over(&self, root: SessionId, held: Epoch, by: TakeoverBy) -> Result<Result<(), SessionArchived>, SubmitError>
+async fn take_over(&self, command: CommandId, root: SessionId, held: Epoch, by: TakeoverBy) -> Result<Result<(), SessionArchived>, SubmitError>
 ```
 
 Have the control plane give the tree of `root` to this node, which `by` allows, unless the
@@ -9029,6 +9110,9 @@ hold `held` has ended, or answer that the root is archived.
 Once this returns, that hold has ended, or `by` allows it no more. This node holds the tree
 then, unless another change of its holder came first or the node that holds it is back. A
 decision that does not reach this node may still make it the holder later.
+
+`command` identifies the request. Sent again, by this node or another, it changes nothing:
+the tree is where the first decision and those after it left it, be it in the hold `held`.
 
 ### `Store::archive`
 

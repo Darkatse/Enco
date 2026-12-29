@@ -73,25 +73,6 @@ impl RootRequest {
     }
 }
 
-/// What the owner asks of a root alone, for its whole tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RootOnly {
-    /// Going to another node.
-    Roam,
-    /// Being taken over by this node.
-    TakeOver,
-}
-
-impl RootOnly {
-    /// What to do to the root instead.
-    pub(super) fn verb(self) -> &'static str {
-        match self {
-            Self::Roam => "roam",
-            Self::TakeOver => "take over",
-        }
-    }
-}
-
 impl Kernel {
     /// Read a recorded Session by its permanent identity, whether active or archived.
     pub async fn session(&self, id: SessionId) -> Result<SessionRecord, KernelError> {
@@ -111,11 +92,12 @@ impl Kernel {
         if session.parent.is_none() {
             return Ok(());
         }
-        Err(KernelError::NotARoot {
+        Err(SessionLookupError::NotARoot {
             child: session.name.clone(),
             root: self.session(session.root).await?.name,
             asked,
-        })
+        }
+        .into())
     }
 
     /// Find the Session that has the ID `selector`, archived ones included, or that is unarchived

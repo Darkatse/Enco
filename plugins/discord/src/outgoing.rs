@@ -1,6 +1,6 @@
 //! Components V2 rendering and bounded multipart messages, including the Run's activity view.
 use crate::{
-    channel::{HttpRequest, Outgoing},
+    channel::{FileData, HttpRequest, Outgoing},
     wire,
 };
 use enco_sdk::channel::{ActivityUpdate, CANCEL_LABEL, FormPart, multipart};
@@ -17,6 +17,8 @@ const MAX_DIVIDERS: usize = (MAX_COMPONENTS - 3) / 2;
 /// Discord's blurple, the accent of every message's container.
 const ACCENT_COLOR: u32 = 0x5865F2;
 const UPLOAD_TIMEOUT_MS: u32 = 300_000;
+/// What an answer shows when one message does not hold it.
+const ANSWER_IN_FILE: &str = "This is too long for one message. The file has all of it.";
 
 fn separator(line: &str) -> bool {
     matches!(line.trim(), "---" | "***" | "___")
@@ -174,9 +176,35 @@ fn components_v2(components: Vec<Value>, flags: u32) -> Value {
     })
 }
 
-pub(super) fn send(conversation: String, message: Outgoing) -> HttpRequest {
-    let mut components = text_components(&tables(&message.text));
-    if let Some(file) = &message.file {
+pub(super) fn send(conversation: &str, part: Outgoing) -> HttpRequest {
+    let url = format!("/channels/{}/messages", wire::path(conversation));
+    message("POST", url, part)
+}
+
+/// The request that puts `text` in the message at `url`, which holds the place of an answer: in a
+/// file when one message does not hold it, for there is only this one.
+pub(super) fn answer(url: String, text: String) -> HttpRequest {
+    let parts = split(Outgoing {
+        text: text.clone(),
+        file: None,
+    });
+    let part = match <[Outgoing; 1]>::try_from(parts) {
+        Ok([whole]) => whole,
+        Err(_) => Outgoing {
+            text: ANSWER_IN_FILE.into(),
+            file: Some(FileData {
+                name: "answer.md".into(),
+                data: text.into_bytes(),
+            }),
+        },
+    };
+    message("PATCH", url, part)
+}
+
+/// The request that gives the message at `url` the text and the file of `part`.
+fn message(method: &str, url: String, part: Outgoing) -> HttpRequest {
+    let mut components = text_components(&tables(&part.text));
+    if let Some(file) = &part.file {
         let image = file.data.starts_with(b"\x89PNG\r\n\x1a\n")
             || file.data.starts_with(b"\xff\xd8\xff")
             || file.data.starts_with(b"GIF8")
@@ -189,9 +217,8 @@ pub(super) fn send(conversation: String, message: Outgoing) -> HttpRequest {
         });
     }
     let mut payload = components_v2(components, 0);
-    let url = format!("/channels/{}/messages", wire::path(&conversation));
-    let Some(file) = message.file else {
-        return wire::request("POST", url, Some(payload));
+    let Some(file) = part.file else {
+        return wire::request(method, url, Some(payload));
     };
     payload["attachments"] = json!([{"id": 0, "filename": file.name}]);
     let payload = payload.to_string();
@@ -210,7 +237,7 @@ pub(super) fn send(conversation: String, message: Outgoing) -> HttpRequest {
         },
     ]);
     HttpRequest {
-        method: "POST".into(),
+        method: method.into(),
         url,
         headers: wire::headers(Some(content_type)),
         body: Some(body),

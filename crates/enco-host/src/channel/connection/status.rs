@@ -1,7 +1,7 @@
 //! `/status` renders the kernel's overview of the conversation's Session.
 //!
 //! A private conversation also shows this node's lines, from [`crate::status::NodeOverview`].
-use super::*;
+use super::{input::Asked, *};
 use crate::clock::local_time;
 use enco_kernel::{
     ContextUsage, NoReplyModel, Place, ReplyModel, RunOverview, RunState, SessionOverview,
@@ -11,21 +11,19 @@ impl Connection {
     pub(super) async fn status(
         &mut self,
         mut state: State,
-        key: String,
-        target: &str,
-        kind: &transport::ConversationKind,
+        asked: Asked,
     ) -> Result<Option<String>, ChannelError> {
-        let (session, notice) = match self.addressed(&mut state, target, kind).await? {
+        let (session, notice) = match self.addressed(&mut state, &asked).await? {
             Ok(addressed) => addressed,
-            Err(receipt) => return self.receipt(state, key, receipt).await,
+            Err(receipt) => return self.receipt(state, asked.key, receipt).await,
         };
         let overview = self.kernel.session_overview(session).await?;
         let mut lines = self.session_lines(&overview);
-        if kind.private() {
+        if asked.kind.private() {
             lines.extend(self.node_overview.lines().await?);
         }
         let receipt = conversation::with_notice(notice, &lines.join("\n"));
-        self.receipt(state, key, receipt).await
+        self.receipt(state, asked.key, receipt).await
     }
 
     /// A Session as `overview` has it. One that another node holds has no model and no Run to show

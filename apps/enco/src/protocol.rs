@@ -63,11 +63,10 @@ pub(crate) enum FullNodeCommand {
         node: NodeName,
         event_id: EventId,
     },
-    /// Has this node take over the root `session`, or says what that would mean until the owner
-    /// confirms it.
+    /// Has this node take over the root `session`, or lists those there are to take over without
+    /// one.
     Takeover {
-        session: String,
-        confirm: bool,
+        session: Option<String>,
     },
     Archive {
         session: String,

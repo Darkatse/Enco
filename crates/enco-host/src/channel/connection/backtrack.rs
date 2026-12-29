@@ -3,7 +3,7 @@
 //!
 //! The message is found among the facts that recorded it: the inputs in the Log and this
 //! connection's delivery settlements.
-use super::*;
+use super::{input::Asked, *};
 use enco_kernel::ConsumedMessage;
 
 const TO_AGENT_MESSAGE: &str = "Back at that message. Later messages are no longer part of the \
@@ -25,24 +25,23 @@ impl Connection {
     pub(super) async fn backtrack(
         &mut self,
         mut state: State,
-        key: String,
-        source: EventSource,
-        (conversation, kind): (&str, &transport::ConversationKind),
+        asked: Asked,
         reply: Option<String>,
     ) -> Result<Option<String>, ChannelError> {
-        let (current, notice) = match self.addressed(&mut state, conversation, kind).await? {
+        let (current, notice) = match self.addressed(&mut state, &asked).await? {
             Ok(addressed) => addressed,
-            Err(receipt) => return self.receipt(state, key, receipt).await,
+            Err(receipt) => return self.receipt(state, asked.key, receipt).await,
         };
-        match self.target(conversation, current, reply.as_deref()).await? {
+        let target = self.target(&asked.conversation, current, reply.as_deref());
+        match target.await? {
             Ok(Target { pos, receipt }) => {
                 let body = EventBody::Backtrack { to: Some(pos) };
-                let submitted = self.submit(state, current, source, body, key).await?;
+                let submitted = self.submit(state, asked, current, body).await?;
                 Ok(conversation::commanded(submitted, notice, receipt))
             }
             Err(refusal) => {
                 let receipt = conversation::with_notice(notice, &refusal);
-                self.receipt(state, key, receipt).await
+                self.receipt(state, asked.key, receipt).await
             }
         }
     }

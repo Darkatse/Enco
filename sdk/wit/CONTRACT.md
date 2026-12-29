@@ -1680,6 +1680,7 @@ What an incoming message asks for, whatever the protocol's command syntax.
 | `everyone` | `option<bool>` | Open this group to everyone or close it to the owner only; absent reports which. |
 | `halt` | `option<string>` | Halt the named Session and its descendants, or the conversation's Session when absent. |
 | `archive` | `option<string>` | Archive the named Session and its descendants, or list archivable Sessions when absent. |
+| `takeover` | `option<string>` | Take over the named root Session and its descendants, or list those there are to take over when absent. |
 | `status` | `_` | Show the conversation's Session and its context. |
 | `compact` | `_` | Compact the conversation's history when its Session's next Run starts. |
 | `clear` | `_` | Start the conversation over; its earlier messages stay recorded. |
@@ -1746,6 +1747,8 @@ The commands the host understands.
 follows.
 - `archive`: Archive the named Session and its descendants; with no name, list the Sessions that
 can be archived and archive nothing.
+- `takeover`: Take over the named root Session and its descendants from a node that is out of reach;
+with no name, list those there are to take over and take over nothing.
 - `status`: Show the conversation's Session and its context.
 - `compact`: Compact the conversation's history when its Session's next Run starts.
 - `clear`: Start the conversation over; its earlier messages stay recorded.

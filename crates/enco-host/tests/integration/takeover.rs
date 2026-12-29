@@ -42,20 +42,19 @@ struct TakenOver<'a> {
     removed: bool,
 }
 
-/// Where a takeover from `holder` would go on from, as `asked` tells the owner before they confirm
-/// it.
-fn unconfirmed(asked: Takeover, holder: &Side) -> Option<DateTime<Utc>> {
-    let Takeover::Unconfirmed {
-        holder: named,
-        until,
-        ..
-    } = asked
-    else {
-        panic!("{asked:?}");
+/// Where the one tree there is for `side` to take over, which `holder` has, would go on from, as the
+/// owner reads it before they name it.
+async fn listed(side: &Side, holder: &Side) -> Option<DateTime<Utc>> {
+    let holders = side.node.kernel.takeover_candidates().await.unwrap();
+    let [there] = &holders[..] else {
+        panic!("{holders:?}");
     };
-    assert_eq!(named.name, node_of(holder).name);
-    assert!(!named.removed);
-    until
+    assert_eq!(there.holder.name, node_of(holder).name);
+    assert!(!there.holder.removed);
+    let [candidate] = &there.roots[..] else {
+        panic!("{holders:?}");
+    };
+    candidate.until
 }
 
 /// What `log` says of the one takeover it records.
@@ -203,15 +202,12 @@ async fn a_tree_taken_over_goes_on_and_hears_what_was_done_without_it() {
     let done_there = second.log(main.id).await;
     let docs_there = second.node.kernel.find_session("main/docs").await.unwrap();
 
-    // Nothing changes until the owner confirms it.
+    // Nothing changes until the owner names it.
     let copied = first.log(main.id).await;
-    let (_, asked) = first.node.kernel.take_over("main", false).await.unwrap();
-    assert_eq!(
-        unconfirmed(asked, &second),
-        copied.last().map(|entry| entry.at)
-    );
+    let until = copied.last().map(|entry| entry.at);
+    assert_eq!(listed(&first, &second).await, until);
     assert_eq!(first.log(main.id).await, copied);
-    first.take_over("main").await;
+    assert_eq!(first.take_over("main").await, until);
 
     let asked = first.asked("update the README").await;
     asked.respond(calls(vec![send("docs", "write it here")]));
@@ -674,12 +670,9 @@ async fn a_takeover_goes_on_from_the_furthest_copy_in_reach() {
     let done = second.log(main.id).await;
     assert!(first.log(main.id).await.is_empty());
 
-    let (_, asked) = first.node.kernel.take_over("main", false).await.unwrap();
-    assert_eq!(
-        unconfirmed(asked, &second),
-        done.last().map(|entry| entry.at)
-    );
-    first.take_over("main").await;
+    let until = done.last().map(|entry| entry.at);
+    assert_eq!(listed(&first, &second).await, until);
+    assert_eq!(first.take_over("main").await, until);
     let went_on = |body: &EntryBody| body.taken_over_at().is_some();
     first.until_logged(main.id, went_on).await;
     assert_eq!(takeover(&first.log(main.id).await).before, done);
@@ -719,7 +712,7 @@ async fn refused_after(side: &Side, asks: &Pause, meanwhile: impl Future<Output 
         meanwhile.await;
         asks.resume.notify_one();
     };
-    let taken = side.node.kernel.take_over("main", true);
+    let taken = side.node.kernel.take_over(CommandId::new(), "main");
     let taken = tokio::time::timeout(PATIENCE, futures_util::future::join(taken, meanwhile));
     taken.await.unwrap().0.unwrap_err().to_string()
 }
@@ -1007,7 +1000,7 @@ async fn a_tree_is_taken_over_as_a_whole_from_a_node_that_is_gone() {
     followed(&first.node, &second.node).await;
 
     let refused = async |kernel: &Kernel, session: &str| {
-        let refused = kernel.take_over(session, true).await;
+        let refused = kernel.take_over(CommandId::new(), session).await;
         refused.unwrap_err().to_string()
     };
     assert_eq!(
@@ -1018,8 +1011,13 @@ async fn a_tree_is_taken_over_as_a_whole_from_a_node_that_is_gone() {
         refused(&first.node.kernel, "main/research").await,
         "`main/research` goes where `main` goes: take over `main` instead"
     );
-    let (_, already) = second.node.kernel.take_over("main", true).await.unwrap();
+    let again = second.node.kernel.take_over(CommandId::new(), "main");
+    let (_, already) = again.await.unwrap();
     assert_eq!(already, Takeover::Already);
+    for side in [&first, &second] {
+        let holders = side.node.kernel.takeover_candidates().await;
+        assert_eq!(holders.unwrap(), []);
+    }
 
     let removed = first.node.membership.remove(&node_of(&second).name).await;
     removed.unwrap();

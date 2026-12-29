@@ -1118,6 +1118,18 @@ The identity of the command a tool call hands to the control plane.
 A call hands over at most one, so a Session that finds the call unsettled after a crash
 derives the same identity and reads how the command was decided.
 
+### `CommandId::channel_update`
+
+```rust
+pub fn channel_update(account: &ChannelAccount, update: &str) -> Self
+```
+
+The identity of the command that the owner asks for in `update`, by its key, of the service
+brought through `account`: one update asks for at most one.
+
+Whichever node reads the update, and however often, what the owner asked for once is decided
+once.
+
 Implements:
 
 ```rust

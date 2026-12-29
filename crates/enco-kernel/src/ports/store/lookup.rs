@@ -143,7 +143,8 @@ impl fmt::Display for Holder {
     }
 }
 
-/// Why a name or an ID given by the owner leads to no Session to act on.
+/// Why a name or an ID given by the owner leads to no Session to act on: there is none, or what was
+/// asked cannot be done to the one there is.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionLookupError {
     /// The name breaks the rule for name segments.
@@ -170,6 +171,38 @@ pub enum SessionLookupError {
         /// What was asked.
         asked: HolderOnly,
     },
+    /// The Session is a child, which goes where its root goes, and what was asked moves a whole
+    /// tree.
+    #[error("`{child}` goes where `{root}` goes: {} `{root}` instead", .asked.verb())]
+    NotARoot {
+        /// The child the owner addressed.
+        child: SessionName,
+        /// The root it goes with.
+        root: SessionName,
+        /// What was asked.
+        asked: RootOnly,
+    },
+    /// The tree was to be taken over, and can come by itself: the node that holds it is connected
+    /// with this one.
+    #[error(
+        "`{root}` is on `{holder}`, which is connected. Have it come here itself: run `enco roam {root} {here}`. If it cannot, stop Enco on `{holder}` first."
+    )]
+    HolderConnected {
+        /// The root of the tree.
+        root: SessionName,
+        /// The node that holds it.
+        holder: NodeName,
+        /// This node.
+        here: NodeName,
+    },
+    /// The tree was to be taken over, and another node came to hold it first.
+    #[error("`{root}` is on `{}` now: that came first", .holder.name)]
+    TakenElsewhere {
+        /// The root of the tree.
+        root: SessionName,
+        /// The node that holds it now.
+        holder: Holder,
+    },
 }
 
 /// What only the node that holds a Session does with it.
@@ -193,6 +226,25 @@ impl HolderOnly {
             }
             Self::CancelRun => "cancel its Run there, or halt it from here",
             Self::ArchiveChild => "archive it there",
+        }
+    }
+}
+
+/// What the owner asks of a root alone, for its whole tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootOnly {
+    /// Going to another node.
+    Roam,
+    /// Being taken over by this node.
+    TakeOver,
+}
+
+impl RootOnly {
+    /// What to do to the root instead.
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Roam => "roam",
+            Self::TakeOver => "take over",
         }
     }
 }

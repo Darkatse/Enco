@@ -211,11 +211,12 @@ impl Store for FullNodeStore {
 
     async fn take_over(
         &self,
+        command: CommandId,
         root: SessionId,
         held: Epoch,
         by: TakeoverBy,
     ) -> Result<Result<(), SessionArchived>, SubmitError> {
-        holder::take_over(self, root, held, by).await
+        holder::take_over(self, command, root, held, by).await
     }
 
     async fn log(

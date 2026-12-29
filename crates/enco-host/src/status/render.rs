@@ -13,6 +13,7 @@ mod report;
 mod secrets;
 mod situations;
 mod status;
+mod takeover;
 mod voters;
 use super::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps};
 use crate::{
@@ -24,7 +25,7 @@ pub use actions::registration_document;
 use enco_core::{Health, HoldObstacle, Initiator, InstructionsFile, IntentPath, NodeName, Scope};
 use enco_kernel::name_list;
 pub use link::removal_document;
-pub use overview::Waiting;
+pub use overview::{OwnerAt, Waiting};
 use std::{borrow::Cow, ops::Deref};
 
 /// How the owner declares an address where the other members reach a node, given on that node.

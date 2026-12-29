@@ -7,12 +7,12 @@ mod serving;
 mod succession;
 mod takeover;
 pub use input::RoamRequested;
-pub use lifecycle::{ConversationRoot, Halted, RootOnly};
+pub use lifecycle::{ConversationRoot, Halted};
 pub use overview::{
     ContextUsage, LastRequest, NoReplyModel, ReplyModel, RunOverview, RunState, SessionOverview,
 };
 pub use succession::HolderAbsence;
-pub use takeover::Takeover;
+pub use takeover::{HolderOutOfReach, Takeover, TakeoverCandidate};
 
 use crate::{
     phrase::name_list,
@@ -159,36 +159,6 @@ pub enum KernelError {
     /// The requested working directory is not an absolute UTF-8 path.
     #[error(transparent)]
     InvalidWorkingDir(#[from] InvalidWorkingDir),
-    /// A child goes where its root goes, so only a root is asked to go or taken over.
-    #[error("`{child}` goes where `{root}` goes: {} `{root}` instead", .asked.verb())]
-    NotARoot {
-        /// The child the owner addressed.
-        child: SessionName,
-        /// The root it goes with.
-        root: SessionName,
-        /// What was asked.
-        asked: RootOnly,
-    },
-    /// A tree is not taken over from a node that this one is connected with.
-    #[error(
-        "`{root}` is on `{holder}`, which is connected. Have it come here itself: run `enco roam {root} {here}`. If it cannot, stop Enco on `{holder}` first."
-    )]
-    HolderConnected {
-        /// The root of the tree.
-        root: SessionName,
-        /// The node that holds it.
-        holder: NodeName,
-        /// This node.
-        here: NodeName,
-    },
-    /// Another node came to hold a tree before this one took it over.
-    #[error("`{root}` is on `{}` now: that came first", .holder.name)]
-    TakenElsewhere {
-        /// The root of the tree.
-        root: SessionName,
-        /// The node that holds it now.
-        holder: Holder,
-    },
     /// A root was to go to a node where no Session works.
     #[error(
         "{}; the nodes to choose from are {}",

@@ -15,6 +15,7 @@ use super::{projection, transport, *};
 use enco_kernel::{
     ConnectionWrite, Elsewhere, Halted, Handled, Place, SessionChange, SessionStatus, StoreError,
 };
+use input::Asked;
 use std::collections::BTreeSet;
 use tokio::{
     sync::mpsc,
@@ -369,13 +370,8 @@ impl Connection {
 
     /// The unarchived Sessions, marking the one this conversation goes to and naming the node each
     /// is on that is not on this one.
-    async fn sessions(
-        &self,
-        state: &State,
-        conversation: &str,
-        kind: &transport::ConversationKind,
-    ) -> Result<String, ChannelError> {
-        let routed = self.destination(state, conversation, kind).await?;
+    async fn sessions(&self, state: &State, asked: &Asked) -> Result<String, ChannelError> {
+        let routed = self.destination(state, asked).await?;
         let current = routed.ok().and_then(|routed| routed.destination.session());
         let sessions = self.kernel.sessions().await?;
         let listed: Vec<_> = sessions

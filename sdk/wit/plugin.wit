@@ -1763,6 +1763,9 @@ interface channel {
         halt(option<string>),
         /// Archive the named Session and its descendants, or list archivable Sessions when absent.
         archive(option<string>),
+        /// Take over the named root Session and its descendants, or list those there are to take
+        /// over when absent.
+        takeover(option<string>),
         /// Show the conversation's Session and its context.
         status,
         /// Compact the conversation's history when its Session's next Run starts.
@@ -1880,6 +1883,9 @@ interface channel {
         /// Archive the named Session and its descendants; with no name, list the Sessions that
         /// can be archived and archive nothing.
         archive,
+        /// Take over the named root Session and its descendants from a node that is out of reach;
+        /// with no name, list those there are to take over and take over nothing.
+        takeover,
         /// Show the conversation's Session and its context.
         status,
         /// Compact the conversation's history when its Session's next Run starts.

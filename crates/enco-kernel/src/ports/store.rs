@@ -208,8 +208,12 @@ pub trait Store: Send + Sync {
     /// Once this returns, that hold has ended, or `by` allows it no more. This node holds the tree
     /// then, unless another change of its holder came first or the node that holds it is back. A
     /// decision that does not reach this node may still make it the holder later.
+    ///
+    /// `command` identifies the request. Sent again, by this node or another, it changes nothing:
+    /// the tree is where the first decision and those after it left it, be it in the hold `held`.
     async fn take_over(
         &self,
+        command: CommandId,
         root: SessionId,
         held: Epoch,
         by: TakeoverBy,

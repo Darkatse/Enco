@@ -105,8 +105,10 @@ async fn once_three_vote_the_founder_may_go_and_the_others_go_on_deciding() {
     // The second node goes on: it creates a root, takes over the one the founder holds, and
     // registers its own home.
     second.kernel.open_session("work").await.unwrap();
-    let (root, came_to) = second.kernel.take_over("main", true).await.unwrap();
-    assert_eq!((root.id, came_to), (main.id, Takeover::Done));
+    let taken = second.kernel.take_over(CommandId::new(), "main");
+    let (root, came_to) = taken.await.unwrap();
+    assert_eq!(root.id, main.id);
+    assert!(matches!(came_to, Takeover::Done { .. }), "{came_to:?}");
     let latest = second.store.control_plane().await.unwrap().registration;
     assert_eq!(latest, lost);
     std::fs::write(second.root().join("AGENTS.md"), "Guide.\n").unwrap();

@@ -1,7 +1,7 @@
 //! What a channel or the command line shows of this node beside a Session.
 //!
 //! It is the node in a few lines, where a Session is that another node holds, and why what is said
-//! to one waits.
+//! to one waits. What there is to take over is in the module beside this one.
 use super::{
     cannot_hold, code, sentence,
     status::{connected, whereabouts},
@@ -13,10 +13,10 @@ use crate::{
         attention::{ExecutionSituation, execution_situations},
     },
 };
-use enco_core::{SessionId, SessionName, SessionRecord, Tz};
+use enco_core::{SessionId, SessionRecord, Tz};
 use enco_kernel::{
     Elsewhere, Halted, HeldUp, HeldUpCause, Holder, HolderAbsence, KernelError, LostContact, Place,
-    Store, StoreError, Takeover, Unavailable, why_missing,
+    Store, StoreError, Unavailable, why_missing,
 };
 
 /// Why an input accepted on this node does not reach its Session soon.
@@ -25,6 +25,25 @@ pub struct Waiting {
     pub holder: Holder,
     /// What to tell whoever sent the input.
     pub note: String,
+}
+
+/// Where the owner reads what this node says to them alone, and so how a command is given there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerAt {
+    /// Where they run `enco` on this node.
+    CommandLine,
+    /// A conversation with one of this node's channels, where a command starts with `/`.
+    PrivateConversation,
+}
+
+impl OwnerAt {
+    /// What the owner does there to have this node take `root` over.
+    pub(super) fn takes_over(self, root: &str) -> String {
+        match self {
+            Self::CommandLine => format!("run {}", code(&format!("enco takeover {root}"))),
+            Self::PrivateConversation => format!("send {}", code(&format!("/takeover {root}"))),
+        }
+    }
 }
 
 impl NodeOverview {
@@ -56,7 +75,14 @@ impl NodeOverview {
     ///
     /// None when it does: this node holds the Session and may write to it, or is connected with the
     /// node that does, or goes on with it now in place of one that is gone.
-    pub async fn waiting(&self, session: SessionId) -> Result<Option<Waiting>, KernelError> {
+    ///
+    /// `owner` is where the owner reads this; none when others read it too, who are not told how to
+    /// have a Session taken over.
+    pub async fn waiting(
+        &self,
+        session: SessionId,
+        owner: Option<OwnerAt>,
+    ) -> Result<Option<Waiting>, KernelError> {
         let session = self.recorded(session).await?;
         let Some(Elsewhere { holder, .. }) = self.store.elsewhere(session.id).await? else {
             let lost = self.store.contact().borrow().trees_wait();
@@ -69,16 +95,19 @@ impl NodeOverview {
             }));
         };
         let absence = self.kernel.holder_absence(&session).await?;
-        let note = self.why_it_waits(&session, &holder, absence.as_ref());
+        let note = self.why_it_waits(&session, &holder, absence.as_ref(), owner);
         Ok(note.map(|note| Waiting { holder, note }))
     }
 
     /// Why the owner's halt of `session`, which came to `halted` here, has not taken effect yet,
     /// for whoever asked for it; none when it has.
+    ///
+    /// `owner` is as [`Self::waiting`] takes it.
     pub async fn why_halt_waits(
         &self,
         session: SessionId,
         halted: &Place<Halted>,
+        owner: Option<OwnerAt>,
     ) -> Result<Option<String>, KernelError> {
         let session = self.recorded(session).await?;
         let holder = match halted {
@@ -101,93 +130,36 @@ impl NodeOverview {
             }
         };
         Ok(Some(
-            self.why_it_waits(&session, holder, absence.as_ref())
+            self.why_it_waits(&session, holder, absence.as_ref(), owner)
                 .unwrap_or_else(on_its_way),
         ))
     }
 
-    /// What came of the owner's request that this node take over the tree of `root`, or what that
-    /// would mean while they have yet to confirm it.
-    pub fn takeover(&self, root: &SessionName, came_to: &Takeover) -> String {
-        let (name, here) = (code(root), code(&self.store.node().name));
-        let (holder, until, absence) = match came_to {
-            Takeover::Already => return format!("{name} is already on {here}."),
-            Takeover::Done => return format!("{name} is on {here} now."),
-            Takeover::Unconfirmed {
-                holder,
-                until,
-                absence,
-            } => (holder, until, absence),
-        };
-        let timezone = self.timezone();
-        let node = code(&holder.name);
-        let out_of_reach = match absence {
-            _ if holder.removed => "was removed from the Space".into(),
-            Some(absence) => format!(
-                "has been out of contact since {}",
-                local_time(absence.since, timezone)
-            ),
-            None => "is not connected now".into(),
-        };
-        let (goes_on, left_out) = match until {
-            Some(until) => (
-                format!(
-                    "The copy here ends at {}. If you take it over, {name} carries on here, on {here}, from there.",
-                    local_time(*until, timezone)
-                ),
-                format!("What it did on {node} after that"),
-            ),
-            None => (
-                format!(
-                    "Nothing of it is here yet. If you take it over, {name} starts here, on {here}, with an empty history."
-                ),
-                format!("What it did on {node}"),
-            ),
-        };
-        let fate = if holder.removed {
-            "is lost.".into()
-        } else {
-            format!(
-                "is not here. If {node} is still running it, it stops once it is back, and {name} is told what it did there."
-            )
-        };
-        let by_itself = absence.as_ref().map(|absence| {
-            let from = if absence.gone {
-                "Once".into()
-            } else {
-                let until = local_time_of_day(absence.until, timezone);
-                format!("From {until} on, as soon as")
-            };
-            format!(
-                " {from} there is something to do in it, it goes on by itself at a node that can take it."
-            )
-        });
-        format!(
-            "{name} is on {node}, which {out_of_reach}. {goes_on} {left_out} {fate}{}\n\nTo go ahead, run {}.",
-            by_itself.unwrap_or_default(),
-            code(&format!("enco takeover {root} --confirm"))
-        )
-    }
-
     /// Why an input for `session`, which `holder` holds, does not reach it now; none when it does.
-    /// `absence` is how the holder is absent.
+    ///
+    /// `absence` is how the holder is absent, and `owner` as [`Self::waiting`] takes it.
     fn why_it_waits(
         &self,
         session: &SessionRecord,
         holder: &Holder,
         absence: Option<&HolderAbsence>,
+        owner: Option<OwnerAt>,
     ) -> Option<String> {
         let (name, node) = (code(&session.name), code(&holder.name));
         let here = code(&self.store.node().name);
         let on = format!("{name} is on {node}");
         if let Some(absence) = absence {
             let root = session.name.segments().next().unwrap_or_default();
-            let take_over = code(&format!("enco takeover {root}"));
             let on = format!("{on}, {}. This waits here.", why_absent(holder));
             if let Some(obstacle) = &absence.obstacle {
+                let instead = owner.map(|_| {
+                    let take_over = code(&format!("enco takeover {root}"));
+                    format!(" Take it over on another node with {take_over}.")
+                });
                 return Some(format!(
-                    "{on} {here} cannot go on with it: {}. Take it over on another node with {take_over}.",
-                    cannot_hold(obstacle, "there")
+                    "{on} {here} cannot go on with it: {}.{}",
+                    cannot_hold(obstacle, "there"),
+                    instead.unwrap_or_default()
                 ));
             }
             if absence.holder.gone {
@@ -199,8 +171,13 @@ impl NodeOverview {
             } else {
                 format!("If {node} is not back by {until}")
             };
+            let now = owner.map(|owner| {
+                let take_over = owner.takes_over(root);
+                format!(" To have it go on here now, {take_over}.")
+            });
             return Some(format!(
-                "{on} {from}, {name} goes on here, on {here}, by itself. To have it go on here now, run {take_over}."
+                "{on} {from}, {name} goes on here, on {here}, by itself.{}",
+                now.unwrap_or_default()
             ));
         }
         if holder.removed {

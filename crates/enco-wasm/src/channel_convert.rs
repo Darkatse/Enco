@@ -125,6 +125,7 @@ pub(super) fn message(
         wire::Action::Everyone(value) => ChannelAction::Everyone(value),
         wire::Action::Halt(value) => ChannelAction::Halt(value),
         wire::Action::Archive(value) => ChannelAction::Archive(value),
+        wire::Action::Takeover(value) => ChannelAction::Takeover(value),
     };
     Ok(ChannelMessage {
         key,
@@ -301,6 +302,7 @@ pub(super) fn command(value: &ChannelCommand) -> wire::Command {
             ChannelCommandKind::Everyone => wire::CommandKind::Everyone,
             ChannelCommandKind::Halt => wire::CommandKind::Halt,
             ChannelCommandKind::Archive => wire::CommandKind::Archive,
+            ChannelCommandKind::Takeover => wire::CommandKind::Takeover,
         },
         description: description.clone(),
         direct: *direct,

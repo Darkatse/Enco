@@ -1,5 +1,6 @@
 //! The connection's update boundary: routing, group context and owner commands commit here.
 use super::*;
+use crate::status::OwnerAt;
 use enco_kernel::{ChannelCommand, ChannelCommandKind, ConversationRoot, SessionArchived};
 use transport::Disposition;
 
@@ -11,7 +12,7 @@ const REFUSAL: &str = "Only the owner can use this.";
 /// The commands the connection understands, as offered in the protocol's menus.
 fn commands() -> Vec<ChannelCommand> {
     use ChannelCommandKind::{
-        Archive, Backtrack, Cancel, Clear, Compact, Everyone, Halt, Session, Status,
+        Archive, Backtrack, Cancel, Clear, Compact, Everyone, Halt, Session, Status, Takeover,
     };
     [
         (
@@ -52,6 +53,12 @@ fn commands() -> Vec<ChannelCommand> {
             false,
         ),
         (
+            Takeover,
+            "Take over a Session from a node out of reach, or list them with /takeover",
+            true,
+            false,
+        ),
+        (
             Backtrack,
             "Reply to a message with this to go back to it",
             true,
@@ -72,6 +79,23 @@ fn commands() -> Vec<ChannelCommand> {
         group,
     })
     .collect()
+}
+
+/// An update that asks for something: which one it is, and who said it in which conversation.
+pub(super) struct Asked {
+    /// The update's key.
+    pub key: String,
+    pub conversation: String,
+    pub kind: transport::ConversationKind,
+    /// Where an input it brings a Session comes from.
+    pub source: EventSource,
+}
+
+impl Asked {
+    /// Where the owner reads what is said back; none in a group chat, where others read it too.
+    pub(super) fn owner_at(&self) -> Option<OwnerAt> {
+        self.kind.private().then_some(OwnerAt::PrivateConversation)
+    }
 }
 
 impl Connection {
@@ -142,7 +166,7 @@ impl Connection {
         input: transport::Input,
     ) -> Result<Option<String>, ChannelError> {
         let transport::Input {
-            conversation: target,
+            conversation,
             message,
             sender,
             sender_name,
@@ -153,55 +177,46 @@ impl Connection {
             action,
         } = input;
         // It is there, whatever the protocol said of it before.
-        state.gone.remove(&target);
-        let private = kind.private();
-        let source = EventSource::Channel {
-            protocol: self.identity.protocol.clone(),
-            account: self.identity.account.clone(),
-            conversation: target.clone(),
-            sender,
-            sender_name,
-            owner,
-            message,
-            origin,
+        state.gone.remove(&conversation);
+        let asked = Asked {
+            key,
+            source: EventSource::Channel {
+                protocol: self.identity.protocol.clone(),
+                account: self.identity.account.clone(),
+                conversation: conversation.clone(),
+                sender,
+                sender_name,
+                owner,
+                message,
+                origin,
+            },
+            conversation,
+            kind,
         };
         let receipt = match action {
-            Action::Message(content) => {
-                return self
-                    .message(state, key, source, (&target, kind), content)
-                    .await;
+            Action::Message(content) => return self.message(state, asked, content).await,
+            Action::Backtrack => return self.backtrack(state, asked, reply_to).await,
+            Action::Status => return self.status(state, asked).await,
+            Action::Compact => return self.compact(state, asked).await,
+            Action::Clear => return self.clear(state, asked).await,
+            Action::Cancel => return self.cancel_session(state, asked).await,
+            Action::Halt(name) => return self.halt_session(state, asked, name).await,
+            Action::Archive(name) => return self.archive_session(state, asked, name).await,
+            Action::Takeover(name) => return self.take_over_session(state, asked, name).await,
+            Action::SelectSession(_) | Action::Sessions if !asked.kind.private() => {
+                GROUP_SESSION.into()
             }
-            Action::Backtrack => {
-                return self
-                    .backtrack(state, key, source, (&target, &kind), reply_to)
-                    .await;
-            }
-            Action::Status => return self.status(state, key, &target, &kind).await,
-            Action::Compact => return self.compact(state, key, source, &target, &kind).await,
-            Action::Clear => return self.clear(state, key, source, &target, &kind).await,
-            Action::SelectSession(_) | Action::Sessions if !private => GROUP_SESSION.into(),
             Action::SelectSession(name) => match answered(self.kernel.open_session(&name).await)? {
                 Ok(session) => {
-                    state.routes.insert(target.clone(), session.id);
+                    state.routes.insert(asked.conversation, session.id);
                     format!("Switched to {}.", session.name)
                 }
                 Err(receipt) => receipt,
             },
-            Action::Sessions => self.sessions(&state, &target, &kind).await?,
-            Action::Cancel => return self.cancel_session(state, key, (&target, &kind)).await,
-            Action::Halt(name) => {
-                return self
-                    .halt_session(state, key, source, (&target, &kind), name)
-                    .await;
-            }
-            Action::Archive(name) => {
-                return self
-                    .archive_session(state, key, (&target, &kind), name)
-                    .await;
-            }
-            Action::Everyone(open) => everyone(&mut state, &target, private, open),
+            Action::Sessions => self.sessions(&state, &asked).await?,
+            Action::Everyone(open) => everyone(&mut state, asked.conversation, &asked.kind, open),
         };
-        self.receipt(state, key, receipt).await
+        self.receipt(state, asked.key, receipt).await
     }
 
     /// Route a message to the Session `destination` gives, creating `main` or the conversation's
@@ -209,15 +224,14 @@ impl Connection {
     async fn message(
         &mut self,
         mut state: State,
-        key: String,
-        source: EventSource,
-        (target, kind): (&str, transport::ConversationKind),
+        asked: Asked,
         content: enco_kernel::ChannelContent<Attachment, Quote>,
     ) -> Result<Option<String>, ChannelError> {
-        let routed = match self.destination(&state, target, &kind).await? {
+        let routed = match self.destination(&state, &asked).await? {
             Ok(routed) => routed,
-            Err(refusal) => return self.receipt(state, key, refusal).await,
+            Err(refusal) => return self.receipt(state, asked.key, refusal).await,
         };
+        let conversation = &asked.conversation;
         let opened = match routed.destination {
             conversation::Destination::Session(session) => Ok(session),
             conversation::Destination::Main => {
@@ -226,11 +240,11 @@ impl Connection {
             conversation::Destination::New { profile, name } => {
                 let root = ConversationRoot {
                     account: self.account.clone(),
-                    conversation: target.into(),
+                    conversation: conversation.clone(),
                     // Without a live route, what the conversation still has of one leads to a
                     // Session that is archived, or is no more.
-                    replaces: state.routes.get(target).copied(),
-                    name: self.session_name(target, name.as_deref())?,
+                    replaces: state.routes.get(conversation).copied(),
+                    name: self.session_name(conversation, name.as_deref())?,
                     profile,
                 };
                 answered(self.kernel.conversation_root(root).await)?.map(|root| root.id)
@@ -241,11 +255,11 @@ impl Connection {
         let refused = |reason: String| format!("{reason}. This message was not taken.");
         let session = match opened {
             Ok(session) => session,
-            Err(reason) => return self.receipt(state, key, refused(reason)).await,
+            Err(reason) => return self.receipt(state, asked.key, refused(reason)).await,
         };
         // The conversation goes there from now on, and what was said in it before goes along.
-        state.routes.insert(target.into(), session);
-        let earlier = state.context.remove(target).unwrap_or_default();
+        state.routes.insert(conversation.clone(), session);
+        let earlier = state.context.remove(conversation).unwrap_or_default();
         let body = EventBody::UserMessage {
             text: content.text,
             attachments: content.attachments,
@@ -253,7 +267,7 @@ impl Connection {
             earlier,
             quote: content.quote,
         };
-        let waiting = match self.submit(state, session, source, body, key).await? {
+        let waiting = match self.submit(state, asked, session, body).await? {
             Ok(waiting) => waiting,
             Err(reason) => return Ok(Some(refused(reason))),
         };
@@ -262,12 +276,16 @@ impl Connection {
         Ok(conversation::lines([rerouted, waiting]))
     }
 
-    /// The name of the root that `target` creates: the conversation's own name as one segment, or
-    /// else the connection's name and the conversation's ID.
-    fn session_name(&self, target: &str, name: Option<&str>) -> Result<SessionName, ChannelError> {
+    /// The name of the root that `conversation` creates: its own name as one segment, or else the
+    /// connection's name and the conversation's ID.
+    fn session_name(
+        &self,
+        conversation: &str,
+        name: Option<&str>,
+    ) -> Result<SessionName, ChannelError> {
         let name = name
             .and_then(transcribe_name_segment)
-            .or_else(|| transcribe_name_segment(&format!("{}:{target}", self.settings.name)))
+            .or_else(|| transcribe_name_segment(&format!("{}:{conversation}", self.settings.name)))
             .ok_or_else(|| {
                 ChannelError::Config(format!(
                     "connection name {} cannot name a Session",
@@ -288,7 +306,7 @@ impl Connection {
         Ok(Some(text))
     }
 
-    /// Accept the update with an input for `session`.
+    /// Accept the update with what it brings `session`, the input or command `body`.
     ///
     /// Returns why the input waits here, when another node holds the Session and does not get it
     /// soon. The inner error is why the Session did not take the input, as [`Connection::give`]
@@ -296,33 +314,27 @@ impl Connection {
     pub(super) async fn submit(
         &mut self,
         state: State,
+        asked: Asked,
         session: SessionId,
-        source: EventSource,
         body: EventBody,
-        key: String,
     ) -> Result<Result<Option<String>, String>, ChannelError> {
-        let event = self.event(session, &key, source, body);
-        if let Err(refusal) = self.give(state, key, event).await? {
+        let owner = asked.owner_at();
+        let event = self.event(&asked, session, body);
+        if let Err(refusal) = self.give(state, asked.key, event).await? {
             return Ok(Err(refusal));
         }
-        let waiting = self.node_overview.waiting(session).await?;
+        let waiting = self.node_overview.waiting(session, owner).await?;
         Ok(Ok(waiting.map(|waiting| waiting.note)))
     }
 
-    /// What `source` brings `session` now with the update `key`, as the input or command `body`.
+    /// What the update brings `session` now, as the input or command `body`.
     ///
     /// Whichever node reads the update, the input has the same identity.
-    pub(super) fn event(
-        &self,
-        session: SessionId,
-        key: &str,
-        source: EventSource,
-        body: EventBody,
-    ) -> Event {
+    pub(super) fn event(&self, asked: &Asked, session: SessionId, body: EventBody) -> Event {
         Event {
-            id: EventId::of_channel_update(&self.account, key),
+            id: EventId::of_channel_update(&self.account, &asked.key),
             session,
-            source,
+            source: asked.source.clone(),
             body,
             received_at: self.clock.now(),
         }
@@ -353,20 +365,27 @@ impl Connection {
     }
 }
 
-fn everyone(state: &mut State, target: &str, private: bool, open: Option<bool>) -> String {
-    if private {
+fn everyone(
+    state: &mut State,
+    conversation: String,
+    kind: &transport::ConversationKind,
+    open: Option<bool>,
+) -> String {
+    if kind.private() {
         return "Opening to everyone applies only to group chats.".into();
     }
     match open {
         Some(true) => {
-            state.everyone.insert(target.into());
+            state.everyone.insert(conversation);
             "Everyone in this group can now ask the Agent."
         }
         Some(false) => {
-            state.everyone.remove(target);
+            state.everyone.remove(&conversation);
             "Only you can ask the Agent in this group now."
         }
-        None if state.everyone.contains(target) => "Everyone in this group can ask the Agent.",
+        None if state.everyone.contains(&conversation) => {
+            "Everyone in this group can ask the Agent."
+        }
         None => "Only you can ask the Agent in this group.",
     }
     .into()

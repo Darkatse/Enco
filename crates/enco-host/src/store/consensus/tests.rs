@@ -284,12 +284,13 @@ const PROBE_INTERVAL: Duration = Duration::from_millis(500);
 ///
 /// Two hosts connect only while each has a record of the other, as over a real link. It knows which
 /// members it reaches from trying each again and again, as a real link knows it from the
-/// connections it holds.
+/// connections it holds. One that reaches this host is reached as well, for a real connection
+/// serves both of its ends.
 struct Wire {
     /// The host of each member that has one.
     hosts: Arc<BTreeMap<NodeId, &'static str>>,
     incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Incoming>>,
-    /// When a try last reached each member; none for one that has not been tried.
+    /// When a try last reached each member, or was made by it; none for one that has not been tried.
     reached: Shared<BTreeMap<NodeId, Option<Instant>>>,
 }
 
@@ -303,6 +304,8 @@ impl Wire {
         let listener = TcpListener::bind(("0.0.0.0", PORT)).await?;
         let (queue, incoming) = mpsc::unbounded_channel();
         let (senders, known) = (Arc::clone(&hosts), nodes.clone());
+        let reached = Shared::<BTreeMap<NodeId, Option<Instant>>>::default();
+        let reaches = reached.clone();
         // The tasks end with the host's runtime, which a crash drops whole.
         tokio::spawn(async move {
             while let Ok((stream, address)) = listener.accept().await {
@@ -313,11 +316,11 @@ impl Wire {
                 if let Some((from, _)) = from
                     && is_known(*from, &known)
                 {
+                    reaches.lock().unwrap().insert(*from, Some(Instant::now()));
                     tokio::spawn(answer(*from, stream, queue.clone()));
                 }
             }
         });
-        let reached = Shared::<BTreeMap<NodeId, Option<Instant>>>::default();
         for (&member, &host) in hosts.iter() {
             tokio::spawn(probe(member, host, nodes.clone(), reached.clone()));
         }

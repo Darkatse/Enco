@@ -42,6 +42,8 @@ enum What {
     Select(String),
     /// A backtrack to what the owner wrote as the message of this number.
     GoBackTo(usize),
+    /// Which Session the node that reads it is to take over.
+    TakeOver(String),
 }
 
 impl State {
@@ -82,6 +84,11 @@ impl Service {
     /// Have the owner go back to what they wrote as the message `number`, the first being zero.
     pub fn go_back_to(&self, number: usize) {
         self.took("chat", What::GoBackTo(number));
+    }
+
+    /// Have the owner ask for the takeover of the Session `name`.
+    pub fn take_over(&self, name: &str) {
+        self.took("chat", What::TakeOver(name.into()));
     }
 
     fn took(&self, conversation: &'static str, what: What) {
@@ -298,6 +305,7 @@ impl Adapter for Speaking {
                     What::Message(text) => (Action::Message(text.into()), None),
                     What::Select(name) => (Action::SelectSession(name), None),
                     What::GoBackTo(number) => (Action::Backtrack, Some(number.to_string())),
+                    What::TakeOver(name) => (Action::Takeover(Some(name)), None),
                 };
                 let mut update = update(u32::try_from(at).unwrap(), action);
                 update.input.reply_to = reply_to;

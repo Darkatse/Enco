@@ -82,10 +82,15 @@ impl Side {
         assert_eq!(said.await.unwrap(), Accepted::New);
     }
 
-    /// Have the owner take the tree of `root` over on this node.
-    pub async fn take_over(&self, root: &str) {
-        let (_, came_to) = self.node.kernel.take_over(root, true).await.unwrap();
-        assert_eq!(came_to, Takeover::Done);
+    /// Have the owner take the tree of `root` over on this node; the time of the last thing here,
+    /// from which it goes on.
+    pub async fn take_over(&self, root: &str) -> Option<DateTime<Utc>> {
+        let taken = self.node.kernel.take_over(CommandId::new(), root);
+        let (_, came_to) = taken.await.unwrap();
+        let Takeover::Done { until, .. } = came_to else {
+            panic!("{came_to:?}")
+        };
+        until
     }
 
     /// Have the owner ask the root `session` to go to the node `to`.

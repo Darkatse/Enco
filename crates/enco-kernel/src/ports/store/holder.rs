@@ -37,6 +37,8 @@ pub enum BeforeTakeover {
         held: Epoch,
         /// The node that holds it now, which is not connected or out of contact with the control
         /// plane, or was removed from the Space.
+        node: NodeId,
+        /// That node as the owner knows it.
         holder: Holder,
         /// The time of the last commit the copy has; none when it has none of the tree.
         until: Option<DateTime<Utc>>,

@@ -20,7 +20,7 @@ pub use member::{ControlPlaneView, Host, MemberStatus, SpaceView};
 pub use next::{CallStep, FixTarget, Invocation, OwnerAction, Step, Steps, SuggestedArguments};
 pub(crate) use next::{Repair, control_plane_steps, repair};
 pub(crate) use render::interrupted_document;
-pub use render::{Waiting, registration_document, removal_document};
+pub use render::{OwnerAt, Waiting, registration_document, removal_document};
 pub use report::{Asked, REPORT_WAIT, Report, RunsReport, StaysBehind, give_reports};
 pub use secrets::{KeptSecret, MissingSecret, SecretUser, Secrets};
 use serde::{Serialize, Serializer};
@@ -100,7 +100,7 @@ impl StatusError {
 /// is asked, so the lines say nothing of what the others run.
 ///
 /// Everywhere it says where a Session is that another node holds, and why an input or a halt waits
-/// here.
+/// here. To the owner it also says which Sessions this node can take over, and what came of that.
 #[derive(Clone)]
 pub struct NodeOverview {
     build: HostBuild,

@@ -159,6 +159,7 @@ pub enum Action {
     Everyone(::core::option::Option<bool>),
     Halt(::core::option::Option<String>),
     Archive(::core::option::Option<String>),
+    Takeover(::core::option::Option<String>),
     Status,
     Compact,
     Clear,
@@ -178,6 +179,8 @@ What an incoming message asks for, whatever the protocol's command syntax.
 - `Everyone` — Open this group to everyone or close it to the owner only; absent reports which.
 - `Halt` — Halt the named Session and its descendants, or the conversation's Session when absent.
 - `Archive` — Archive the named Session and its descendants, or list archivable Sessions when absent.
+- `Takeover` — Take over the named root Session and its descendants, or list those there are to take
+  over when absent.
 - `Status` — Show the conversation's Session and its context.
 - `Compact` — Compact the conversation's history when its Session's next Run starts.
 - `Clear` — Start the conversation over; its earlier messages stay recorded.
@@ -387,6 +390,7 @@ pub enum CommandKind {
     Everyone,
     Halt,
     Archive,
+    Takeover,
     Status,
     Compact,
     Clear,
@@ -403,6 +407,8 @@ The commands the host understands.
   follows.
 - `Archive` — Archive the named Session and its descendants; with no name, list the Sessions that
   can be archived and archive nothing.
+- `Takeover` — Take over the named root Session and its descendants from a node that is out of reach;
+  with no name, list those there are to take over and take over nothing.
 - `Status` — Show the conversation's Session and its context.
 - `Compact` — Compact the conversation's history when its Session's next Run starts.
 - `Clear` — Start the conversation over; its earlier messages stay recorded.

@@ -148,7 +148,7 @@ impl channel::Guest for Plugin {
     }
 
     fn send(conversation: String, part: Outgoing) -> Result<HttpRequest, Fault> {
-        Ok(outgoing::send(conversation, part))
+        Ok(outgoing::send(&conversation, part))
     }
 
     fn answered(response: HttpResponse) -> Result<Option<String>, Fault> {

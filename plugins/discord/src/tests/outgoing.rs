@@ -83,6 +83,35 @@ fn split_preserves_markdown_and_budgets_the_rendered_components() -> Result<(), 
     Ok(())
 }
 
+/// Only the one message that holds its place shows the answer to a command, so an answer that does
+/// not fit in it is there as a file, with nothing left out.
+#[test]
+fn an_answer_too_long_for_its_message_is_there_as_a_file() -> Result<(), String> {
+    let handle = json!({"application": "app", "token": "continuation"}).to_string();
+    let answer = |lines: usize| {
+        let text = "- `main`: the copy here ends at 2026-12-29 14:31.\n".repeat(lines);
+        Plugin::respond(handle.clone(), Some(text.clone()))
+            .map_err(|error| error.failure.message)?
+            .map(|request| (text, request))
+            .ok_or("no answer".to_owned())
+    };
+    let (text, whole) = answer(70)?;
+    let shown = &body(&whole)?["components"][0]["components"];
+    assert_eq!(shown, &json!([{"type": 10, "content": text}]));
+
+    let (text, in_file) = answer(90)?;
+    assert_eq!(
+        (in_file.method.as_str(), in_file.url.as_str()),
+        ("PATCH", "/webhooks/app/continuation/messages/@original")
+    );
+    let sent = in_file.body.ok_or("multipart")?;
+    let sent = String::from_utf8_lossy(&sent);
+    assert!(sent.contains("The file has all of it."));
+    assert!(sent.contains("attachment://answer.md"));
+    assert!(sent.contains(&format!("\r\n\r\n{text}\r\n")));
+    Ok(())
+}
+
 #[test]
 fn runs_show_typing_and_a_card_created_edited_and_deleted_with_cancel() -> Result<(), String> {
     let activity = ActivityView {

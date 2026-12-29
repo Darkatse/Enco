@@ -90,9 +90,7 @@ impl CommandId {
         replaces: Option<SessionId>,
     ) -> Self {
         let mut hasher = blake3::Hasher::new_derive_key("enco command: root of a conversation");
-        // Each text enters as its digest, so where one ends and the next begins is fixed.
-        hasher.update(blake3::hash(account.as_str().as_bytes()).as_bytes());
-        hasher.update(blake3::hash(conversation.as_bytes()).as_bytes());
+        hash_id_in(&mut hasher, account, conversation);
         if let Some(replaces) = replaces {
             hasher.update(&replaces.0.to_bytes());
         }
@@ -108,6 +106,26 @@ impl CommandId {
         hasher.update(&call.0.to_bytes());
         Self(derived(&hasher))
     }
+
+    /// The identity of the command that the owner asks for in `update`, by its key, of the service
+    /// brought through `account`: one update asks for at most one.
+    ///
+    /// Whichever node reads the update, and however often, what the owner asked for once is decided
+    /// once.
+    pub fn channel_update(account: &ChannelAccount, update: &str) -> Self {
+        let mut hasher =
+            blake3::Hasher::new_derive_key("enco command: asked for in a channel update");
+        hash_id_in(&mut hasher, account, update);
+        Self(derived(&hasher))
+    }
+}
+
+/// Hash `id`, which the service that `account` is on gave to something there.
+///
+/// Each text enters as its digest, so where one ends and the next begins is fixed.
+fn hash_id_in(hasher: &mut blake3::Hasher, account: &ChannelAccount, id: &str) {
+    hasher.update(blake3::hash(account.as_str().as_bytes()).as_bytes());
+    hasher.update(blake3::hash(id.as_bytes()).as_bytes());
 }
 
 /// An identity that is a function of what was hashed: every node derives the same one.
@@ -167,9 +185,7 @@ impl EventId {
     /// Whichever node reads the update, and however often, a Session takes what it brought once.
     pub fn of_channel_update(account: &ChannelAccount, update: &str) -> Self {
         let mut hasher = blake3::Hasher::new_derive_key("enco event: brought by a channel update");
-        // Each text enters as its digest, so where one ends and the next begins is fixed.
-        hasher.update(blake3::hash(account.as_str().as_bytes()).as_bytes());
-        hasher.update(blake3::hash(update.as_bytes()).as_bytes());
+        hash_id_in(&mut hasher, account, update);
         Self(derived(&hasher))
     }
 

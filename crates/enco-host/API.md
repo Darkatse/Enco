@@ -5661,6 +5661,7 @@ to do next, and the operational documents rendered from those facts.
 - struct `status::Node` — This node: what every member's status says, and what runs here.
 - struct `status::NodeOverview` — What a channel and the command line show of this node beside a Session.
 - enum `status::OwnerAction` — Something only the owner can do; the Agent asks for it.
+- enum `status::OwnerAt` — Where the owner reads what this node says to them alone, and so how a command is given there.
 - struct `status::Report` — What a node says of itself to another node of its Space that asks.
 - struct `status::RunsReport` — What a node says of what it runs: by which registration, and what does not run as registered.
 - enum `status::Said` — What another node said of itself that needs attention there.
@@ -6583,14 +6584,14 @@ situation in what it executes and in whether the control plane takes its command
 is asked, so the lines say nothing of what the others run.
 
 Everywhere it says where a Session is that another node holds, and why an input or a halt waits
-here.
+here. To the owner it also says which Sessions this node can take over, and what came of that.
 
 ### `status::NodeOverview::waiting`
 
 `src/status/render/overview.rs`
 
 ```rust
-pub async fn waiting(&self, session: SessionId) -> Result<Option<Waiting>, KernelError>
+pub async fn waiting(&self, session: SessionId, owner: Option<OwnerAt>) -> Result<Option<Waiting>, KernelError>
 ```
 
 Why an input for `session` accepted here now does not reach it soon, for whoever sent it.
@@ -6598,27 +6599,42 @@ Why an input for `session` accepted here now does not reach it soon, for whoever
 None when it does: this node holds the Session and may write to it, or is connected with the
 node that does, or goes on with it now in place of one that is gone.
 
+`owner` is where the owner reads this; none when others read it too, who are not told how to
+have a Session taken over.
+
 ### `status::NodeOverview::why_halt_waits`
 
 `src/status/render/overview.rs`
 
 ```rust
-pub async fn why_halt_waits(&self, session: SessionId, halted: &Place<Halted>) -> Result<Option<String>, KernelError>
+pub async fn why_halt_waits(&self, session: SessionId, halted: &Place<Halted>, owner: Option<OwnerAt>) -> Result<Option<String>, KernelError>
 ```
 
 Why the owner's halt of `session`, which came to `halted` here, has not taken effect yet,
 for whoever asked for it; none when it has.
 
+`owner` is as `Self::waiting` takes it.
+
+### `status::NodeOverview::takeover_candidates`
+
+`src/status/render/takeover.rs`
+
+```rust
+pub fn takeover_candidates(&self, holders: &[HolderOutOfReach], owner: OwnerAt) -> String
+```
+
+The trees this node can take over from `holders`, and how the owner has it take one over
+from where they read this, or why it can take over none now.
+
 ### `status::NodeOverview::takeover`
 
-`src/status/render/overview.rs`
+`src/status/render/takeover.rs`
 
 ```rust
 pub fn takeover(&self, root: &SessionName, came_to: &Takeover) -> String
 ```
 
-What came of the owner's request that this node take over the tree of `root`, or what that
-would mean while they have yet to confirm it.
+What came of the owner's request that this node take over the tree of `root`.
 
 ### `status::NodeOverview::new`
 
@@ -6741,6 +6757,32 @@ impl Debug for OwnerAction
 impl Eq for OwnerAction
 impl PartialEq for OwnerAction
 impl Serialize for OwnerAction
+```
+
+## enum `status::OwnerAt`
+
+`src/status/render/overview.rs`
+
+```rust
+pub enum OwnerAt {
+    CommandLine,
+    PrivateConversation,
+}
+```
+
+Where the owner reads what this node says to them alone, and so how a command is given there.
+
+- `CommandLine` — Where they run `enco` on this node.
+- `PrivateConversation` — A conversation with one of this node's channels, where a command starts with `/`.
+
+Implements:
+
+```rust
+impl Clone for OwnerAt
+impl Copy for OwnerAt
+impl Debug for OwnerAt
+impl Eq for OwnerAt
+impl PartialEq for OwnerAt
 ```
 
 ## struct `status::Report`
