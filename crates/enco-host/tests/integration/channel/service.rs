@@ -44,6 +44,10 @@ enum What {
     GoBackTo(usize),
     /// Which Session the node that reads it is to take over.
     TakeOver(String),
+    /// The conversation is a group, which everyone in it may ask from then on.
+    OpenToEveryone,
+    /// Another member of the group asks something there.
+    Asked(String),
 }
 
 impl State {
@@ -89,6 +93,16 @@ impl Service {
     /// Have the owner ask for the takeover of the Session `name`.
     pub fn take_over(&self, name: &str) {
         self.took("chat", What::TakeOver(name.into()));
+    }
+
+    /// Have the owner let everyone in `group` ask.
+    pub fn open_to_everyone(&self, group: &'static str) {
+        self.took(group, What::OpenToEveryone);
+    }
+
+    /// Have a member of `group` who is not the owner ask `text` there.
+    pub fn ask_in(&self, group: &'static str, text: &str) {
+        self.took(group, What::Asked(text.into()));
     }
 
     fn took(&self, conversation: &'static str, what: What) {
@@ -301,15 +315,22 @@ impl Adapter for Speaking {
             };
             read = news.last().map_or(read, |(at, _)| at + 1);
             let messages = news.into_iter().map(|(at, wrote)| {
+                let in_group = matches!(wrote.what, What::OpenToEveryone | What::Asked(_));
+                let by_a_member = matches!(wrote.what, What::Asked(_));
                 let (action, reply_to) = match wrote.what {
-                    What::Message(text) => (Action::Message(text.into()), None),
+                    What::Message(text) | What::Asked(text) => (Action::Message(text.into()), None),
                     What::Select(name) => (Action::SelectSession(name), None),
                     What::GoBackTo(number) => (Action::Backtrack, Some(number.to_string())),
                     What::TakeOver(name) => (Action::Takeover(Some(name)), None),
+                    What::OpenToEveryone => (Action::Everyone(Some(true)), None),
                 };
                 let mut update = update(u32::try_from(at).unwrap(), action);
                 update.input.reply_to = reply_to;
                 update.input.conversation = wrote.conversation.into();
+                update.input.direct = !in_group;
+                if by_a_member {
+                    update.input.sender = Some("member".into());
+                }
                 ChannelMessage {
                     key: at.to_string(),
                     origin: update.origin,

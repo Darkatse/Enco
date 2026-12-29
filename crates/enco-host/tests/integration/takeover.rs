@@ -221,11 +221,12 @@ async fn a_tree_taken_over_goes_on_and_hears_what_was_done_without_it() {
     let taken = takeover(&log);
     assert_eq!((taken.holder, taken.removed), (&node_of(&second), false));
     assert!(taken.before.starts_with(&copied));
+    // What the owner had written has it go on.
     let closed = taken.before.last().map(|entry| &entry.body);
     assert!(matches!(
         closed,
         Some(EntryBody::RunEnded {
-            end: RunEnd::Interrupted,
+            end: RunEnd::Continued,
             ..
         })
     ));

@@ -106,8 +106,8 @@ impl Input {
 
     /// Read the next entry of the Log: what became of the input; none while that is not known.
     ///
-    /// Only the end of its own Run is its outcome. Where the Session is taken over, a Run from
-    /// before is ended first.
+    /// Only the end of its own Run is its outcome, or of the one that goes on with it. Where the
+    /// Session is taken over, a Run from before is ended first.
     fn step(&mut self, entry: &EntryBody) -> Option<InputOutcome> {
         if let Stage::Sent = self.stage {
             if entry.consumed().is_some_and(|event| event.id == self.event) {
@@ -129,6 +129,17 @@ impl Input {
             // A Round that takes inputs starts right after them.
             (Stage::Taken, EntryBody::RoundStarted { run, .. }) => {
                 self.stage = Stage::InRun(*run);
+                None
+            }
+            // Another Run follows, and goes on with it.
+            (
+                Stage::InRun(own),
+                EntryBody::RunEnded {
+                    run,
+                    end: RunEnd::Continued,
+                },
+            ) if own == *run => {
+                self.stage = Stage::Taken;
                 None
             }
             (Stage::InRun(own), EntryBody::RunEnded { run, end }) if own == *run => {
@@ -157,42 +168,52 @@ mod tests {
         }
     }
 
+    fn message(id: EventId) -> EntryBody {
+        let text = Outgoing {
+            text: "go on".into(),
+            file: None,
+        };
+        consumed(id, EventBody::SessionMessage(text))
+    }
+
+    fn started(run: RunId) -> EntryBody {
+        EntryBody::RoundStarted {
+            run,
+            round: RoundId::new(),
+            safe_mode: false,
+            working_dir: WorkingDir::new(NodeId::new(), "/work".into()).unwrap(),
+        }
+    }
+
+    fn ended(run: RunId, end: RunEnd) -> EntryBody {
+        EntryBody::RunEnded { run, end }
+    }
+
+    /// That the tree was taken over at `node`.
+    fn taken_over(node: &NodeRef) -> EntryBody {
+        EntryBody::HolderChanged {
+            from: node.clone(),
+            to: node.clone(),
+            cause: ArrivalCause::Takeover {
+                holder: node.clone(),
+                removed: false,
+                absent_since: None,
+            },
+            working_dir: WorkingDir::new(node.id, "/work".into()).unwrap(),
+        }
+    }
+
     /// The outcome of an input is that of the Run that took it, though an earlier one is ended
     /// after it in the Log, as it is where the Session was taken over.
     #[test]
     fn the_log_tells_what_became_of_an_input_and_not_of_another() {
         let sent = EventId::new();
-        let message = |id: EventId| {
-            let text = Outgoing {
-                text: "go on".into(),
-                file: None,
-            };
-            consumed(id, EventBody::SessionMessage(text))
-        };
-        let [before, own] = [RunId::new(), RunId::new()];
+        let [before, own, next] = [(); 3].map(|()| RunId::new());
         let vps = NodeRef {
             id: NodeId::new(),
             name: "vps".parse().unwrap(),
         };
-        let started = |run| EntryBody::RoundStarted {
-            run,
-            round: RoundId::new(),
-            safe_mode: false,
-            working_dir: WorkingDir::new(vps.id, "/work".into()).unwrap(),
-        };
-        let ended = |run, end| EntryBody::RunEnded { run, end };
-        let taken_over = EntryBody::HolderChanged {
-            from: vps.clone(),
-            to: vps.clone(),
-            cause: ArrivalCause::Takeover {
-                holder: vps.clone(),
-                removed: false,
-                absent_since: None,
-            },
-            working_dir: WorkingDir::new(vps.id, "/work".into()).unwrap(),
-        };
         let back = EventBody::Backtrack { to: None };
-        let interrupted = |run| ended(run, RunEnd::Interrupted);
         for (log, became) in [
             (
                 vec![
@@ -218,8 +239,8 @@ mod tests {
                 vec![
                     message(sent),
                     started(own),
-                    interrupted(before),
-                    taken_over.clone(),
+                    ended(before, RunEnd::Interrupted),
+                    taken_over(&vps),
                 ],
                 InputOutcome::TakenOver { on: vps.clone() },
             ),
@@ -227,13 +248,37 @@ mod tests {
                 vec![
                     message(sent),
                     started(own),
-                    interrupted(own),
-                    taken_over.clone(),
+                    ended(own, RunEnd::Interrupted),
+                    taken_over(&vps),
                 ],
                 InputOutcome::Ended {
                     run: own,
                     end: RunEnd::Interrupted,
                 },
+            ),
+            // Its Run was cut off and another goes on with it, here or where the tree went.
+            (
+                vec![
+                    message(sent),
+                    started(own),
+                    ended(own, RunEnd::Continued),
+                    message(EventId::new()),
+                    started(next),
+                    ended(next, RunEnd::Completed),
+                ],
+                InputOutcome::Ended {
+                    run: next,
+                    end: RunEnd::Completed,
+                },
+            ),
+            (
+                vec![
+                    message(sent),
+                    started(own),
+                    ended(own, RunEnd::Continued),
+                    taken_over(&vps),
+                ],
+                InputOutcome::TakenOver { on: vps.clone() },
             ),
         ] {
             let mut input = Input::new(sent);

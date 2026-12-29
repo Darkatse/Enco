@@ -116,7 +116,8 @@ pub(crate) fn run_end(end: &RunEnd) -> wit::RunEnd {
     match end {
         RunEnd::Completed => wit::RunEnd::Completed,
         RunEnd::BudgetExhausted => wit::RunEnd::BudgetExhausted,
-        RunEnd::Interrupted => wit::RunEnd::Interrupted,
+        // A plugin reads what follows in the transcript; the Run itself ended alike.
+        RunEnd::Interrupted | RunEnd::Continued => wit::RunEnd::Interrupted,
         RunEnd::Cancelled => wit::RunEnd::Cancelled,
         RunEnd::Backtracked => wit::RunEnd::Backtracked,
         RunEnd::Halted => wit::RunEnd::Halted,

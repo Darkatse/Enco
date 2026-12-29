@@ -230,8 +230,12 @@ pub(super) fn facts(kind: &AttentionKind<'_>) -> String {
             code(url.as_str()),
             super::link::not_served(why)
         ),
-        AttentionKind::SecretsKnownToRemovedNode { removed } => format!(
-            "**{}, which was removed from the Space, can still use {}.** A removal takes back no value the node has read. A secret leaves this list once it has been set again or removed.",
+        AttentionKind::SecretsKnownToRemovedNode {
+            removed,
+            name_taken,
+        } => format!(
+            "**{}{}, which was removed from the Space, can still use {}.** A removal takes back no value the node has read. A secret leaves this list once it has been set again or removed.",
+            if *name_taken { "An earlier " } else { "" },
             code(&removed.name),
             super::listed(&removed.knows)
         ),

@@ -312,6 +312,7 @@ pub(crate) enum RunEnd {
     Completed,
     BudgetExhausted,
     Interrupted,
+    Continued,
     Cancelled,
     Backtracked,
     Halted,

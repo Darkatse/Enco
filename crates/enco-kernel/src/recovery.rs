@@ -7,7 +7,7 @@ use crate::{
     Arrival, SessionDelivery, SessionDeliveryKind, StoreError,
     open_run::OpenRun,
     outcome::{self, NoResult},
-    session::{ActorStop, NotBegun, SessionActor},
+    session::{ActorStop, NotBegun, SessionActor, has_it_go_on},
     snapshot::Handler,
 };
 use enco_core::*;
@@ -38,10 +38,6 @@ impl SessionActor {
     /// is settled as far as it is known, and its Run ends. One between two Rounds goes on when the
     /// root went here, and ends otherwise. That the Session is on another node now is written after
     /// that: nothing may come between a call and its result.
-    ///
-    /// When the tree is here because its node was away for too long, no one is there who would have
-    /// a Session go on with what was cut off, so it leaves itself an input that says so. Where Enco
-    /// restarted it does not: what was cut off may be why, and would stop it again and again.
     pub(crate) async fn go_on(&mut self) -> Result<(), ActorStop> {
         let arrival = self.deps.store.arrival(self.session.id).await?;
         let stayed = match (&arrival, self.unsettled_roam()) {
@@ -55,11 +51,7 @@ impl SessionActor {
             Err(NotBegun::InDoubt(doubt)) => return Err(doubt.into()),
         };
         let cause = arrival.as_ref().map(|arrival| &arrival.cause);
-        let mut entries = self.closing_entries(cause).await?;
-        let cut_off = match cause {
-            Some(cause) if !entries.is_empty() => self.cut_off(cause).await?,
-            _ => None,
-        };
+        let (mut entries, cut_off) = self.close_run(cause).await?;
         entries.extend(arrival.map(|arrival| self.holder_changed(arrival)));
         entries.extend(stayed);
         if entries.is_empty() {
@@ -70,27 +62,33 @@ impl SessionActor {
         Ok(outcome.committed()?)
     }
 
-    /// The input that this Session leaves itself for its work, which was cut off by `cause`; none
-    /// when someone else has it go on.
+    /// How the open Run, which was cut off, ends, and the input that the Session leaves itself for
+    /// what it was doing.
     ///
-    /// That is whoever took the tree over, a parent that waits for the answer and hears that there
-    /// is none, or whoever wrote an input or a halt that waits already. A command that leaves the
-    /// inputs as they were has it do nothing.
-    async fn cut_off(&self, cause: &ArrivalCause) -> Result<Option<SessionDelivery>, StoreError> {
-        let ArrivalCause::Takeover {
-            holder,
-            absent_since: Some(_),
-            ..
-        } = cause
-        else {
-            return Ok(None);
-        };
-        let answers_parent = self.delivery.destination() == Some(&ReplyDestination::Parent);
+    /// An input that waits has it go on. Without one it waits for whoever asked it, or took the
+    /// tree over. When the tree is here because its node was away for too long, no one is there, so
+    /// it leaves itself an input that says so. A parent that waits for the answer is there: it
+    /// hears that there is none. Where Enco restarted the Session leaves itself nothing: what was
+    /// cut off may be why, and would stop it again and again.
+    async fn cut_off(
+        &self,
+        cause: Option<&ArrivalCause>,
+    ) -> Result<(RunEnd, Option<SessionDelivery>), StoreError> {
         let waiting = self.deps.store.pending(self.session.id).await?;
-        if answers_parent || waiting.iter().any(|event| !event.body.leaves_inputs()) {
-            return Ok(None);
+        if has_it_go_on(&waiting) {
+            return Ok((RunEnd::Continued, None));
         }
-        Ok(Some(SessionDelivery {
+        let superseded = waiting.iter().any(|event| event.body.supersedes_inputs());
+        let answers_parent = self.delivery.destination() == Some(&ReplyDestination::Parent);
+        let holder = match cause {
+            Some(ArrivalCause::Takeover {
+                holder,
+                absent_since: Some(_),
+                ..
+            }) if !superseded && !answers_parent => holder,
+            _ => return Ok((RunEnd::Interrupted, None)),
+        };
+        let left = SessionDelivery {
             event: Event {
                 id: EventId::new(),
                 session: self.session.id,
@@ -99,19 +97,22 @@ impl SessionActor {
                 received_at: self.deps.clock.now(),
             },
             kind: SessionDeliveryKind::Boundary,
-        }))
+        };
+        Ok((RunEnd::Continued, Some(left)))
     }
 
-    /// The entries that close the open Run, if it cannot go on; `cause` is why the tree came here
-    /// since the Log was last written, if it did.
-    async fn closing_entries(
+    /// The entries that close the open Run, if it cannot go on, and the input that the Session
+    /// leaves itself then.
+    ///
+    /// `cause` is why the tree came here since the Log was last written, if it did.
+    async fn close_run(
         &self,
         cause: Option<&ArrivalCause>,
-    ) -> Result<Vec<EntryBody>, StoreError> {
+    ) -> Result<(Vec<EntryBody>, Option<SessionDelivery>), StoreError> {
         let taken_over = matches!(cause, Some(ArrivalCause::Takeover { .. }));
         let mut entries = Vec::new();
         let Some(run) = OpenRun::find(self.tail.entries()) else {
-            return Ok(entries);
+            return Ok((entries, None));
         };
         if run.latest_round.end.is_none() {
             let Unsettled {
@@ -149,13 +150,11 @@ impl SessionActor {
                 end: RoundEnd::Interrupted,
             });
         } else if let Some(ArrivalCause::Roam { .. }) = cause {
-            return Ok(entries);
+            return Ok((entries, None));
         }
-        entries.push(EntryBody::RunEnded {
-            run: run.id,
-            end: RunEnd::Interrupted,
-        });
-        Ok(entries)
+        let (end, left) = self.cut_off(cause).await?;
+        entries.push(EntryBody::RunEnded { run: run.id, end });
+        Ok((entries, left))
     }
 
     /// What `call`, which was cut off, settles with: what its tool here knows it came to, and

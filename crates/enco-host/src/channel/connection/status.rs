@@ -80,11 +80,7 @@ fn run_line(state: &RunState, timezone: Tz) -> String {
         RunState::Idle { last_run: None } => "Idle; no Run has ended yet".into(),
         RunState::Idle {
             last_run: Some((at, end)),
-        } => format!(
-            "Idle since {}; last Run {}",
-            local(at),
-            projection::run_ended(end)
-        ),
+        } => format!("Idle since {}; last Run {end}", local(at)),
         RunState::Running { started_at, round } => {
             format!("Running since {}, Round {round}", local(started_at))
         }

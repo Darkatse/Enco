@@ -137,6 +137,52 @@ async fn once_three_vote_the_founder_may_go_and_the_others_go_on_deciding() {
     first.stop().await;
 }
 
+/// A node that starts waits for no other: one voter of three that comes up by itself has what it
+/// holds, and says whom it lacks. The Space decides again once a second one is there.
+#[tokio::test(start_paused = true)]
+async fn one_voter_of_three_starts_by_itself_and_says_whom_it_lacks() {
+    let (mesh, first, second, witness, _home) = founder_second_and_witness().await;
+    let three = names(&["first", "second", "witness"]);
+    first.membership.set_voters(&three).await.unwrap();
+    let main = first.kernel.open_session("main").await.unwrap();
+    second.follows(&first).await;
+    let here = first.store.member().node;
+    let away = [second.store.member().node, witness.member().node];
+    witness.close().await.unwrap();
+    let homes = [first.stop().await, second.stop().await];
+    for there in away {
+        part_both(&mesh, here, there);
+    }
+
+    let provider = ScriptedProvider::new(vec![]);
+    let [first, second] = homes;
+    let first = space::start(&mesh, first, provider.clone()).await;
+    let held = sessions_here(&first.kernel).await;
+    assert_eq!(
+        held.iter().map(|(root, _)| root.id).collect::<Vec<_>>(),
+        [main.id]
+    );
+    let refused = first.kernel.open_session("work").await.err().unwrap();
+    let KernelError::Control(ControlError::Unavailable(refused)) = refused else {
+        panic!("{refused:?}");
+    };
+    let Unavailable::OutOfReach { missing } = &refused else {
+        panic!("{refused:?}");
+    };
+    let missing: Vec<_> = missing.iter().map(|missing| missing.node.clone()).collect();
+    assert_eq!(sorted(&missing), names(&["second", "witness"]));
+    assert_eq!(first.store.space().unavailable(), Some(refused));
+
+    for (from, to) in [(here, away[0]), (away[0], here)] {
+        mesh.mend(from, to);
+    }
+    let second = space::start(&mesh, second, provider).await;
+    first.kernel.open_session("work").await.unwrap();
+    assert_eq!(first.store.space().unavailable(), None);
+    second.stop().await;
+    first.stop().await;
+}
+
 /// The one that leads takes no command once it knows that it has no majority, be it its own or one
 /// that another node hands over. Nothing enters the log, so nothing takes effect later.
 #[tokio::test(start_paused = true)]

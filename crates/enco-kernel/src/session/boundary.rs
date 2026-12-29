@@ -124,6 +124,14 @@ fn commands_and_inputs(pending: Vec<Event>) -> (Vec<Event>, Vec<Event>) {
         .partition(|event| event.body.is_command())
 }
 
+/// Whether an input among `waiting`, in their order, has the Session start a Run once the commands
+/// before it have taken effect: one that none of them supersedes.
+pub(crate) fn has_it_go_on(waiting: &[Event]) -> bool {
+    let latest_first = waiting.iter().rev();
+    let mut stand = latest_first.take_while(|event| !event.body.supersedes_inputs());
+    stand.any(|event| !event.body.is_command())
+}
+
 /// Whether `session`, which another node holds, would do anything next where it goes on: by its Log
 /// as this node has it, and what waits for it here.
 pub(crate) async fn would_act(

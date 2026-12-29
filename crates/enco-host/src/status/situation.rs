@@ -310,6 +310,8 @@ pub enum AttentionKind<'a> {
     SecretsKnownToRemovedNode {
         /// The removed node, with the secrets it knows; never without one.
         removed: &'a RemovedNode,
+        /// Whether a member has its name now, which is another node.
+        name_taken: bool,
     },
     /// An entry of the registered `config.toml` names what is no full node of the Space, and is in
     /// effect on none of them.

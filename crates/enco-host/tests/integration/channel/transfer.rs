@@ -7,7 +7,7 @@ use super::{
 };
 use crate::support::{
     allow,
-    sides::{Prompts, Side, provider, refuse, send},
+    sides::{Prompts, Side, asked_at, provider, refuse, send},
     space::{self, apply, mend, part, write_configuration},
 };
 use enco_host::channel::ChannelSupervisor;
@@ -345,6 +345,77 @@ async fn an_account_goes_on_while_its_node_is_away_and_comes_back() {
     assert_eq!(scene.service.speakers(), ["second", "third", "second"]);
     let answers = ["one", "Switched to other.", "two", "three", "four"];
     assert_eq!(scene.service.shown(), answers);
+    scene.stop().await;
+}
+
+/// A Session whose node is gone goes on with its work at another by itself. The conversation says
+/// nothing of the break, and the Agent still owes an answer to what the owner asked before it.
+#[tokio::test(start_paused = true)]
+async fn work_that_goes_on_elsewhere_still_owes_its_answer() {
+    let mut scene = Scene::new(&listing(&["second", "third"])).await;
+    scene.second.side.open("work").await;
+    scene.service.select("work");
+    scene.service.until_shown("Switched to work.").await;
+    scene.service.write("write the report");
+    let _writing = scene.second.side.asked("write the report").await;
+    scene.others_know().await;
+    scene.lose_second();
+    // Longer than a node that is meant to be there may be away.
+    tokio::time::sleep(Duration::from_mins(16)).await;
+
+    let sides = [&mut scene.first.side, &mut scene.third.side];
+    let (there, asked) = asked_at(sides, "write the report").await;
+    // Silence is refused, so the Agent goes on in the same Run.
+    asked.respond(crate::silence::skip("nothing to say"));
+    let refused = there.asked("nothing to say").await;
+    refused.respond(reply("Here it is."));
+    scene.service.until_shown("Here it is.").await;
+    let shown = ["Switched to work.", "Here it is."];
+    assert_eq!(scene.service.shown(), shown);
+    scene.stop().await;
+}
+
+/// A group that the owner opened to everyone stays open whichever node serves the account: a member
+/// who is not the owner is answered there, in the Session that the group has had from the start.
+#[tokio::test(start_paused = true)]
+async fn a_group_stays_open_as_its_account_changes_nodes() {
+    let mut document = listing(&["second", "third"]);
+    document["profile"]["group"] = json!({
+        "reply": ["reply"], "compaction": ["compaction"], "tools": [],
+        "owner_context": false, "requires_lifeline": false,
+    });
+    document["channel"]["service"]["group_profile"] = json!("group");
+    let mut scene = Scene::new(&document).await;
+    let opened = "Everyone in this group can now ask the Agent.";
+    scene.service.open_to_everyone("group");
+    scene.service.until_shown(opened).await;
+    let mut shown = vec![opened.to_owned()];
+    for (round, nodes) in [
+        ["second", "third"],
+        ["third", "second"],
+        ["second", "third"],
+    ]
+    .iter()
+    .enumerate()
+    {
+        if round > 0 {
+            document["channel"]["service"]["nodes"] = json!(nodes);
+            scene.configure(&document).await;
+        }
+        scene.service.until_speaks(nodes[0]).await;
+        let (question, answer) = (format!("question {round}"), format!("answer {round}"));
+        scene.service.ask_in("group", &question);
+        // The group's Session is where the first node to serve the account created it.
+        let asked = scene.second.side.asked(&question).await;
+        asked.respond(reply(&answer));
+        scene.service.until_shown(&answer).await;
+        assert_eq!(scene.service.speakers().last(), Some(&nodes[0]));
+        shown.push(answer);
+    }
+    assert_eq!(scene.service.shown(), shown);
+    scene.until_alike().await;
+    // `main` and the group's.
+    assert_eq!(space::known(&scene.first.side.node).await.len(), 2);
     scene.stop().await;
 }
 

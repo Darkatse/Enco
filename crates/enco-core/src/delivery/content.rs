@@ -10,7 +10,7 @@ pub enum Deliverable {
     Reply(String),
     /// A `message_send` payload, handed over as its call settles.
     Message(Outgoing),
-    /// How a Run that did not complete ended, handed over instead of a reply; never `Completed`.
+    /// How a Run ended, handed over instead of a reply; only an end that answers.
     RunEnded(RunEnd),
 }
 
@@ -20,8 +20,8 @@ pub enum Deliverable {
 pub struct Boundary {
     /// Where replies go at this entry.
     pub destination: Option<ReplyDestination>,
-    /// Content to hand over; absent for a Round that ended without a reply, for a Run that
-    /// completed, and where another node took the Session over.
+    /// Content to hand over; absent for a Round that ended without a reply, for a Run whose end
+    /// does not answer, and where another node took the Session over.
     pub deliverable: Option<Deliverable>,
 }
 
@@ -112,7 +112,7 @@ impl DeliveryProjection {
             EntryBody::RoundEnded { end, .. } => matches!(end, RoundEnd::Replied)
                 .then(|| Deliverable::Reply(std::mem::take(&mut self.reply))),
             EntryBody::RunEnded { end, .. } => {
-                unfinished(end).then(|| Deliverable::RunEnded(end.clone()))
+                end.answers().then(|| Deliverable::RunEnded(end.clone()))
             }
             // A Run whose end the Log does not have goes no further than here.
             body if body.taken_over_at().is_some() => None,
@@ -125,20 +125,15 @@ impl DeliveryProjection {
     }
 }
 
-/// Whether a Run ended without completing; its end is handed over instead of a reply.
-fn unfinished(end: &RunEnd) -> bool {
-    !matches!(end, RunEnd::Completed)
-}
-
-/// Whether an entry answers the inputs consumed before it: a Round's reply, or how a Run that did
-/// not complete ended.
+/// Whether an entry answers the inputs consumed before it: a Round's reply, or the end of a Run
+/// that answers instead.
 pub(super) fn answers(body: &EntryBody) -> bool {
     match body {
         EntryBody::RoundEnded {
             end: RoundEnd::Replied,
             ..
         } => true,
-        EntryBody::RunEnded { end, .. } => unfinished(end),
+        EntryBody::RunEnded { end, .. } => end.answers(),
         _ => false,
     }
 }

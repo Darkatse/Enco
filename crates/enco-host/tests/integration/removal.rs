@@ -20,7 +20,7 @@ fn left(page: &Status) -> Vec<(String, Vec<Step>)> {
     page.attention()
         .into_iter()
         .filter_map(|item| match item.kind {
-            AttentionKind::SecretsKnownToRemovedNode { removed } => {
+            AttentionKind::SecretsKnownToRemovedNode { removed, .. } => {
                 Some((removed.name.to_string(), item.next.first))
             }
             AttentionKind::MisnamedNodes { entry } => {
@@ -59,6 +59,12 @@ async fn a_removed_node_stops_for_good_and_its_name_is_free_again() {
     };
     assert_eq!(members, [name("first"), name("second")]);
 
+    let value = SecretValue::new("value".into()).unwrap();
+    let set = first
+        .vault
+        .set("token".parse().unwrap(), value, Scope::Space);
+    set.await.unwrap();
+
     // The removed node learns of it from a member it connects with, stops, and does not start again
     // in any way.
     first.membership.remove(&name("second")).await.unwrap();
@@ -89,6 +95,19 @@ async fn a_removed_node_stops_for_good_and_its_name_is_free_again() {
     );
     let namesake = tempfile::tempdir().unwrap();
     space::join(&mesh, &first, namesake.path(), "second").await;
+    // What is left to do about the first of that name is not taken for the other's.
+    let page = first.status().await;
+    let left = page
+        .attention()
+        .into_iter()
+        .find_map(|item| match item.kind {
+            AttentionKind::SecretsKnownToRemovedNode {
+                removed,
+                name_taken,
+            } => Some((removed.node, name_taken)),
+            _ => None,
+        });
+    assert_eq!(left, Some((node, true)));
     first.stop().await;
 }
 

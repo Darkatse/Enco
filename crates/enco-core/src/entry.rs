@@ -5,6 +5,7 @@ use crate::{
     Settlement, StoredOutcome, ToolCall, ToolCode, ToolResult, Utc,
 };
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// One immutable fact at a structurally ordered position.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -256,8 +257,12 @@ pub enum RunEnd {
     Completed,
     /// The Run exhausted its Round allowance.
     BudgetExhausted,
-    /// It was cut off: Enco restarted, or another node took the tree over.
+    /// It was cut off as Enco restarted or the tree went to another node, and the work waits until
+    /// someone has the Session go on.
     Interrupted,
+    /// It was cut off in the same way, and another Run follows at once, for an input that waited or
+    /// that the Session left itself.
+    Continued,
     /// Cancellation was requested and work has stopped.
     Cancelled,
     /// The owner went back in the conversation, which stopped it.
@@ -269,6 +274,45 @@ pub enum RunEnd {
         /// Classification and details of the failure.
         failure: Failure,
     },
+}
+
+impl RunEnd {
+    /// Whether it is handed over instead of a reply, and so answers the inputs that the Run took.
+    ///
+    /// A Run that completed has answered them itself, and one that another follows still owes them
+    /// an answer.
+    pub fn answers(&self) -> bool {
+        match self {
+            Self::Completed | Self::Continued => false,
+            Self::BudgetExhausted
+            | Self::Interrupted
+            | Self::Cancelled
+            | Self::Backtracked
+            | Self::Halted
+            | Self::Failed { .. } => true,
+        }
+    }
+}
+
+/// How the Run ended, as the owner reads it after "Run"; where the work stopped and no one meant it
+/// to, with what they can do.
+impl fmt::Display for RunEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Completed => f.write_str("completed"),
+            Self::BudgetExhausted => {
+                f.write_str("reached its Round limit; say so if it is to go on")
+            }
+            Self::Interrupted => {
+                f.write_str("interrupted before it was done; say so if it is to go on")
+            }
+            Self::Continued => f.write_str("interrupted; the work goes on in the next one"),
+            Self::Cancelled => f.write_str("cancelled"),
+            Self::Backtracked => f.write_str("stopped to go back in the conversation"),
+            Self::Halted => f.write_str("halted"),
+            Self::Failed { failure } => write!(f, "failed: {}", failure.message),
+        }
+    }
 }
 
 impl EntryBody {

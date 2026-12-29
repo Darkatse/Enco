@@ -1,11 +1,7 @@
 //! A node loses contact with its Space. It stops by itself, and another goes on with the trees it
 //! held as soon as there is something to do in them. Nodes over a mesh, with a kernel each, in the
 //! time of the test; every request to a model waits for the test.
-#![expect(
-    clippy::unwrap_used,
-    clippy::panic,
-    reason = "test helpers fail by panicking"
-)]
+#![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::{
     sides::*,
     space::{self, apply, followed, mend, part, write_configuration},
@@ -125,31 +121,17 @@ async fn scene() -> Scene {
     }
 }
 
-fn id(side: &Side) -> NodeId {
-    side.node.store.member().node
+/// How the Runs of `log` ended, in order.
+fn run_ends(log: &[Entry]) -> Vec<&RunEnd> {
+    let ends = log.iter().filter_map(|entry| match &entry.body {
+        EntryBody::RunEnded { end, .. } => Some(end),
+        _ => None,
+    });
+    ends.collect()
 }
 
-/// The first request to a model of either side that has `text` in it, with the side that got it.
-async fn asked_at<'a>(mut sides: [&'a mut Side; 2], text: &str) -> (&'a mut Side, Prompt) {
-    for _ in 0..240 {
-        for side in &mut sides {
-            let arrived = std::iter::from_fn(|| side.prompts.try_recv().ok());
-            side.held.extend(arrived);
-        }
-        let asked = |side: &Side| side.held.iter().position(|prompt| prompt.contains(text));
-        let found = sides
-            .iter()
-            .enumerate()
-            .find_map(|(which, side)| Some((which, asked(side)?)));
-        if let Some((which, at)) = found {
-            let [one, other] = sides;
-            let side = if which == 0 { one } else { other };
-            let prompt = side.held.remove(at);
-            return (side, prompt);
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    panic!("no model was asked {text}")
+fn id(side: &Side) -> NodeId {
+    side.node.store.member().node
 }
 
 /// Wait until `side` has an input waiting for `session`.
@@ -261,6 +243,7 @@ async fn what_a_closed_laptop_was_doing_goes_on_elsewhere_with_what_was_said_to_
     assert_eq!(left_absent(&log).unwrap().id, id(&scene.laptop));
     // The owner's sentence has it go on, so nothing else tells it to.
     assert!(inputs(&log).all(|event| event.source != EventSource::Enco));
+    assert_eq!(run_ends(&log), [&RunEnd::Continued, &RunEnd::Completed]);
     let there = id(there);
 
     // The laptop goes nowhere with it: what it had under way stands at the door.
@@ -309,6 +292,7 @@ async fn work_that_was_cut_off_goes_on_without_anyone_asking() {
     let on = scene.laptop.node.store.node();
     let changed = EventBody::SetProfile { profile };
     assert_eq!(told, [&changed, &EventBody::WorkCutOff { on }]);
+    assert_eq!(run_ends(&log), [&RunEnd::Continued, &RunEnd::Completed]);
     scene.stop().await;
 }
 

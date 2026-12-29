@@ -11,7 +11,7 @@ use crate::{
     snapshot::Snapshot,
 };
 use boundary::AtBoundary;
-pub(crate) use boundary::would_act;
+pub(crate) use boundary::{has_it_go_on, would_act};
 use enco_core::*;
 pub(crate) use held_tree::{Doubt, HeldTree, NotBegun, TreeState, Working};
 use roam::unsettled_roam_of;

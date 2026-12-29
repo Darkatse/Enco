@@ -76,6 +76,33 @@ impl Home {
         self.entrant(name).member(node)
     }
 
+    /// Keep the database as it is now, for a node that is killed before it applies any more.
+    fn keep(&self) -> PathBuf {
+        let db = self.paths().db;
+        let kept = db.with_file_name("kept.db");
+        let now = Connection::open(&db).unwrap();
+        now.execute("VACUUM INTO ?", [kept.to_str().unwrap()])
+            .unwrap();
+        kept
+    }
+
+    /// Have the node, which has stopped, been killed after it stored the last entries of the log
+    /// and before it applied them: `kept` holds the entries, and nothing else follows them.
+    fn kill_before_applying(&self, kept: PathBuf) {
+        let db = self.paths().db;
+        let left = Connection::open(&kept).unwrap();
+        left.execute("ATTACH ? AS stored", [db.to_str().unwrap()])
+            .unwrap();
+        left.execute_batch(
+            "INSERT INTO main.consensus_log SELECT * FROM stored.consensus_log
+             WHERE log_index > (SELECT max(log_index) FROM main.consensus_log);
+             DETACH stored;",
+        )
+        .unwrap();
+        drop(left);
+        std::fs::rename(kept, db).unwrap();
+    }
+
     /// Open the store, start its replica over `mesh`, and open its secrets store, which follows
     /// what the store applies; `Membership`'s clock is `clock`.
     async fn serve(&self, mesh: &Mesh, clock: Arc<dyn Clock>) -> Serving {
@@ -773,13 +800,7 @@ async fn a_member_killed_before_it_applied_the_last_entries_applies_them_once_it
     let member = underway(&second, "second").await.own().clone();
     founder.join(member.clone()).await.unwrap();
     assert_eq!(follow(&second, &mesh, "second").await, Some(member));
-    let db = second.paths().db;
-    let killed = db.with_file_name("killed.db");
-    let before = Connection::open(&db).unwrap();
-    before
-        .execute("VACUUM INTO ?", [killed.to_str().unwrap()])
-        .unwrap();
-    drop(before);
+    let kept = second.keep();
 
     let joined = second.serve(&mesh, system_clock()).await;
     founder.set("token", "the last").await.unwrap();
@@ -789,24 +810,41 @@ async fn a_member_killed_before_it_applied_the_last_entries_applies_them_once_it
     tokio::time::sleep(Duration::from_millis(1)).await;
     joined.stop().await;
 
-    // The kill came between the two: the log holds the entries, and nothing else follows them.
-    let left = Connection::open(&killed).unwrap();
-    left.execute("ATTACH ? AS stored", [db.to_str().unwrap()])
-        .unwrap();
-    left.execute_batch(
-        "INSERT INTO main.consensus_log SELECT * FROM stored.consensus_log
-         WHERE log_index > (SELECT max(log_index) FROM main.consensus_log);
-         DETACH stored;",
-    )
-    .unwrap();
-    drop(left);
-    std::fs::rename(&killed, &db).unwrap();
+    second.kill_before_applying(kept);
 
     let joined = second.serve(&mesh, system_clock()).await;
     joined.opens("token", Some("the last")).await;
 
     joined.stop().await;
     founder.stop().await;
+}
+
+/// The only node that votes has applied all that was decided by the time it serves, though it did
+/// not found the Space and was killed before it applied the last of it.
+#[tokio::test(start_paused = true)]
+async fn the_only_voter_serves_with_all_that_was_decided() {
+    let mesh = Mesh::default();
+    let (first, second) = (Home::new(), Home::new());
+    found(&first).await;
+    let founder = first.serve(&mesh, system_clock()).await;
+    let member = underway(&second, "second").await.own().clone();
+    founder.join(member.clone()).await.unwrap();
+    follow(&second, &mesh, "second").await;
+    let joined = second.serve(&mesh, system_clock()).await;
+    let alone = [member.name];
+    let named = founder.membership.set_voters(&alone).await.unwrap();
+    assert!(!named.changing);
+    joined.set("token", "before").await.unwrap();
+    let kept = second.keep();
+    joined.set("token", "the last").await.unwrap();
+    let decided = *joined.store.applied().borrow();
+    joined.stop().await;
+    founder.stop().await;
+    second.kill_before_applying(kept);
+
+    let joined = second.serve(&mesh, system_clock()).await;
+    assert!(*joined.store.applied().borrow() >= decided);
+    joined.stop().await;
 }
 
 /// Wait until `store`'s control plane has applied past `applied`; fails the test if it never

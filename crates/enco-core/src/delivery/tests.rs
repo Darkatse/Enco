@@ -217,13 +217,14 @@ fn noninteractive_child_reports_do_not_take_the_reply_destination() {
 }
 
 #[test]
-fn every_run_that_did_not_complete_answers_with_how_it_ended() {
+fn a_run_that_did_not_complete_answers_with_how_it_ended_unless_another_follows() {
     for end in [
         RunEnd::Completed,
         RunEnd::Halted,
         RunEnd::Backtracked,
         RunEnd::Cancelled,
         RunEnd::Interrupted,
+        RunEnd::Continued,
         RunEnd::BudgetExhausted,
     ] {
         let history = entries(vec![
@@ -236,7 +237,10 @@ fn every_run_that_did_not_complete_answers_with_how_it_ended() {
         let boundary = project(&history).pop().unwrap();
         let handed = matches!(boundary.deliverable, Some(Deliverable::RunEnded(..)));
         assert_eq!(unanswered_input(&history).is_none(), handed);
-        assert_eq!(handed, end != RunEnd::Completed);
+        assert_eq!(
+            handed,
+            !matches!(end, RunEnd::Completed | RunEnd::Continued)
+        );
     }
 }
 

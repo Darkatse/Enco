@@ -268,3 +268,26 @@ pub async fn about_to_change(
         .unwrap();
     changes
 }
+
+/// The first request to a model of either side that has `text` in it, with the side that got it.
+pub async fn asked_at<'a>(mut sides: [&'a mut Side; 2], text: &str) -> (&'a mut Side, Prompt) {
+    for _ in 0..240 {
+        for side in &mut sides {
+            let arrived = std::iter::from_fn(|| side.prompts.try_recv().ok());
+            side.held.extend(arrived);
+        }
+        let asked = |side: &Side| side.held.iter().position(|prompt| prompt.contains(text));
+        let found = sides
+            .iter()
+            .enumerate()
+            .find_map(|(which, side)| Some((which, asked(side)?)));
+        if let Some((which, at)) = found {
+            let [one, other] = sides;
+            let side = if which == 0 { one } else { other };
+            let prompt = side.held.remove(at);
+            return (side, prompt);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("no model was asked {text}")
+}

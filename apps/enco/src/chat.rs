@@ -131,9 +131,7 @@ fn render(
             ..
         } => println!("  (taken over on {})", to.name),
         EntryBody::HolderChanged { to, .. } => println!("  (on {} from here on)", to.name),
-        EntryBody::RunEnded { end, .. } if end != RunEnd::Completed => {
-            eprintln!("! run ended: {end:?}")
-        }
+        EntryBody::RunEnded { end, .. } if end.answers() => eprintln!("! Run {end}."),
         _ => {}
     }
 }

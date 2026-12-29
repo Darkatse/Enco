@@ -5874,6 +5874,7 @@ pub enum AttentionKind<'a> {
     },
     SecretsKnownToRemovedNode {
         removed: &'a enco_kernel::RemovedNode,
+        name_taken: bool,
     },
     MisnamedNodes {
         entry: &'a enco_kernel::MisnamedNodes,
@@ -6030,6 +6031,7 @@ Fact templates receive only this value, so they cannot infer prose from the step
 
   It ends once the owner has set each secret anew or removed it.
   - `removed` — The removed node, with the secrets it knows; never without one.
+  - `name_taken` — Whether a member has its name now, which is another node.
 - `MisnamedNodes` — An entry of the registered `config.toml` names what is no full node of the Space, and is in
   effect on none of them.
   - `entry` — The entry's table, and those names in it.

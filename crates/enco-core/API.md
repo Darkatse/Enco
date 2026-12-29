@@ -789,8 +789,8 @@ A Log entry at which a Session hands content to its reply destination, or would 
 any.
 
 - `destination` — Where replies go at this entry.
-- `deliverable` — Content to hand over; absent for a Round that ended without a reply, for a Run that
-  completed, and where another node took the Session over.
+- `deliverable` — Content to hand over; absent for a Round that ended without a reply, for a Run whose end
+  does not answer, and where another node took the Session over.
 
 Implements:
 
@@ -1517,7 +1517,7 @@ What a Session hands to its reply destination at a delivery boundary.
 
 - `Reply` — The reply that ended a Round.
 - `Message` — A `message_send` payload, handed over as its call settles.
-- `RunEnded` — How a Run that did not complete ended, handed over instead of a reply; never `Completed`.
+- `RunEnded` — How a Run ended, handed over instead of a reply; only an end that answers.
 
 Implements:
 
@@ -6159,6 +6159,7 @@ pub enum RunEnd {
     Completed,
     BudgetExhausted,
     Interrupted,
+    Continued,
     Cancelled,
     Backtracked,
     Halted,
@@ -6172,12 +6173,26 @@ Why this Run stopped.
 
 - `Completed` — The operation completed normally.
 - `BudgetExhausted` — The Run exhausted its Round allowance.
-- `Interrupted` — It was cut off: Enco restarted, or another node took the tree over.
+- `Interrupted` — It was cut off as Enco restarted or the tree went to another node, and the work waits until
+  someone has the Session go on.
+- `Continued` — It was cut off in the same way, and another Run follows at once, for an input that waited or
+  that the Session left itself.
 - `Cancelled` — Cancellation was requested and work has stopped.
 - `Backtracked` — The owner went back in the conversation, which stopped it.
 - `Halted` — A halt of this Session or an ancestor stopped it.
 - `Failed` — The operation stopped with a known failure.
   - `failure` — Classification and details of the failure.
+
+### `RunEnd::answers`
+
+```rust
+pub fn answers(&self) -> bool
+```
+
+Whether it is handed over instead of a reply, and so answers the inputs that the Run took.
+
+A Run that completed has answered them itself, and one that another follows still owes them
+an answer.
 
 Implements:
 
@@ -6185,6 +6200,7 @@ Implements:
 impl Clone for RunEnd
 impl Debug for RunEnd
 impl<'de> Deserialize<'de> for RunEnd
+impl Display for RunEnd
 impl PartialEq for RunEnd
 impl Serialize for RunEnd
 ```

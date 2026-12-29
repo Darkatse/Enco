@@ -12,10 +12,15 @@ use enco_core::Scope;
 /// What the removed nodes left, as `status` holds the control plane and the registered
 /// configuration.
 pub(super) fn left<'a>(status: &'a Status, out: &mut Vec<Attention<'a>>) {
-    let removed = status.node.member.space.control_plane.removed.iter();
+    let space = &status.node.member.space;
+    let removed = space.control_plane.removed.iter();
     for removed in removed.filter(|removed| !removed.knows.is_empty()) {
+        let mut members = space.members.iter();
         out.push(Attention {
-            kind: AttentionKind::SecretsKnownToRemovedNode { removed },
+            kind: AttentionKind::SecretsKnownToRemovedNode {
+                removed,
+                name_taken: members.any(|member| member.name == removed.name),
+            },
             next: Steps::sequence(vec![Step::AskOwner(OwnerAction::ReplaceSecrets {
                 names: removed.knows.clone(),
             })]),
