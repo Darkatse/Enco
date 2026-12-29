@@ -1,7 +1,7 @@
 //! A root has two owners: its entry in the root directory is the control plane's, the Session
 //! is the node's it was created to run on. Two nodes over a mesh, with a kernel each.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
-use crate::support::{space, space::Node, *};
+use crate::support::{sides, space, space::Node, *};
 use enco_core::*;
 use enco_host::link::Apart;
 use enco_kernel::*;
@@ -41,27 +41,43 @@ async fn a_root_is_held_where_it_was_created_and_known_on_every_node() {
     first.stop().await;
 }
 
-/// Every lookup finds a Session another node holds. Only cancelling its Run is not done from here:
-/// it fails, names that node, and says what can be done.
+/// Every lookup finds a Session another node holds, and a cancel here stops the Run it executes
+/// there. While that node cannot be asked, no answer comes, and whether the Run goes on is not known.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_session_elsewhere_is_found_and_its_run_is_cancelled_only_where_it_is() {
-    let provider = ScriptedProvider::new(vec![]);
-    let (_mesh, first, second) = space::two_nodes(provider.clone(), provider).await;
-    let main = first.kernel.open_session("main").await.unwrap();
-    second.follows(&first).await;
+async fn a_session_elsewhere_is_found_and_its_run_is_cancelled_from_here() {
+    let (mesh, mut first, second) = sides::two_nodes().await;
+    let main = first.open("main").await;
+    second.node.follows(&first.node).await;
 
-    let kernel = &second.kernel;
+    let kernel = &second.node.kernel;
     assert_eq!(kernel.open_session("main").await.unwrap(), main);
     assert_eq!(kernel.find_session("main").await.unwrap(), main);
     let by_id = kernel.find_session(&main.id.to_string()).await;
     assert_eq!(by_id.unwrap(), main);
-    let cancelled = kernel.cancel(main.id).await.unwrap_err();
+
+    first.say(main.id, "work on it").await;
+    let _working = first.asked("work on it").await;
     assert_eq!(
-        cancelled.to_string(),
-        "session main is on first: cancel its Run there, or halt it from here"
+        kernel.cancel(main.id).await.unwrap(),
+        Cancellation::Requested
     );
-    second.stop().await;
-    first.stop().await;
+    let cancelled = |body: &EntryBody| matches!(body, EntryBody::RunEnded { end, .. } if *end == RunEnd::Cancelled);
+    first.until_logged(main.id, cancelled).await;
+    first
+        .until(main.id, |state| matches!(state, ActorState::Idle))
+        .await;
+    assert_eq!(kernel.cancel(main.id).await.unwrap(), Cancellation::NoRun);
+
+    space::part(&mesh, &first.node, &second.node);
+    let holder = Holder {
+        name: "first".parse().unwrap(),
+        removed: false,
+    };
+    assert_eq!(
+        kernel.cancel(main.id).await.unwrap(),
+        Cancellation::Unanswered { holder }
+    );
+    sides::stop([second, first]).await;
 }
 
 /// What the Session commits until it has taken the halt of its archive, with which its Log ends.
@@ -149,6 +165,7 @@ async fn an_archived_root_is_archived_on_every_node() {
         assert!(is_archived(kernel.open_session(&id).await, &root, ids));
         assert!(is_archived(kernel.archive("work").await, &root, ids));
         assert!(is_archived(kernel.archive(&id).await, &root, ids));
+        assert!(is_archived(kernel.cancel(root.id).await, &root, ids));
     }
     // The name is free, and leads to the root that has it now.
     let next = first.kernel.open_session("work").await.unwrap();

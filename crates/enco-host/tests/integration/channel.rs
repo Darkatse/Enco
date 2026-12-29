@@ -53,7 +53,6 @@ struct Update {
 struct Activity {
     target: String,
     shown: Option<String>,
-    replies_here: bool,
     update: ChannelActivityUpdate,
     result: oneshot::Sender<Result<Option<String>, Fault>>,
 }
@@ -370,7 +369,6 @@ impl Adapter for ControlledChannel {
     async fn activity(
         &self,
         target: &str,
-        replies_here: bool,
         shown: Option<&str>,
         update: &ChannelActivityUpdate,
     ) -> Result<Option<ChannelSent>, ChannelCallError> {
@@ -382,7 +380,6 @@ impl Adapter for ControlledChannel {
             .send(Activity {
                 target: target.into(),
                 shown: shown.map(str::to_owned),
-                replies_here,
                 update: update.clone(),
                 result,
             })
@@ -397,7 +394,7 @@ impl Adapter for ControlledChannel {
             })
             .map_err(Into::into)
     }
-    async fn presence(&self, target: &str, _: &ChannelActivity) -> Result<(), ChannelCallError> {
+    async fn presence(&self, target: &str) -> Result<(), ChannelCallError> {
         // Tests that do not watch presence drop its receiver.
         let _ = self.presences.send(target.into());
         Ok(())
@@ -737,7 +734,7 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
     assert_eq!(receive(&mut h.polling).await, json!(2));
     first.result.send(Err(lost_response())).unwrap();
     let switched = receive(&mut h.sending).await;
-    assert_eq!(switched.text, "Switched to work.");
+    assert_eq!(switched.text, "Switched to `work`.");
     switched.result.send(Ok(())).unwrap();
     let second = receive(&mut h.sending).await;
     assert_eq!(second.text, format!("[main]\n\n{markdown}"));
@@ -786,7 +783,7 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
         .unwrap();
     assert_eq!(receive(&mut h.polling).await, json!(4));
     let receipt = receive(&mut h.sending).await;
-    assert_eq!(receipt.text, "- main\n- **work** (current)");
+    assert_eq!(receipt.text, "- `main`\n- **`work`** (current)");
     receipt.result.send(Ok(())).unwrap();
     channel.shutdown().await.unwrap();
     assert_eq!(

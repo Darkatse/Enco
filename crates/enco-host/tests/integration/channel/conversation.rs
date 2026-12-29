@@ -58,9 +58,15 @@ async fn main_commands_work_before_routing_and_empty_conversations_do_not_reques
     assert!(h.kernel.sessions().await.unwrap().is_empty());
     h.kernel.open_session("main").await.unwrap();
     let (status, _) = command(&mut h, update(1, Action::Status)).await;
-    assert!(status.starts_with("main · profile default · fixture\nIdle; no Run has ended yet"));
-    assert!(status.contains("Context: no requests in this conversation yet"));
-    assert!(status.contains("Enco test-version (test-revision)"));
+    // A title, then a list, one fact to a line.
+    assert!(status.starts_with(
+        "**`main`** · profile `default`\n\n\
+         - **State:** idle; no Run has ended yet\n\
+         - **Model:** `fixture`\n\
+         - **Context:** no requests in this conversation yet\n\
+         - **Directory:** `"
+    ));
+    assert!(status.ends_with("`\n- **Enco:** test-version (`test-revisio`)"));
     let (compact, _) = command(&mut h, update(2, Action::Compact)).await;
     assert_eq!(compact, "Nothing to compact yet.");
     let (clear, _) = command(&mut h, update(3, Action::Clear)).await;
@@ -106,7 +112,7 @@ async fn clear_preserves_identity_and_backtrack_to_the_previous_reply_does_not_r
     command(&mut h, update(5, Action::Clear)).await;
     backtracked(&mut entries).await;
     let (status, _) = command(&mut h, update(6, Action::Status)).await;
-    assert!(status.contains("Context: no requests in this conversation yet"));
+    assert!(status.contains("**Context:** no requests in this conversation yet"));
     command(&mut h, update(7, Action::Message("after clear".into()))).await;
     channel.shutdown().await.unwrap();
     {
@@ -135,9 +141,9 @@ async fn a_command_after_its_session_is_archived_says_where_the_conversation_goe
     let work = h.kernel.find_session("work").await.unwrap();
     h.kernel.archive(&work.id.to_string()).await.unwrap();
     let (cleared, _) = command(&mut h, update(2, Action::Clear)).await;
-    assert!(cleared.starts_with(
-        "Session work is archived; this conversation now goes to Session main.\nCleared"
-    ));
+    assert!(
+        cleared.starts_with("`work` is archived; this conversation now goes to `main`.\n\nCleared")
+    );
     // The clear went to `main`, whether or not its actor has consumed it yet.
     let main = h.kernel.open_session("main").await.unwrap();
     let pending = h.store.pending(main.id).await.unwrap();
@@ -195,7 +201,9 @@ async fn compaction_is_pending_until_the_first_round_of_the_next_run_and_clear_d
         "The conversation will be compacted when the next Run starts."
     );
     let (status, _) = command(&mut h, update(3, Action::Status)).await;
-    assert!(status.contains("Context: 61.2k of 128k tokens in the last request (47%), 92% cached"));
+    assert!(
+        status.contains("**Context:** 61.2k of 128k tokens in the last request (47%), 92% cached")
+    );
     assert!(status.contains("compaction requested for the next Run"));
     command(&mut h, update(4, Action::Message("continue".into()))).await;
     let (status, _) = command(&mut h, update(5, Action::Status)).await;
@@ -315,7 +323,7 @@ async fn compact_during_a_run_waits_for_the_next_run_without_interrupting_work()
     command(&mut h, update(2, Action::Compact)).await;
     let (status, _) = command(&mut h, update(3, Action::Status)).await;
     assert!(
-        status.contains("Running since ")
+        status.contains("**State:** running since ")
             && status.contains("compaction requested for the next Run")
     );
     assert!(provider.requests.lock().unwrap().is_empty());
@@ -383,7 +391,8 @@ async fn clear_stops_the_run_at_a_boundary_and_supersedes_unanswered_inputs() {
     );
     let (status, _) = command(&mut h, update(4, Action::Status)).await;
     assert!(
-        status.contains("Idle since ") && status.contains("no requests in this conversation yet")
+        status.contains("**State:** idle since ")
+            && status.contains("no requests in this conversation yet")
     );
     command(&mut h, update(5, Action::Message("fresh input".into()))).await;
     channel.shutdown().await.unwrap();
@@ -447,9 +456,12 @@ async fn status_keeps_the_measured_reply_after_compaction_and_names_its_original
     command(&mut h, update(2, Action::Compact)).await;
     command(&mut h, update(3, Action::Message("continue".into()))).await;
     let (text, _) = command(&mut h, update(4, Action::Status)).await;
-    assert!(text.starts_with("main · profile other · alternate"));
+    assert!(
+        text.starts_with("**`main`** · profile `other`\n")
+            && text.contains("**Model:** `alternate`")
+    );
     assert!(text.contains("last Run failed: service unavailable"));
-    assert!(text.contains("Context: 450 of 64k tokens in the last request (0%), 0% cached (on fixture); compacted since that request"));
+    assert!(text.contains("**Context:** 450 of 64k tokens in the last request (0%), 0% cached (on `fixture`); compacted since that request"));
     channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
 }
@@ -505,7 +517,7 @@ async fn a_conversation_that_is_back_goes_to_main_for_commands_too() {
     second.result.send(Err(outgoing::gone())).unwrap();
     children::state_where(&h, |state| state["routes"] == json!({})).await;
     let (listing, _) = command(&mut h, update(3, Action::Sessions)).await;
-    assert_eq!(listing, "- **main** (current)");
+    assert_eq!(listing, "- **`main`** (current)");
     let mut back = update(4, Action::Backtrack);
     back.input.reply_to = Some(first);
     let (receipt, _) = command(&mut h, back).await;

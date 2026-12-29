@@ -7,7 +7,7 @@ fn view() -> ActivityView {
         tools: vec![ToolActivity {
             name: "read_file".into(),
             node: Some("mac".into()),
-            arguments: "[a]*.rs".into(),
+            argument: "[a]*.rs".into(),
             state: ToolState::Running,
         }],
     }
@@ -17,37 +17,73 @@ fn body(request: &super::super::channel::HttpRequest) -> Result<Value, String> {
     serde_json::from_slice(request.body.as_deref().ok_or("body")?).map_err(|e| e.to_string())
 }
 
+/// A view must leave the owner free to write, so it is a card with a stop button and never a message
+/// draft, in a private chat too.
 #[test]
-fn private_waiters_use_stoppable_plain_drafts_while_background_and_groups_use_cards()
--> Result<(), String> {
-    let draft = Plugin::presence("42:7".into(), view()).ok_or("draft")?;
-    assert_eq!(draft.url, "/bot/sendMessageDraft");
-    let payload = body(&draft)?;
-    assert_eq!(payload["chat_id"], "42");
-    assert_eq!(payload["message_thread_id"], 7);
-    assert_eq!(payload["can_stop"], true);
-    // Plain text: the arguments' Markdown characters show as written.
-    let text = payload["text"].as_str().ok_or("draft text")?;
-    assert!(text.contains("read_file on mac") && text.contains("[a]*.rs"));
-    assert!(payload.get("parse_mode").is_none());
-    assert!(Plugin::activity("42:7".into(), true, None, ActivityUpdate::View(view())).is_none());
-    for (id, replies_here) in [("42:7", false), ("-100:7", true)] {
-        let card = Plugin::activity(id.into(), replies_here, None, ActivityUpdate::View(view()))
-            .ok_or("card")?;
-        assert_eq!(card.url, "/bot/sendMessage");
+fn a_view_is_a_silent_card_with_cancel_and_presence_is_typing_in_every_chat() -> Result<(), String>
+{
+    for chat in ["42", "-100"] {
+        let id = format!("{chat}:7");
+        let card =
+            Plugin::activity(id.clone(), None, ActivityUpdate::View(view())).ok_or("card")?;
+        assert_eq!(card.url, "/bot/sendRichMessage");
         let payload = body(&card)?;
+        assert_eq!(payload["chat_id"], chat);
         assert_eq!(payload["message_thread_id"], 7);
         assert_eq!(payload["disable_notification"], true);
+        // Blocks hold text as it is: the argument's Markdown characters show as written.
+        let cancel = json!({"text": "Cancel", "callback_data": "cancel"});
         assert_eq!(
-            payload["reply_markup"]["inline_keyboard"][0][0]["style"],
-            "danger"
+            payload["rich_message"]["blocks"],
+            json!([
+                {"type": "paragraph", "text": [
+                    {"type": "bold", "text": "Working 0:03"},
+                    "\n▸ ", {"type": "bold", "text": "read_file on mac"},
+                    " ", {"type": "code", "text": "[a]*.rs"},
+                ]},
+                {"type": "buttons", "align": "left", "buttons": [cancel]},
+            ])
+        );
+        let typing = Plugin::presence(id).ok_or("typing")?;
+        assert_eq!(typing.url, "/bot/sendChatAction");
+        assert_eq!(
+            body(&typing)?,
+            json!({"chat_id": chat, "message_thread_id": 7, "action": "typing"})
         );
     }
-    let typing = Plugin::presence("-100:7".into(), view()).ok_or("typing")?;
-    assert_eq!(typing.url, "/bot/sendChatAction");
+    Ok(())
+}
+
+/// What runs now stands out. A file name is no link, though Telegram would take it for a site; an
+/// address is one, unless the host shortened it, for then it leads elsewhere.
+#[test]
+fn a_card_sets_running_tools_in_bold_and_links_only_whole_addresses() -> Result<(), String> {
+    let tool = |name: &str, argument: &str, state| ToolActivity {
+        name: name.into(),
+        node: None,
+        argument: argument.into(),
+        state,
+    };
+    let view = ActivityView {
+        elapsed_seconds: 3,
+        tools: vec![
+            tool("fs_read", "notes.md", ToolState::Ok),
+            tool("web_fetch", "https://example.com/a", ToolState::Failed),
+            tool("web_fetch", "https://example.com/lo…", ToolState::Unknown),
+            tool("reply_skip", "", ToolState::Running),
+        ],
+    };
+    let card = Plugin::activity("42".into(), None, ActivityUpdate::View(view)).ok_or("card")?;
+    let payload = body(&card)?;
     assert_eq!(
-        body(&typing)?,
-        json!({"chat_id": "-100", "message_thread_id": 7, "action": "typing"})
+        payload["rich_message"]["blocks"][0]["text"],
+        json!([
+            {"type": "bold", "text": "Working 0:03"},
+            "\n✓ ", "fs_read", " ", {"type": "code", "text": "notes.md"},
+            "\n✗ ", "web_fetch", " ", "https://example.com/a",
+            "\n? ", "web_fetch", " ", {"type": "code", "text": "https://example.com/lo…"},
+            "\n▸ ", {"type": "bold", "text": "reply_skip"},
+        ])
     );
     Ok(())
 }
@@ -63,7 +99,6 @@ fn epilogues_remove_cancel_controls_and_only_new_cards_notify_silently() -> Resu
     };
     let edit = Plugin::activity(
         "42:7".into(),
-        false,
         Some("8".into()),
         ActivityUpdate::Epilogue(epilogue.clone()),
     )
@@ -71,21 +106,17 @@ fn epilogues_remove_cancel_controls_and_only_new_cards_notify_silently() -> Resu
     assert_eq!(edit.url, "/bot/editMessageText");
     let payload = body(&edit)?;
     assert_eq!(payload["message_id"], "8");
-    assert_eq!(payload["reply_markup"]["inline_keyboard"], json!([]));
+    let line = json!([{"type": "paragraph", "text": "✓ 7m, 6 rounds · Papers found"}]);
+    assert_eq!(payload["rich_message"]["blocks"], line);
     assert!(payload.get("disable_notification").is_none());
-    let create = Plugin::activity(
-        "42:7".into(),
-        false,
-        None,
-        ActivityUpdate::Epilogue(epilogue),
-    )
-    .ok_or("create")?;
-    assert_eq!(create.url, "/bot/sendMessage");
+    let create = Plugin::activity("42:7".into(), None, ActivityUpdate::Epilogue(epilogue))
+        .ok_or("create")?;
+    assert_eq!(create.url, "/bot/sendRichMessage");
     let payload = body(&create)?;
     assert_eq!(payload["message_thread_id"], 7);
     assert_eq!(payload["disable_notification"], true);
-    assert!(payload.get("reply_markup").is_none());
-    assert!(Plugin::activity("42:7".into(), false, None, ActivityUpdate::Remove).is_none());
+    assert_eq!(payload["rich_message"]["blocks"], line);
+    assert!(Plugin::activity("42:7".into(), None, ActivityUpdate::Remove).is_none());
     Ok(())
 }
 

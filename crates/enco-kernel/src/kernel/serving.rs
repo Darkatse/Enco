@@ -1,5 +1,5 @@
-//! What this node does for the Sessions on other nodes: it introduces itself, and runs the calls
-//! they send it.
+//! What this node does for the others: it introduces itself to the Sessions there, runs the calls
+//! they send it, and cancels the Run of a Session it holds.
 use super::*;
 use crate::{outcome, snapshot::SnapshotTool};
 
@@ -11,6 +11,22 @@ impl Kernel {
             description: self.deps.node_description(&self.deps.registry.view()),
             home: self.deps.home.clone(),
             working_dir: self.deps.store.default_working_dir(),
+        }
+    }
+
+    /// Cancel the Run that `session` is executing here now, for the owner at another node.
+    ///
+    /// None when this node does not hold the Session any more; it asks no other.
+    pub async fn serve_cancel(
+        &self,
+        session: SessionId,
+    ) -> Result<Option<CancelAnswer>, KernelError> {
+        if self.deps.store.elsewhere(session).await?.is_some() {
+            return Ok(None);
+        }
+        match self.cancel_here(session) {
+            Err(KernelError::SessionStopped(_, reason)) => Ok(Some(Err(reason))),
+            signalled => signalled.map(|signalled| Some(Ok(signalled))),
         }
     }
 

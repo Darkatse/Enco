@@ -271,7 +271,6 @@ fn menus_use_chat_scopes_and_runs_show_typing_and_a_card_with_cancel() -> Result
     }
     let card = Plugin::activity(
         "-100".into(),
-        true,
         None,
         ActivityUpdate::View(ActivityView {
             elapsed_seconds: 61,
@@ -281,7 +280,8 @@ fn menus_use_chat_scopes_and_runs_show_typing_and_a_card_with_cancel() -> Result
     .ok_or("missing activity request")?;
     let body: Value = serde_json::from_slice(&card.body.ok_or("missing card body")?)
         .map_err(|error| error.to_string())?;
-    assert_eq!(body["text"], "Working 1:01");
+    let blocks = &body["rich_message"]["blocks"];
+    assert_eq!(blocks[0]["text"][0]["text"], "Working 1:01");
     assert_eq!(body["disable_notification"], true);
     let sent = Plugin::send(
         "-100".into(),
@@ -294,18 +294,8 @@ fn menus_use_chat_scopes_and_runs_show_typing_and_a_card_with_cancel() -> Result
     let sent: Value = serde_json::from_slice(sent.body.as_deref().ok_or("missing reply body")?)
         .map_err(|error| error.to_string())?;
     assert!(sent.get("disable_notification").is_none());
-    assert_eq!(
-        body["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
-        "cancel"
-    );
-    let typing = Plugin::presence(
-        "-100".into(),
-        ActivityView {
-            elapsed_seconds: 0,
-            tools: vec![],
-        },
-    )
-    .ok_or("missing presence request")?;
+    assert_eq!(blocks[1]["buttons"][0]["callback_data"], "cancel");
+    let typing = Plugin::presence("-100".into()).ok_or("missing presence request")?;
     assert_eq!(typing.url, "/bot/sendChatAction");
     let body: Value = serde_json::from_slice(&typing.body.ok_or("missing typing body")?)
         .map_err(|error| error.to_string())?;
@@ -341,7 +331,6 @@ fn callback_cancel_requests_no_acknowledgment_at_reception() -> Result<(), Strin
     assert_eq!(body["text"], "Cancellation requested.");
     let edit = Plugin::activity(
         "9".into(),
-        true,
         Some("4".into()),
         ActivityUpdate::View(ActivityView {
             elapsed_seconds: 0,
@@ -354,7 +343,7 @@ fn callback_cancel_requests_no_acknowledgment_at_reception() -> Result<(), Strin
         .map_err(|error| error.to_string())?;
     assert!(body.get("disable_notification").is_none());
     assert_eq!(
-        Plugin::activity("9".into(), true, Some("4".into()), ActivityUpdate::Remove)
+        Plugin::activity("9".into(), Some("4".into()), ActivityUpdate::Remove)
             .ok_or("missing delete")?
             .url,
         "/bot/deleteMessage"

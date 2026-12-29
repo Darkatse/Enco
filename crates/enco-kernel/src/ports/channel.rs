@@ -201,9 +201,11 @@ pub struct ChannelToolActivity {
     pub node: Option<NodeName>,
     /// The call's current outcome.
     pub state: ChannelToolState,
-    /// The values of the call's required arguments in its schema's order, on one line the host
-    /// shortens; empty when it has none.
-    pub arguments: String,
+    /// The value of the first argument that the call's schema requires, which says what the call
+    /// is about; empty when it requires none.
+    ///
+    /// It is on one line, and one that the host shortened ends in `…`.
+    pub argument: String,
 }
 
 /// A tool's current state in a progress view.
@@ -318,13 +320,11 @@ pub trait ChannelAdapter: Send + Sync {
     async fn activity(
         &self,
         target: &str,
-        replies_here: bool,
         shown: Option<&str>,
         update: &ChannelActivityUpdate,
     ) -> Result<Option<ChannelSent>, ChannelCallError>;
-    /// Show in `target` that the Agent is working on `view`, when the protocol can; nothing is
-    /// kept.
-    async fn presence(&self, target: &str, view: &ChannelActivity) -> Result<(), ChannelCallError>;
+    /// Show in `target` that the Agent is working, when the protocol can; nothing is kept.
+    async fn presence(&self, target: &str) -> Result<(), ChannelCallError>;
     /// Open a child Session's own conversation beside `beside`, returning its ID.
     ///
     /// `None` when the mapper knows the protocol cannot open one there; a protocol's refusal is an

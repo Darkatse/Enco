@@ -288,7 +288,7 @@ async fn a_halt_is_accepted_with_the_update_that_brings_it() {
     )
     .unwrap();
     let (text, _) = conversation::command(&mut h, update(2, Action::Halt(None))).await;
-    assert_eq!(text, "Halted main and its children.");
+    assert_eq!(text, "Halted `main` and its children.");
     channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
 }

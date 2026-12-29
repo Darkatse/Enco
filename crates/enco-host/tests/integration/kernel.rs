@@ -1,7 +1,7 @@
 use crate::support;
 
 use enco_core::*;
-use enco_kernel::{Kernel, Store};
+use enco_kernel::{Cancellation, Kernel, Store};
 use std::sync::Arc;
 use support::*;
 
@@ -94,7 +94,7 @@ async fn an_input_starts_the_actor_of_a_session_that_has_none() {
     let provider = Arc::new(PausedProvider::new(scripted, None, true));
     let (kernel, store) = kernel(dir.path(), provider.clone()).await;
     let root = root_named(&store, "late").await;
-    assert!(!kernel.cancel(root.id).await.unwrap());
+    assert_eq!(kernel.cancel(root.id).await.unwrap(), Cancellation::NoRun);
     kernel
         .submit(root.id, EventId::new(), "hello".into(), Vec::new())
         .await

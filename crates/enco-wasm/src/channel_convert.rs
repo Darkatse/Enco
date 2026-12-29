@@ -310,7 +310,7 @@ pub(super) fn command(value: &ChannelCommand) -> wire::Command {
     }
 }
 
-pub(super) fn activity(value: &enco_kernel::ChannelActivity) -> wire::ActivityView {
+fn activity(value: &enco_kernel::ChannelActivity) -> wire::ActivityView {
     let enco_kernel::ChannelActivity {
         elapsed_seconds,
         tools,
@@ -324,11 +324,11 @@ pub(super) fn activity(value: &enco_kernel::ChannelActivity) -> wire::ActivityVi
                      name,
                      node,
                      state,
-                     arguments,
+                     argument,
                  }| wire::ToolActivity {
                     name: name.clone(),
                     node: node.as_ref().map(ToString::to_string),
-                    arguments: arguments.clone(),
+                    argument: argument.clone(),
                     state: match state {
                         enco_kernel::ChannelToolState::Running => wire::ToolState::Running,
                         enco_kernel::ChannelToolState::Ok => wire::ToolState::Ok,

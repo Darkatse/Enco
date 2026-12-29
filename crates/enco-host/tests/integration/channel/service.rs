@@ -18,6 +18,8 @@ struct State {
     let_go: usize,
     /// Every request, in order: the node that sent it, and the text when it was to be shown.
     requests: Vec<(&'static str, Option<String>)>,
+    /// How often it was told to show that the Agent is working.
+    signs: usize,
     /// The nodes it does not answer.
     unreachable: BTreeSet<&'static str>,
     /// The nodes it tells which account they have, and answers nothing else.
@@ -44,6 +46,8 @@ enum What {
     GoBackTo(usize),
     /// Which Session the node that reads it is to take over.
     TakeOver(String),
+    /// The work going on in the conversation is to stop.
+    Cancel,
     /// The conversation is a group, which everyone in it may ask from then on.
     OpenToEveryone,
     /// Another member of the group asks something there.
@@ -95,6 +99,11 @@ impl Service {
         self.took("chat", What::TakeOver(name.into()));
     }
 
+    /// Have the owner stop the work going on in the conversation.
+    pub fn cancel(&self) {
+        self.took("chat", What::Cancel);
+    }
+
     /// Have the owner let everyone in `group` ask.
     pub fn open_to_everyone(&self, group: &'static str) {
         self.took(group, What::OpenToEveryone);
@@ -118,6 +127,11 @@ impl Service {
     /// How many requests nodes have sent it.
     pub fn requests(&self) -> usize {
         self.0.borrow().requests.len()
+    }
+
+    /// How often nodes had it show that the Agent is working.
+    pub fn signs(&self) -> usize {
+        self.0.borrow().signs
     }
 
     /// Whether it still has something that no node read on after.
@@ -322,6 +336,7 @@ impl Adapter for Speaking {
                     What::Select(name) => (Action::SelectSession(name), None),
                     What::GoBackTo(number) => (Action::Backtrack, Some(number.to_string())),
                     What::TakeOver(name) => (Action::Takeover(Some(name)), None),
+                    What::Cancel => (Action::Cancel, None),
                     What::OpenToEveryone => (Action::Everyone(Some(true)), None),
                 };
                 let mut update = update(u32::try_from(at).unwrap(), action);
@@ -412,13 +427,13 @@ impl Adapter for Speaking {
     async fn activity(
         &self,
         _: &str,
-        _: bool,
         _: Option<&str>,
         _: &ChannelActivityUpdate,
     ) -> Result<Option<ChannelSent>, ChannelCallError> {
         Ok(None)
     }
-    async fn presence(&self, _: &str, _: &ChannelActivity) -> Result<(), ChannelCallError> {
+    async fn presence(&self, _: &str) -> Result<(), ChannelCallError> {
+        self.bot.service.0.send_modify(|state| state.signs += 1);
         Ok(())
     }
     async fn open_conversation(

@@ -97,11 +97,11 @@ async fn request(stream: TcpStream, requests: mpsc::UnboundedSender<Request>) {
     };
     let automatic = if path.ends_with("/getMe") {
         Some(serde_json::json!({"ok": true, "result": {"id": 42, "username": "FixtureBot"}}))
-    } else if path.ends_with("/sendMessage") {
+    } else if path.ends_with("/sendRichMessage") && body["disable_notification"] == true {
+        // A card, which is sent silently; a reply is left to the test.
         Some(serde_json::json!({"ok": true, "result": {"message_id": 900}}))
     } else if path.ends_with("/setMyCommands")
         || path.ends_with("/sendChatAction")
-        || path.ends_with("/sendMessageDraft")
         || path.ends_with("/editMessageText")
         || path.ends_with("/deleteMessage")
     {

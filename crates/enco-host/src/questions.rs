@@ -1,7 +1,7 @@
 //! What the other nodes ask this node's host about Sessions, and what it answers.
 //!
-//! They ask whether it can hold a tree that another node holds, for it to introduce itself, and for
-//! it to run a call.
+//! They ask whether it can hold a tree that another node holds, for it to introduce itself, for it
+//! to run a call, and for it to cancel the Run of a Session it holds.
 use crate::{
     following::Following,
     link::Incoming,
@@ -37,6 +37,12 @@ pub fn answer_questions(kernel: Arc<Kernel>, store: &FullNodeStore) -> Following
                 }
                 HostQuestion::Introduction => asked.answer(encoded(&kernel.introduction())),
                 HostQuestion::Call(call) => run(kernel, call, asked, stop).await,
+                HostQuestion::Cancel(session) => {
+                    let answer = kernel.serve_cancel(session).await;
+                    if let Some(answer) = answer.transpose() {
+                        give(asked, answer.map(|answer| encoded(&answer)));
+                    }
+                }
             }
         }
     })

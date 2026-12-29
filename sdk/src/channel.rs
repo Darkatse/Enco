@@ -267,33 +267,43 @@ pub fn child_title(session: &[String], max_chars: usize) -> String {
 }
 
 impl ActivityView {
-    /// The activity card's text: `Working` and the elapsed `m:ss`, then a line per tool.
-    ///
-    /// Each tool line is a mark, the tool's name, ` on ` and the node when another runs it and,
-    /// after ` · `, its arguments when it has any; the marks are `…` running, `✓` ok, `✗` failed
-    /// and `?` unknown.
+    /// The activity card's heading: `Working` and the elapsed `m:ss`.
+    pub fn heading(&self) -> String {
+        let (minutes, seconds) = (self.elapsed_seconds / 60, self.elapsed_seconds % 60);
+        format!("Working {minutes}:{seconds:02}")
+    }
+
+    /// The activity card as plain text: its heading, then a line per tool with its mark, its label
+    /// and, after ` · `, its argument when it has one.
     pub fn text(&self) -> String {
-        let mut text = format!(
-            "Working {}:{:02}",
-            self.elapsed_seconds / 60,
-            self.elapsed_seconds % 60
-        );
+        let mut text = self.heading();
         for tool in &self.tools {
-            let mark = match tool.state {
-                ToolState::Running => "…",
-                ToolState::Ok => "✓",
-                ToolState::Failed => "✗",
-                ToolState::Unknown => "?",
-            };
-            text.push_str(&format!("\n{mark} {}", tool.name));
-            if let Some(node) = &tool.node {
-                text.push_str(&format!(" on {node}"));
-            }
-            if !tool.arguments.is_empty() {
-                text.push_str(&format!(" · {}", tool.arguments));
+            text.push_str(&format!("\n{} {}", tool.mark(), tool.label()));
+            if !tool.argument.is_empty() {
+                text.push_str(&format!(" · {}", tool.argument));
             }
         }
         text
+    }
+}
+
+impl ToolActivity {
+    /// The mark of where the call stands: `▸` running, `✓` ok, `✗` failed or `?` unknown.
+    pub fn mark(&self) -> &'static str {
+        match self.state {
+            ToolState::Running => "▸",
+            ToolState::Ok => "✓",
+            ToolState::Failed => "✗",
+            ToolState::Unknown => "?",
+        }
+    }
+
+    /// The tool's name, followed by ` on ` and the node when another runs it.
+    pub fn label(&self) -> String {
+        match &self.node {
+            Some(node) => format!("{} on {node}", self.name),
+            None => self.name.clone(),
+        }
     }
 }
 

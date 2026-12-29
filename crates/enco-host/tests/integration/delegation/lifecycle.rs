@@ -171,7 +171,10 @@ async fn cancelling_a_parent_run_does_not_cancel_its_child() {
         .respond(calls(vec![send("research", "task", Some("worker"))]));
     let child_prompt = h.next("worker").await;
     let parent_prompt = h.next("fixture").await;
-    assert!(h.kernel.cancel(parent).await.unwrap());
+    assert_eq!(
+        h.kernel.cancel(parent).await.unwrap(),
+        Cancellation::Requested
+    );
     assert!(matches!(
         finish(&mut rx).await.last().unwrap().body,
         EntryBody::RunEnded {

@@ -18,19 +18,21 @@ async fn the_status_of_a_session_elsewhere_says_where_it_is() {
     let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     let (text, _) = command(&mut h, update(1, Action::Status)).await;
-    let lines: Vec<_> = text.lines().take(2).collect();
+    let lines: Vec<_> = text.lines().take(4).collect();
     assert_eq!(
         lines,
         [
-            "main · profile default · on `second`",
-            "Context: no requests in this conversation yet"
+            "**`main`** · profile `default`",
+            "",
+            "- **State:** on `second`",
+            "- **Context:** no requests in this conversation yet"
         ]
     );
     mesh.part(here, there, Apart::Dialing { failed: None });
     let (text, _) = command(&mut h, update(2, Action::Status)).await;
     assert_eq!(
-        text.lines().next().unwrap(),
-        "main · profile default · on `second`, not connected; nothing of it is here yet"
+        text.lines().nth(2).unwrap(),
+        "- **State:** on `second`, not connected; nothing of it is here yet"
     );
     channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
@@ -69,7 +71,7 @@ async fn a_message_for_a_session_elsewhere_is_answered_here_or_said_to_wait() {
     let (text, _) = command(&mut h, update(4, Action::Compact)).await;
     assert_eq!(
         text,
-        format!("The conversation will be compacted when the next Run starts.\n{waits}")
+        format!("The conversation will be compacted when the next Run starts.\n\n{waits}")
     );
     for (from, to) in [(here, there), (there, here)] {
         mesh.mend(from, to);

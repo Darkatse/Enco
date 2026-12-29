@@ -13,6 +13,7 @@ mod overflow;
 mod quotes;
 mod roam;
 mod status;
+mod stopped;
 
 use bindings::exports::enco::plugin::{composer, lifecycle};
 use enco_sdk::types::Failure;

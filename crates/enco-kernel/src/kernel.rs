@@ -7,7 +7,7 @@ mod serving;
 mod succession;
 mod takeover;
 pub use input::RoamRequested;
-pub use lifecycle::{ConversationRoot, Halted};
+pub use lifecycle::{Cancellation, ConversationRoot, Halted};
 pub use overview::{
     ContextUsage, LastRequest, NoReplyModel, ReplyModel, RunOverview, RunState, SessionOverview,
 };
@@ -301,20 +301,6 @@ impl Kernel {
     /// The Sessions whose Log gets entries from now on, for whoever reads the Logs of several.
     pub fn log_changes(&self) -> SessionChanges {
         self.deps.store.log_changes()
-    }
-
-    /// Signal the Run a Session is executing now, whose actor settles its work before it ends;
-    /// returns whether there was one.
-    ///
-    /// Fails with `SessionStopped` when a failure stopped the Session, and with `HeldElsewhere`
-    /// when another node holds it.
-    pub async fn cancel(&self, session: SessionId) -> Result<bool, KernelError> {
-        self.ensure_held(session, HolderOnly::CancelRun).await?;
-        let Some(actor) = self.deps.trees.actor(session) else {
-            return Ok(false);
-        };
-        actor.ensure_serving()?;
-        Ok(actor.cancel_run())
     }
 
     /// Change the policy observed at the next Round boundary.

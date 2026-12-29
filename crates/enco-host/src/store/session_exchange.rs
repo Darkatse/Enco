@@ -1,7 +1,7 @@
 //! What this node and the other full nodes say to one another about Sessions.
 //!
 //! They ask what follows their copies of trees and of channel connections, hand over inputs, have
-//! each other run calls, and ask one that holds a channel account to let go of it.
+//! each other run calls and cancel Runs, and ask one that holds a channel account to let go of it.
 //!
 //! `SessionExchange` takes the questions about Sessions from the store's [`Exchange`], which knows
 //! nothing of them. What the store knows it answers itself; a question about more than that goes to
@@ -26,8 +26,8 @@ use crate::{
     link::{Incoming, Unreached},
 };
 pub(super) use connections::{BroughtInput, CommitWithInput, ConnectionNext};
-use enco_core::{ChannelAccount, NodeId};
-use enco_kernel::{RemoteCall, StoreError};
+use enco_core::{ChannelAccount, NodeId, SessionId};
+use enco_kernel::RemoteCall;
 pub(crate) use hold::{HoldQuestion, TreeProfiles};
 pub(super) use inputs::{InputAnswer, InputsAnswer};
 use serde::de::DeserializeOwned;
@@ -58,6 +58,9 @@ pub(crate) enum HostQuestion {
     Introduction,
     /// To run a call; the answer is what the call came to, or why it did not run.
     Call(RemoteCall),
+    /// To cancel the Run of this Session, which the node holds; the answer is a
+    /// [`CancelAnswer`](enco_kernel::CancelAnswer).
+    Cancel(SessionId),
 }
 
 impl SessionExchange {
@@ -112,6 +115,11 @@ impl SessionExchange {
                     self.host.hand(HostQuestion::Call(call), incoming);
                 }
             }
+            Kind::Cancel => {
+                if let Some(session) = read(body) {
+                    self.host.hand(HostQuestion::Cancel(session), incoming);
+                }
+            }
             Kind::Release => {
                 if let Some(account) = read(body) {
                     self.channels.hand(account, incoming);
@@ -153,9 +161,9 @@ impl FullNodeStore {
     }
 }
 
-/// What a question comes to when `error` keeps this node from asking it, or from reading the
-/// answer: no answer.
-fn unanswered(error: StoreError) -> Unreached {
+/// What a question comes to when `error` keeps this node from asking it, or from having or reading
+/// the answer: no answer.
+fn unanswered(error: impl std::fmt::Display) -> Unreached {
     Unreached::Unanswered {
         reason: error.to_string(),
     }

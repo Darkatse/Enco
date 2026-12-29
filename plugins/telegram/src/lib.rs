@@ -11,10 +11,7 @@ use channel::{
     Arrival, Command, Fault, FetchStep, HttpRequest, HttpResponse, Identity, Outgoing, ReadStep,
     Reading,
 };
-use enco_sdk::{
-    channel::{ActivityUpdate, ActivityView},
-    types::Failure,
-};
+use enco_sdk::{channel::ActivityUpdate, types::Failure};
 use limits::{POLL_SECONDS, POLL_TIMEOUT_MS, READ_TIMEOUT_MS, SEND_TIMEOUT_MS};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -119,7 +116,7 @@ impl channel::Guest for Plugin {
         let offset = incoming::offset(state.as_deref())?;
         Ok(ReadStep::Request(request(
             "getUpdates",
-            json!({"offset": offset, "timeout": POLL_SECONDS, "allowed_updates": ["message", "callback_query", "stopped_message_generation"]}),
+            json!({"offset": offset, "timeout": POLL_SECONDS, "allowed_updates": ["message", "callback_query"]}),
             POLL_TIMEOUT_MS,
         )))
     }
@@ -198,6 +195,8 @@ impl channel::Guest for Plugin {
     }
 
     fn respond(handle: String, text: Option<String>) -> Result<Option<HttpRequest>, Fault> {
+        // A button is answered in a popup of plain text, where code marks would show as they are.
+        let text = text.map(|text| text.replace('`', ""));
         Ok(Some(request(
             "answerCallbackQuery",
             json!({"callback_query_id": handle, "text": text}),
@@ -207,15 +206,14 @@ impl channel::Guest for Plugin {
 
     fn activity(
         conversation: String,
-        replies_here: bool,
         shown: Option<String>,
         update: ActivityUpdate,
     ) -> Option<HttpRequest> {
-        activity::activity(conversation, replies_here, shown, update)
+        activity::activity(conversation, shown, update)
     }
 
-    fn presence(conversation: String, view: ActivityView) -> Option<HttpRequest> {
-        activity::presence(conversation, view)
+    fn presence(conversation: String) -> Option<HttpRequest> {
+        Some(activity::presence(conversation))
     }
 
     fn open_conversation(beside: String, session: Vec<String>) -> Option<HttpRequest> {

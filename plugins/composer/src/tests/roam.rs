@@ -64,17 +64,43 @@ fn the_note_on_a_change_of_node_says_who_decided_and_where_the_history_happened(
     assert!(!unnamed.contains('`'), "{unnamed}");
 }
 
+/// Work that a takeover cut off here may have been finished where it was done. What the next input is
+/// told does not call the history above all of it, as it does of work that was only interrupted.
+#[test]
+fn work_that_was_taken_over_is_known_only_as_far_as_it_arrived() {
+    let told = |facts: Vec<TranscriptFact>| {
+        let mut input = input();
+        input.transcript.run_ends = vec![RunEnded {
+            pos: pos(1),
+            end: RunEnd::Interrupted,
+        }];
+        let facts = (2..).zip(facts).map(|(seq, fact)| recorded(seq, fact));
+        input.transcript.items = facts.collect();
+        input
+            .transcript
+            .items
+            .push(incoming(9, "2026-10-02T14:00:00Z", "How far is it?"));
+        text(&reply(&input))
+    };
+    let all_of_it = "The tool results above show what you did";
+    assert!(told(vec![]).contains(all_of_it));
+    assert!(told(vec![went(None)]).contains(all_of_it));
+    let taken_over = told(vec![taken_over(false, None)]);
+    assert!(!taken_over.contains(all_of_it), "{taken_over}");
+    assert!(taken_over.contains("may have gone on elsewhere after the tool results above"));
+}
+
 /// The note on a takeover says where the history may lack something, and whether that comes yet.
 #[test]
 fn the_note_on_a_takeover_says_what_may_be_missing_and_whether_it_comes() {
     assert_eq!(
         note("main", taken_over(false, None)),
-        "`mac` could not be reached, so the owner had you carry on here, on `vps`, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, you will be told what. Files that are only on `mac` are out of reach until then."
+        "`mac` could not be reached, so the owner had you carry on here, on `vps`, from the last thing that had arrived. You may have done more on `mac` after this point, so what looks unfinished here may be finished there; if it comes back, you will be told what. Files that are only on `mac` are out of reach until then."
     );
     let since = Some("2026-10-02T14:32:10-04:00");
     assert_eq!(
         note("main", taken_over(false, since)),
-        "`mac` lost contact with your Space at 2026-10-02 14:32, so you carry on here, on `vps`, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, you will be told what. Files that are only on `mac` are out of reach until then."
+        "`mac` lost contact with your Space at 2026-10-02 14:32, so you carry on here, on `vps`, from the last thing that had arrived. You may have done more on `mac` after this point, so what looks unfinished here may be finished there; if it comes back, you will be told what. Files that are only on `mac` are out of reach until then."
     );
     let gone = "You may have done more on `mac` after this point; what that was will not arrive, and neither will files that are only there.";
     assert_eq!(
@@ -91,11 +117,11 @@ fn the_note_on_a_takeover_says_what_may_be_missing_and_whether_it_comes() {
     );
     assert_eq!(
         note("main/research", taken_over(false, None)),
-        "`mac` could not be reached, so the owner had `main` carry on here, on `vps`, and you with it, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, `main` will be told what. Files that are only on `mac` are out of reach until then."
+        "`mac` could not be reached, so the owner had `main` carry on here, on `vps`, and you with it, from the last thing that had arrived. You may have done more on `mac` after this point, so what looks unfinished here may be finished there; if it comes back, `main` will be told what. Files that are only on `mac` are out of reach until then."
     );
     assert_eq!(
         note("main/research", taken_over(false, since)),
-        "`mac` lost contact with your Space at 2026-10-02 14:32, so `main` carries on here, on `vps`, and you with it, from the last thing that had arrived. You may have done more on `mac` after this point; if it comes back, `main` will be told what. Files that are only on `mac` are out of reach until then."
+        "`mac` lost contact with your Space at 2026-10-02 14:32, so `main` carries on here, on `vps`, and you with it, from the last thing that had arrived. You may have done more on `mac` after this point, so what looks unfinished here may be finished there; if it comes back, `main` will be told what. Files that are only on `mac` are out of reach until then."
     );
     let unnamed = TranscriptFact::HolderChanged(HolderChange::Takeover(None));
     let unnamed = note("main", unnamed);
@@ -126,6 +152,8 @@ fn the_rest_of_the_work_done_elsewhere_is_introduced_as_its_own() {
     let with_children = told(Some("mac"), true);
     assert!(with_children.contains("the rest of what you and your child Sessions did on `mac`"));
     assert!(with_children.contains("It is your own work and theirs,"));
+    // It hears that the node is back for good only later, and would take it to be away till then.
+    assert!(alone.contains("`mac` was back in contact when it sent this"));
     assert!(told(None, false).contains("on the machine you were on before"));
 }
 

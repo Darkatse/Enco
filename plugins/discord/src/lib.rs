@@ -10,10 +10,7 @@ use channel::{
     Arrival, Command, Fault, FetchStep, HttpRequest, HttpResponse, Identity, Outgoing, ReadStep,
     Reading,
 };
-use enco_sdk::{
-    channel::{ActivityUpdate, ActivityView},
-    types::Failure,
-};
+use enco_sdk::{channel::ActivityUpdate, types::Failure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -192,14 +189,13 @@ impl channel::Guest for Plugin {
 
     fn activity(
         conversation: String,
-        _replies_here: bool,
         shown: Option<String>,
         update: ActivityUpdate,
     ) -> Option<HttpRequest> {
         outgoing::activity(conversation, shown, update)
     }
 
-    fn presence(conversation: String, _view: ActivityView) -> Option<HttpRequest> {
+    fn presence(conversation: String) -> Option<HttpRequest> {
         Some(wire::request(
             "POST",
             format!("/channels/{}/typing", wire::path(&conversation)),

@@ -209,7 +209,7 @@ impl Connection {
             Action::SelectSession(name) => match answered(self.kernel.open_session(&name).await)? {
                 Ok(session) => {
                     state.routes.insert(asked.conversation, session.id);
-                    format!("Switched to {}.", session.name)
+                    format!("Switched to {}.", code(&session.name))
                 }
                 Err(receipt) => receipt,
             },
@@ -273,7 +273,7 @@ impl Connection {
         };
         // The owner learns where a conversation whose Session was archived goes now.
         let rerouted = self.rerouted(routed.archived, session).await?;
-        Ok(conversation::lines([rerouted, waiting]))
+        Ok(conversation::receipt_of([rerouted, waiting]))
     }
 
     /// The name of the root that `conversation` creates: its own name as one segment, or else the

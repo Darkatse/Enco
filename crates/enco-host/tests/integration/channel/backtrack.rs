@@ -122,7 +122,7 @@ async fn a_backtrack_without_a_recorded_message_in_the_current_session_is_refuse
         refusals,
         [
             "Send this as a reply to the message to go back to.",
-            "That message is in Session main; switch to it first.",
+            "That message is in `main`; switch to it first.",
             "That message is not part of any conversation.",
         ]
     );
@@ -161,8 +161,8 @@ async fn a_message_of_an_archived_session_is_said_to_be_there() {
     let (receipt, _) = conversation::command(&mut h, backtrack(3, Some(first))).await;
     assert_eq!(
         receipt,
-        "Session work is archived; this conversation now goes to Session main.\nThat \
-         message is in Session work, which is archived."
+        "`work` is archived; this conversation now goes to `main`.\n\nThat message is in `work`, which \
+         is archived."
     );
     channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();

@@ -333,7 +333,10 @@ async fn failed_or_cancelled_child_runs_report_their_outcome_to_the_parent() {
         finish(&mut rx).await;
         let child = h.child("main/research").await;
         if cancel {
-            assert!(h.kernel.cancel(child.id).await.unwrap());
+            assert_eq!(
+                h.kernel.cancel(child.id).await.unwrap(),
+                Cancellation::Requested
+            );
         } else {
             worker.respond(Err(Failure {
                 code: "provider.failed".into(),

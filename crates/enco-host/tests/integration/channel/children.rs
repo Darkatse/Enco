@@ -48,9 +48,9 @@ async fn begin(s: &mut Delegation, settings: ConnectionSettings) -> (Channel, Pr
         .unwrap();
     receive(&mut s.host.polling).await;
     let parent = receive(&mut s.parent).await;
-    let draft = receive(&mut s.host.activity).await;
-    assert!(draft.replies_here);
-    draft.result.send(Ok(None)).unwrap();
+    let card = receive(&mut s.host.activity).await;
+    assert_eq!(card.target, "chat");
+    card.result.send(Ok(None)).unwrap();
     assert_eq!(receive(&mut s.host.presence).await, "chat");
     parent.respond(delegation("research"));
     let child = receive(&mut s.child).await;
@@ -64,7 +64,6 @@ async fn opened(s: &mut Delegation) {
     opened.result.send(Ok(Some("child-topic".into()))).unwrap();
     let card = receive(&mut s.host.activity).await;
     assert_eq!(card.target, "child-topic");
-    assert!(!card.replies_here);
     assert!(matches!(card.update, ChannelActivityUpdate::View(_)));
     card.result.send(Ok(Some("child-card".into()))).unwrap();
 }
@@ -78,7 +77,6 @@ async fn child_views_leave_epilogues_the_owner_reuses_the_topic_and_archive_clos
     child.respond(reply("\n  found three papers  \nsecond line"));
     let epilogue = receive(&mut s.host.activity).await;
     assert_eq!(epilogue.target, "child-topic");
-    assert!(!epilogue.replies_here);
     assert_eq!(epilogue.shown.as_deref(), Some("child-card"));
     let ChannelActivityUpdate::Epilogue(view) = &epilogue.update else {
         panic!("epilogue expected")
@@ -100,10 +98,9 @@ async fn child_views_leave_epilogues_the_owner_reuses_the_topic_and_archive_clos
     receive(&mut s.host.polling).await;
     assert!(s.host.naming.try_recv().is_err());
     let owner = receive(&mut s.child).await;
-    let draft = receive(&mut s.host.activity).await;
-    assert_eq!(draft.target, "child-topic");
-    assert!(draft.replies_here);
-    draft.result.send(Ok(None)).unwrap();
+    let card = receive(&mut s.host.activity).await;
+    assert_eq!(card.target, "child-topic");
+    card.result.send(Ok(None)).unwrap();
     assert_eq!(receive(&mut s.host.presence).await, "child-topic");
     owner.respond(reply("owner answer"));
     let answer = receive(&mut s.host.sending).await;
@@ -114,7 +111,6 @@ async fn child_views_leave_epilogues_the_owner_reuses_the_topic_and_archive_clos
     let _parent = receive(&mut s.parent).await;
     let background = receive(&mut s.host.activity).await;
     assert_eq!(background.target, "child-topic");
-    assert!(!background.replies_here);
     background
         .result
         .send(Ok(Some("second-card".into())))
@@ -157,7 +153,6 @@ async fn retry_after_preserves_conversation_creation_and_fast_run_epilogue_until
     epilogue.result.send(Err(limited())).unwrap();
     tokio::time::advance(Duration::from_secs(9)).await;
     let epilogue = receive(&mut s.host.activity).await;
-    assert!(!epilogue.replies_here);
     assert!(matches!(
         epilogue.update,
         ChannelActivityUpdate::Epilogue(_)
@@ -316,9 +311,9 @@ async fn restart_with_children_disabled_keeps_the_existing_card_epilogue_and_rou
     receive(&mut s.host.polling).await;
     let prompt = receive(&mut s.child).await;
     assert!(prompt.contains("still yours"));
-    let draft = receive(&mut s.host.activity).await;
-    assert_eq!(draft.target, "child-topic");
-    draft.result.send(Ok(None)).unwrap();
+    let card = receive(&mut s.host.activity).await;
+    assert_eq!(card.target, "child-topic");
+    card.result.send(Ok(None)).unwrap();
     prompt.respond(reply("answered here"));
     let answer = receive(&mut s.host.sending).await;
     assert_eq!(answer.target, "child-topic");
@@ -394,7 +389,6 @@ async fn descendants_open_beside_their_parents_display_conversation() {
     open.result.send(Ok(Some("nested-topic".into()))).unwrap();
     let card = receive(&mut s.host.activity).await;
     assert_eq!(card.target, "nested-topic");
-    assert!(!card.replies_here);
     card.result.send(Ok(Some("nested-card".into()))).unwrap();
     channel.shutdown().await.unwrap();
     s.host.kernel.shutdown().await.unwrap();
@@ -476,9 +470,9 @@ async fn archival_close_retries_known_refusal_then_forgets_binding_even_when_clo
     s.host.updates.send(vec![input]).await.unwrap();
     receive(&mut s.host.polling).await;
     let root = receive(&mut s.parent).await;
-    let draft = receive(&mut s.host.activity).await;
-    assert!(draft.replies_here);
-    draft.result.send(Ok(None)).unwrap();
+    let card = receive(&mut s.host.activity).await;
+    assert_eq!(card.target, "child-topic");
+    card.result.send(Ok(None)).unwrap();
     root.respond(reply("fresh reply"));
     let answer = receive(&mut s.host.sending).await;
     assert_eq!(answer.target, "child-topic");
@@ -631,13 +625,12 @@ async fn the_owner_speaking_during_a_run_removes_its_background_card_before_show
     let remove = receive(&mut s.host.activity).await;
     assert_eq!(remove.target, "child-topic");
     assert_eq!(remove.shown.as_deref(), Some("child-card"));
-    assert!(!remove.replies_here);
     assert!(matches!(remove.update, ChannelActivityUpdate::Remove));
     remove.result.send(Ok(None)).unwrap();
-    let draft = receive(&mut s.host.activity).await;
-    assert!(draft.replies_here);
-    assert!(draft.shown.is_none());
-    draft.result.send(Ok(None)).unwrap();
+    let card = receive(&mut s.host.activity).await;
+    assert_eq!(card.target, "child-topic");
+    assert!(card.shown.is_none());
+    card.result.send(Ok(None)).unwrap();
     assert_eq!(receive(&mut s.host.presence).await, "child-topic");
     let child_id = s
         .host

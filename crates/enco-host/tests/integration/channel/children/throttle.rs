@@ -29,7 +29,6 @@ async fn presences_and_refreshes_share_each_tick_and_every_epilogue_survives_rat
         targets.insert(target.clone());
         open.result.send(Ok(Some(target))).unwrap();
         let card = receive(&mut s.host.activity).await;
-        assert!(!card.replies_here);
         card.result
             .send(Ok(Some(format!("{}-card", card.target))))
             .unwrap();

@@ -599,7 +599,10 @@ async fn a_cancelled_call_is_stopped_where_it_runs() {
     let asked = introduced(&mut first, "second", "run it").await;
     asked.respond(calls(vec![run.clone()]));
     let running = Command::started(&place).await;
-    assert!(first.node.kernel.cancel(main.id).await.unwrap());
+    assert_eq!(
+        first.node.kernel.cancel(main.id).await.unwrap(),
+        Cancellation::Requested
+    );
     running.ended().await;
     first.until_logged(main.id, settles(&run)).await;
     let log = first.log(main.id).await;

@@ -40,7 +40,7 @@ impl Connection {
                 Ok(conversation::commanded(submitted, notice, receipt))
             }
             Err(refusal) => {
-                let receipt = conversation::with_notice(notice, &refusal);
+                let receipt = conversation::with_notice(notice, refusal);
                 self.receipt(state, asked.key, receipt).await
             }
         }
@@ -93,8 +93,8 @@ impl Connection {
             name, archived_at, ..
         } = self.kernel.session(session).await?;
         Ok(Err(match archived_at {
-            Some(_) => format!("That message is in Session {name}, which is archived."),
-            None => format!("That message is in Session {name}; switch to it first."),
+            Some(_) => format!("That message is in {}, which is archived.", code(&name)),
+            None => format!("That message is in {}; switch to it first.", code(&name)),
         }))
     }
 }

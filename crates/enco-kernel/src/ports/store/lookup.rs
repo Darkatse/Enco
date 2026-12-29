@@ -161,15 +161,21 @@ pub enum SessionLookupError {
     /// When another node holds the tree, the child may exist and have yet to reach this node.
     #[error("this node knows of no child Session {0}; only its parent can create it")]
     ChildNotFound(SessionName),
-    /// Another node holds the Session, and what was asked is done only where it is held.
-    #[error("session {session} is on {holder}: {}", .asked.instead(.holder))]
-    HeldElsewhere {
-        /// The Session's name.
-        session: SessionName,
+    /// The child was to be archived, and another node holds it: only there is a child archived, for
+    /// the holder of its parent gave out its name.
+    #[error(
+        "session {child} is on {holder}: {}",
+        if .holder.removed {
+            "take its root over on the node where it is to go on, or archive the root"
+        } else {
+            "archive it there"
+        }
+    )]
+    ChildHeldElsewhere {
+        /// The child's name.
+        child: SessionName,
         /// The node that holds it.
         holder: Holder,
-        /// What was asked.
-        asked: HolderOnly,
     },
     /// The Session is a child, which goes where its root goes, and what was asked moves a whole
     /// tree.
@@ -203,31 +209,6 @@ pub enum SessionLookupError {
         /// The node that holds it now.
         holder: Holder,
     },
-}
-
-/// What only the node that holds a Session does with it.
-///
-/// Everything else the owner asks of a Session is an input, which any node accepts and hands to the
-/// holder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HolderOnly {
-    /// Cancelling the Run going now: where there is one, only its actor knows.
-    CancelRun,
-    /// Archiving a child, whose name the holder of its parent gave out.
-    ArchiveChild,
-}
-
-impl HolderOnly {
-    /// What the owner can do about a Session `holder` has.
-    fn instead(self, holder: &Holder) -> &'static str {
-        match self {
-            _ if holder.removed => {
-                "take its root over on the node where it is to go on, or archive the root"
-            }
-            Self::CancelRun => "cancel its Run there, or halt it from here",
-            Self::ArchiveChild => "archive it there",
-        }
-    }
 }
 
 /// What the owner asks of a root alone, for its whole tree.

@@ -22,7 +22,7 @@ async fn status_shows_running_halted_and_safe_mode_without_requesting_the_model(
     receive(&mut h.polling).await;
     gate.entered.notified().await;
     let (status, _) = command(&mut h, update(2, Action::Status)).await;
-    assert!(status.contains("Running since ") && status.contains(", Round 1"));
+    assert!(status.contains("**State:** running since ") && status.contains(", Round 1"));
     assert!(provider.requests.lock().unwrap().is_empty());
     let session = h.kernel.open_session("main").await.unwrap();
     h.kernel.halt(session.id).await.unwrap();
@@ -30,10 +30,10 @@ async fn status_shows_running_halted_and_safe_mode_without_requesting_the_model(
     assert_eq!(ended.text, "Run halted.");
     ended.result.send(Ok(())).unwrap();
     let (status, _) = command(&mut h, update(3, Action::Status)).await;
-    assert!(status.contains("Halted by the owner"));
+    assert!(status.contains("**State:** halted by the owner"));
     h.store.set_safe_mode(true).await.unwrap();
     let (status, _) = command(&mut h, update(4, Action::Status)).await;
-    assert!(status.contains("Safe mode is on; run enco status for details."));
+    assert!(status.contains("\n\nSafe mode is on; run `enco status` for details."));
     channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
 }
@@ -66,8 +66,8 @@ async fn a_group_status_and_clear_are_limited_to_its_own_session() {
         input.input.conversation = "group".into();
         let (text, _) = command(&mut h, input).await;
         if status {
-            assert!(text.contains("profile group") && text.contains("Working directory:"));
-            assert!(!text.contains("Enco ") && !text.contains("main ·"));
+            assert!(text.contains("profile `group`") && text.contains("**Directory:**"));
+            assert!(!text.contains("Enco") && !text.contains("`main`"));
         }
     }
     channel.shutdown().await.unwrap();
@@ -127,9 +127,12 @@ async fn a_storage_failure_stops_only_the_session_and_is_visible_in_status() {
     let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     let (text, _) = command(&mut h, update(1, Action::Status)).await;
-    assert!(text.contains("Stopped after a failure:") && text.contains("storage unavailable"));
+    assert!(
+        text.contains("**State:** stopped after a failure:")
+            && text.contains("storage unavailable")
+    );
     assert!(text.contains(
-        "Session main stopped: storage failed: storage unavailable; run enco status for details."
+        "Session main stopped: storage failed: storage unavailable; run `enco status` for details."
     ));
     channel.shutdown().await.unwrap();
     db.execute_batch("DROP TRIGGER fail_log;").unwrap();
@@ -189,7 +192,7 @@ async fn status_reports_a_child_waiting_for_its_execution_slot() {
     .unwrap();
     command(&mut h, update(2, Action::Clear)).await;
     let (text, _) = command(&mut h, update(3, Action::Status)).await;
-    assert!(text.contains("2 children, 1 running"));
+    assert!(text.contains("**Children:** 2, 1 running"));
     let main = h.kernel.open_session("main").await.unwrap();
     assert_eq!(h.store.children(main.id).await.unwrap().len(), 2);
     command(
@@ -198,8 +201,8 @@ async fn status_reports_a_child_waiting_for_its_execution_slot() {
     )
     .await;
     let (text, _) = command(&mut h, update(5, Action::Status)).await;
-    assert!(text.starts_with("main/second ·"));
-    assert!(text.contains("Waiting its turn to run (position 1)"));
+    assert!(text.starts_with("**`main/second`** ·"));
+    assert!(text.contains("**State:** waiting its turn to run (position 1)"));
     h.kernel.halt(main.id).await.unwrap();
     drop(first);
     channel.shutdown().await.unwrap();

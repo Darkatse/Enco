@@ -213,7 +213,7 @@ impl Scene {
         let [first, third] = [&self.first, &self.third].map(|host| &host.side.node);
         mend(&self.mesh, first, third);
         self.service.select("main");
-        self.service.until_shown("Switched to main.").await;
+        self.service.until_shown("Switched to `main`.").await;
         self.exchange("welcome back", "four").await;
         self.others_know().await;
         self.service.shown()
@@ -321,7 +321,7 @@ async fn an_account_goes_on_while_its_node_is_away_and_comes_back() {
     let other = scene.first.side.open("other").await;
     scene.second.side.node.follows(&scene.first.side.node).await;
     scene.service.select("other");
-    scene.service.until_shown("Switched to other.").await;
+    scene.service.until_shown("Switched to `other`.").await;
     assert_eq!(scene.service.speakers(), ["second"]);
 
     scene.others_know().await;
@@ -343,7 +343,7 @@ async fn an_account_goes_on_while_its_node_is_away_and_comes_back() {
     scene.service.until_speaks("second").await;
     scene.exchange("welcome back", "four").await;
     assert_eq!(scene.service.speakers(), ["second", "third", "second"]);
-    let answers = ["one", "Switched to other.", "two", "three", "four"];
+    let answers = ["one", "Switched to `other`.", "two", "three", "four"];
     assert_eq!(scene.service.shown(), answers);
     scene.stop().await;
 }
@@ -355,7 +355,7 @@ async fn work_that_goes_on_elsewhere_still_owes_its_answer() {
     let mut scene = Scene::new(&listing(&["second", "third"])).await;
     scene.second.side.open("work").await;
     scene.service.select("work");
-    scene.service.until_shown("Switched to work.").await;
+    scene.service.until_shown("Switched to `work`.").await;
     scene.service.write("write the report");
     let _writing = scene.second.side.asked("write the report").await;
     scene.others_know().await;
@@ -370,7 +370,7 @@ async fn work_that_goes_on_elsewhere_still_owes_its_answer() {
     let refused = there.asked("nothing to say").await;
     refused.respond(reply("Here it is."));
     scene.service.until_shown("Here it is.").await;
-    let shown = ["Switched to work.", "Here it is."];
+    let shown = ["Switched to `work`.", "Here it is."];
     assert_eq!(scene.service.shown(), shown);
     scene.stop().await;
 }
@@ -623,7 +623,7 @@ async fn an_answer_that_came_meanwhile_is_shown() {
         let session = scene.first.side.open(session).await;
         assert_eq!(scene.first.heard(session.id).await, heard);
     }
-    let shown = ["one", "Switched to other.", "[other]", "", "two", "three"];
+    let shown = ["one", "Switched to `other`.", "[other]", "", "two", "three"];
     assert_eq!(scene.service.shown(), shown);
     assert_eq!(scene.service.speakers(), ["second", "third"]);
     scene.stop().await;
@@ -1085,5 +1085,45 @@ async fn one_node_serves_an_account_that_two_entries_name() {
         state,
         ChannelState::Standby { holder: Some(holder), .. } if holder.as_str() == speakers[0]
     )));
+    scene.stop().await;
+}
+
+/// The third node serves the account while the second works in the Session the conversation goes to.
+/// The owner stops that work from the conversation. While the second is out of contact no one here
+/// knows what it does, so nothing shows that it is working, and the owner who wants to stop it is
+/// told how to go on without it. It shows again as contact is back.
+#[tokio::test(start_paused = true)]
+async fn work_on_another_node_is_stopped_from_here_and_shown_while_it_is_in_sight() {
+    let mut scene = Scene::new(&listing(&["third"])).await;
+    let work = scene.second.side.open("work").await;
+    scene.third.side.node.follows(&scene.second.side.node).await;
+    scene.service.select("work");
+    scene.service.until_shown("Switched to `work`.").await;
+    scene.service.write("look into it");
+    let _looking = scene.second.side.asked("look into it").await;
+    scene.service.cancel();
+    scene.service.until_shown("Cancellation requested.").await;
+    let ended = |body: &EntryBody| matches!(body, EntryBody::RunEnded { end, .. } if *end == RunEnd::Cancelled);
+    scene.second.side.until_logged(work.id, ended).await;
+
+    scene.service.write("take your time");
+    let busy = scene.second.side.asked("take your time").await;
+    let signs = scene.service.signs();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(scene.service.signs() > signs);
+    scene.lose_second();
+    tokio::time::sleep(GONE).await;
+    let signs = scene.service.signs();
+    scene.service.cancel();
+    let goes_on = "`work` is on `second`, which is out of contact, so what it does there may go on. To have it go on here now, send `/takeover work`.";
+    scene.service.until_shown(goes_on).await;
+    tokio::time::sleep(Duration::from_mins(1)).await;
+    assert_eq!(scene.service.signs(), signs);
+
+    scene.second_is_back();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert!(scene.service.signs() > signs);
+    busy.respond(reply("done"));
+    scene.service.until_shown("done").await;
     scene.stop().await;
 }

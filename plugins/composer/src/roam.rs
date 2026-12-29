@@ -47,7 +47,7 @@ fn taken_over(
         absent_since,
     }) = takeover
     else {
-        return Ok("The machine you were on could not be reached, so you carry on here, on another one, from the last thing that had arrived. You may have done more there after this point. Paths and output above may be from another machine."
+        return Ok("The machine you were on could not be reached, so you carry on here, on another one, from the last thing that had arrived. You may have done more there after this point, so what looks unfinished here may be finished there. Paths and output above may be from another machine."
             .into());
     };
     let root = root_name(session);
@@ -73,14 +73,14 @@ fn taken_over(
         format!("`{root}`")
     };
     let missing = if *removed {
-        "what that was will not arrive, and neither will files that are only there.".into()
+        "; what that was will not arrive, and neither will files that are only there.".into()
     } else {
         format!(
-            "if it comes back, {whom} will be told what. Files that are only on `{from}` are out of reach until then."
+            ", so what looks unfinished here may be finished there; if it comes back, {whom} will be told what. Files that are only on `{from}` are out of reach until then."
         )
     };
     Ok(format!(
-        "`{from}` {why}, {carry_on} from the last thing that had arrived. You may have done more on `{from}` after this point; {missing}"
+        "`{from}` {why}, {carry_on} from the last thing that had arrived. You may have done more on `{from}` after this point{missing}"
     ))
 }
 
@@ -91,12 +91,15 @@ pub(super) fn done_elsewhere(notice: &ForkNotice, node: Option<&str>) -> String 
     } else {
         ("you", "your own work")
     };
-    let place = node.map_or_else(
-        || "the machine you were on before".into(),
-        |node| format!("`{node}`"),
-    );
+    let (place, there) = match node {
+        Some(node) => (format!("`{node}`"), format!("`{node}`")),
+        None => (
+            "the machine you were on before".into(),
+            "That machine".into(),
+        ),
+    };
     format!(
-        "The next message is the rest of what {who} did on {place}, which had not arrived when you went on elsewhere. It is {whose}, missing from the history above. Its effects may already be in place, so check before doing any of it again."
+        "The next message is the rest of what {who} did on {place}, which had not arrived when you went on elsewhere. It is {whose}, missing from the history above. Its effects may already be in place, so check before doing any of it again. {there} was back in contact when it sent this, so what is only there may be within reach again."
     )
 }
 

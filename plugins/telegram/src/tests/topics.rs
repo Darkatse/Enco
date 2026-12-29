@@ -140,46 +140,6 @@ fn group_topics_and_callback_cancellation_use_the_same_conversation_identity() -
 }
 
 #[test]
-fn stopping_a_private_draft_cancels_the_topic_and_is_requested_in_polling() -> Result<(), String> {
-    let ReadStep::Request(poll) = Plugin::read(identity()?, None).map_err(|f| f.failure.message)?
-    else {
-        return Err("poll".into());
-    };
-    assert_eq!(
-        payload(&poll)?["allowed_updates"],
-        json!(["message", "callback_query", "stopped_message_generation"])
-    );
-    let stopped = |thread: Option<i64>| {
-        let mut stopped = json!({"chat": {"id": 42, "type": "private"}, "draft_id": 1});
-        if let Some(thread) = thread {
-            stopped["message_thread_id"] = json!(thread);
-        }
-        stopped
-    };
-    let reading = updates(
-        None,
-        json!([
-            {"update_id": 30, "stopped_message_generation": stopped(Some(7))},
-            {"update_id": 31, "stopped_message_generation": stopped(Some(7))},
-            {"update_id": 32, "stopped_message_generation": stopped(None)}
-        ]),
-    )?;
-    let [first, second, chat] = &reading.messages[..] else {
-        return Err("three stops".into());
-    };
-    assert_eq!(
-        [first, second, chat].map(|m| (m.conversation.as_str(), m.realm.as_deref())),
-        [("42:7", Some("42")), ("42:7", Some("42")), ("42", None)]
-    );
-    // The draft is always the same; each stop is a message of its own.
-    assert_ne!(first.message, second.message);
-    assert!(matches!(first.action, Action::Cancel));
-    assert_eq!(first.sender.as_deref(), Some("42"));
-    assert!(first.direct && first.addressed && first.respond.is_none());
-    Ok(())
-}
-
-#[test]
 fn child_topics_open_in_private_chats_and_are_deleted_on_close() -> Result<(), String> {
     let names = vec!["main".into(), "research".into()];
     let opened = Plugin::open_conversation("42:7".into(), names.clone()).ok_or("open")?;

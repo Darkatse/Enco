@@ -89,7 +89,6 @@ fn terminal_views_leave_only_a_literal_text_component_without_cancel() -> Result
     for shown in [None, Some("8".into())] {
         let request = Plugin::activity(
             "123".into(),
-            false,
             shown.clone(),
             ActivityUpdate::Epilogue(epilogue.clone()),
         )

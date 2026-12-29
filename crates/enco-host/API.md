@@ -6617,6 +6617,19 @@ for whoever asked for it; none when it has.
 
 `owner` is as `Self::waiting` takes it.
 
+### `status::NodeOverview::cancel_unanswered`
+
+`src/status/render/overview.rs`
+
+```rust
+pub async fn cancel_unanswered(&self, session: SessionId, holder: &Holder, owner: Option<OwnerAt>) -> Result<String, KernelError>
+```
+
+That the Run of `session` may go on, for whoever asked to cancel it: `holder`, which holds
+the Session, gave no answer.
+
+`owner` is as `Self::waiting` takes it.
+
 ### `status::NodeOverview::takeover_candidates`
 
 `src/status/render/takeover.rs`

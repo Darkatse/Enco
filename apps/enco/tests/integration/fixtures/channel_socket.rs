@@ -75,8 +75,8 @@ impl channel::Guest for Fixture {
     fn answered(_response: channel::HttpResponse) -> Result<Option<String>, channel::Fault> { Ok(None) }
     fn respond(_handle: String, _text: Option<String>) -> Result<Option<channel::HttpRequest>, channel::Fault> { Ok(None) }
     fn commands(_identity: channel::Identity, _commands: Vec<channel::Command>) -> Vec<channel::HttpRequest> { Vec::new() }
-    fn activity(_conversation: String, _replies_here: bool, _shown: Option<String>, _update: enco_sdk::channel::ActivityUpdate) -> Option<channel::HttpRequest> { None }
-    fn presence(_conversation: String, _view: enco_sdk::channel::ActivityView) -> Option<channel::HttpRequest> { None }
+    fn activity(_conversation: String, _shown: Option<String>, _update: enco_sdk::channel::ActivityUpdate) -> Option<channel::HttpRequest> { None }
+    fn presence(_conversation: String) -> Option<channel::HttpRequest> { None }
     fn open_conversation(_beside: String, _session: Vec<String>) -> Option<channel::HttpRequest> { None }
     fn opened(_beside: String, _response: channel::HttpResponse) -> Result<String, channel::Fault> { unreachable!() }
     fn close_conversation(_conversation: String) -> Option<channel::HttpRequest> { None }

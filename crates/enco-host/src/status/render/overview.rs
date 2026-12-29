@@ -19,6 +19,9 @@ use enco_kernel::{
     Store, StoreError, Unavailable, why_missing,
 };
 
+/// How many characters of a commit a receipt gives; `enco status` has it whole.
+const REVISION_CHARS: usize = 12;
+
 /// Why an input accepted on this node does not reach its Session soon.
 pub struct Waiting {
     /// The node that holds the Session, this one or another.
@@ -47,16 +50,21 @@ impl OwnerAt {
 }
 
 impl NodeOverview {
-    /// The build, then one line per situation in what this node executes and in whether the control
-    /// plane takes its commands, each pointing to `enco status`.
-    pub(crate) async fn lines(&self) -> Result<Vec<String>, KernelError> {
-        let build = format!("Enco {} ({})", self.build.version, self.build.revision);
+    /// The build this node runs, with as much of its commit as tells it apart.
+    pub(crate) fn build(&self) -> String {
+        let revision: String = self.build.revision.chars().take(REVISION_CHARS).collect();
+        format!("{} ({})", self.build.version, code(&revision))
+    }
+
+    /// One sentence per situation in what this node executes and in whether the control plane takes
+    /// its commands, each pointing to `enco status`.
+    pub(crate) async fn situations(&self) -> Result<Vec<String>, KernelError> {
         let execution = self.kernel.status().await?;
         let unavailable = self.store.space().unavailable();
         let situations = execution_situations(&execution, unavailable.as_ref())
             .into_iter()
-            .map(|situation| format!("{}; run enco status for details.", line(&situation)));
-        Ok(std::iter::once(build).chain(situations).collect())
+            .map(|situation| format!("{}; run `enco status` for details.", line(&situation)));
+        Ok(situations.collect())
     }
 
     /// Where `session` is, which another node holds, in the words of the status; `absence` is how
@@ -135,6 +143,33 @@ impl NodeOverview {
         ))
     }
 
+    /// That the Run of `session` may go on, for whoever asked to cancel it: `holder`, which holds
+    /// the Session, gave no answer.
+    ///
+    /// `owner` is as [`Self::waiting`] takes it.
+    pub async fn cancel_unanswered(
+        &self,
+        session: SessionId,
+        holder: &Holder,
+        owner: Option<OwnerAt>,
+    ) -> Result<String, KernelError> {
+        let session = self.recorded(session).await?;
+        let absent = self.kernel.holder_absence(&session).await?.is_some();
+        let why = if holder.removed || absent {
+            why_absent(holder)
+        } else {
+            "which did not answer"
+        };
+        let (name, node) = (code(&session.name), code(&holder.name));
+        // From a node that is connected it comes by itself, not by a takeover.
+        let owner = owner.filter(|_| !connected(&session, &self.store.space().links()));
+        let now = owner.map(|owner| go_on_here(owner, &session));
+        Ok(format!(
+            "{name} is on {node}, {why}, so what it does there may go on.{}",
+            now.unwrap_or_default()
+        ))
+    }
+
     /// Why an input for `session`, which `holder` holds, does not reach it now; none when it does.
     ///
     /// `absence` is how the holder is absent, and `owner` as [`Self::waiting`] takes it.
@@ -149,11 +184,10 @@ impl NodeOverview {
         let here = code(&self.store.node().name);
         let on = format!("{name} is on {node}");
         if let Some(absence) = absence {
-            let root = session.name.segments().next().unwrap_or_default();
             let on = format!("{on}, {}. This waits here.", why_absent(holder));
             if let Some(obstacle) = &absence.obstacle {
                 let instead = owner.map(|_| {
-                    let take_over = code(&format!("enco takeover {root}"));
+                    let take_over = code(&format!("enco takeover {}", root_name(session)));
                     format!(" Take it over on another node with {take_over}.")
                 });
                 return Some(format!(
@@ -171,10 +205,7 @@ impl NodeOverview {
             } else {
                 format!("If {node} is not back by {until}")
             };
-            let now = owner.map(|owner| {
-                let take_over = owner.takes_over(root);
-                format!(" To have it go on here now, {take_over}.")
-            });
+            let now = owner.map(|owner| go_on_here(owner, session));
             return Some(format!(
                 "{on} {from}, {name} goes on here, on {here}, by itself.{}",
                 now.unwrap_or_default()
@@ -233,6 +264,17 @@ impl NodeOverview {
         let recorded = self.store.session(session).await?;
         recorded.ok_or(StoreError::UnknownSession(session))
     }
+}
+
+/// The name of the root that `session` goes with.
+fn root_name(session: &SessionRecord) -> &str {
+    session.name.segments().next().unwrap_or_default()
+}
+
+/// What the `owner` does to have `session` go on here at once, as a sentence that follows another.
+fn go_on_here(owner: OwnerAt, session: &SessionRecord) -> String {
+    let take_over = owner.takes_over(root_name(session));
+    format!(" To have it go on here now, {take_over}.")
 }
 
 /// Why `holder` is absent, as what follows its name.

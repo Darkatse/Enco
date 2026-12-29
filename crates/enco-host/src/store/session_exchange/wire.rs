@@ -22,16 +22,19 @@ pub(super) enum Kind {
     Call,
     /// That the node lets go of a channel account.
     Release,
+    /// That the node cancels the Run of a Session it holds.
+    Cancel,
 }
 
 impl Kind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Next,
         Self::Inputs,
         Self::Hold,
         Self::Introduction,
         Self::Call,
         Self::Release,
+        Self::Cancel,
     ];
 
     fn byte(self) -> u8 {
@@ -42,6 +45,7 @@ impl Kind {
             Self::Introduction => 3,
             Self::Call => 4,
             Self::Release => 5,
+            Self::Cancel => 6,
         }
     }
 }

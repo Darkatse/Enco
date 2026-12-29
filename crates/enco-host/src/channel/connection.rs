@@ -12,6 +12,7 @@ mod status;
 mod view_results;
 
 use super::{projection, transport, *};
+use crate::markdown::code;
 use enco_kernel::{
     ConnectionWrite, Elsewhere, Halted, Handled, Place, SessionChange, SessionStatus, StoreError,
 };
@@ -377,20 +378,28 @@ impl Connection {
         let listed: Vec<_> = sessions
             .iter()
             .filter(|status| status.session.archived_at.is_none())
-            .map(|SessionStatus { session, place, .. }| {
+            .map(|status| {
+                let SessionStatus {
+                    session,
+                    place,
+                    holder_absence,
+                } = status;
+                let name = code(&session.name);
                 let mut line = if Some(session.id) == current {
-                    format!("- **{}** (current)", session.name)
+                    format!("- **{name}** (current)")
                 } else {
-                    format!("- {}", session.name)
+                    format!("- {name}")
                 };
-                if let Place::Elsewhere(Elsewhere { holder, .. }) = place {
-                    line.push_str(&format!(" · on {holder}"));
+                if let Place::Elsewhere(elsewhere) = place {
+                    let node = &self.node_overview;
+                    let whereabouts = node.whereabouts(session, elsewhere, holder_absence.as_ref());
+                    line.push_str(&format!(" · {whereabouts}"));
                 }
                 line
             })
             .collect();
         Ok(if listed.is_empty() {
-            "No Sessions yet. Send a message to open main.".into()
+            "No Sessions yet. Send a message to open `main`.".into()
         } else {
             listed.join("\n")
         })

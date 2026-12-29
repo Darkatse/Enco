@@ -120,8 +120,7 @@ pub(super) enum Appearance {
     Shown(String),
     /// The connection goes without it here: nothing is shown and nothing will be created.
     ///
-    /// Creating it failed or its result is unknown, the protocol has no way to show it here, or
-    /// something else shows it, such as a draft.
+    /// Creating it failed or its result is unknown, or the protocol has no way to show it here.
     Forgone,
 }
 

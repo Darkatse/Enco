@@ -90,7 +90,9 @@ impl Connection {
         };
         let now = self.kernel.session(now).await?.name;
         Ok(Some(format!(
-            "Session {archived} is archived; this conversation now goes to Session {now}."
+            "{} is archived; this conversation now goes to {}.",
+            code(&archived),
+            code(&now)
         )))
     }
 
@@ -117,7 +119,8 @@ impl Connection {
             }
             None => Err(match archived {
                 Some(archived) => format!(
-                    "Session {archived} is archived; the next message here starts a new Session."
+                    "{} is archived; the next message here starts a new Session.",
+                    code(&archived)
                 ),
                 None => NO_SESSION.into(),
             }),
@@ -148,7 +151,7 @@ impl Connection {
             Err(receipt) => return self.receipt(state, asked.key, receipt).await,
         };
         if !self.kernel.can_request_compaction(session).await? {
-            let receipt = with_notice(notice, NOTHING_TO_COMPACT);
+            let receipt = with_notice(notice, NOTHING_TO_COMPACT.into());
             return self.receipt(state, asked.key, receipt).await;
         }
         let submitted = self
@@ -159,11 +162,8 @@ impl Connection {
 }
 
 /// A command's receipt after the notice that its conversation was rerouted, if it was.
-pub(super) fn with_notice(notice: Option<String>, receipt: &str) -> String {
-    match notice {
-        Some(notice) => format!("{notice}\n{receipt}"),
-        None => receipt.into(),
-    }
+pub(super) fn with_notice(notice: Option<String>, receipt: String) -> String {
+    paragraphs(notice.into_iter().chain([receipt]))
 }
 
 /// The receipt of a command a Session was given, or why the Session refused it.
@@ -176,13 +176,20 @@ pub(super) fn commanded(
     done: &str,
 ) -> Option<String> {
     match submitted {
-        Ok(waiting) => lines([notice, Some(done.into()), waiting]),
+        Ok(waiting) => receipt_of([notice, Some(done.into()), waiting]),
         Err(refusal) => Some(refusal),
     }
 }
 
-/// The parts of a receipt there are, each on a line of its own; none when there are none.
-pub(super) fn lines(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
-    let parts: Vec<_> = parts.into_iter().flatten().collect();
-    (!parts.is_empty()).then(|| parts.join("\n"))
+/// The receipt that says each of `parts` there is; none when there is none to say.
+pub(super) fn receipt_of(parts: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let receipt = paragraphs(parts.into_iter().flatten());
+    (!receipt.is_empty()).then_some(receipt)
+}
+
+/// `parts`, each a paragraph or a list of its own.
+///
+/// What a channel sends is Markdown, in which a single line break is only a space.
+pub(super) fn paragraphs(parts: impl IntoIterator<Item = String>) -> String {
+    parts.into_iter().collect::<Vec<_>>().join("\n\n")
 }

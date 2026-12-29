@@ -281,6 +281,16 @@ What the Agent is doing while a Run goes on.
 - `elapsed_seconds` — Seconds since the Run started.
 - `tools` — The Run's latest tool calls, oldest first.
 
+### `channel::ActivityView::heading`
+
+`src/channel.rs`
+
+```rust
+pub fn heading(&self) -> String
+```
+
+The activity card's heading: `Working` and the elapsed `m:ss`.
+
 ### `channel::ActivityView::text`
 
 `src/channel.rs`
@@ -289,11 +299,8 @@ What the Agent is doing while a Run goes on.
 pub fn text(&self) -> String
 ```
 
-The activity card's text: `Working` and the elapsed `m:ss`, then a line per tool.
-
-Each tool line is a mark, the tool's name, ` on ` and the node when another runs it and,
-after ` · `, its arguments when it has any; the marks are `…` running, `✓` ok, `✗` failed
-and `?` unknown.
+The activity card as plain text: its heading, then a line per tool with its mark, its label
+and, after ` · `, its argument when it has one.
 
 Implements:
 
@@ -660,7 +667,7 @@ pub struct ToolActivity {
     pub name: String,
     pub node: ::core::option::Option<String>,
     pub state: ToolState,
-    pub arguments: String,
+    pub argument: String,
 }
 ```
 
@@ -670,8 +677,30 @@ One tool call shown in an activity view.
 - `node` — The name of the other node that runs the call; absent when it runs on the node the
   Session is on.
 - `state` — Where the call stands.
-- `arguments` — The values of the call's required arguments in its schema's order, on one line the host
-  shortens; empty when it has none.
+- `argument` — The value of the first argument that the call's schema requires, which says what the call
+  is about; empty when it requires none.
+
+  It is on one line, and one that the host shortened ends in `…`.
+
+### `channel::ToolActivity::mark`
+
+`src/channel.rs`
+
+```rust
+pub fn mark(&self) -> &'static str
+```
+
+The mark of where the call stands: `▸` running, `✓` ok, `✗` failed or `?` unknown.
+
+### `channel::ToolActivity::label`
+
+`src/channel.rs`
+
+```rust
+pub fn label(&self) -> String
+```
+
+The tool's name, followed by ` on ` and the node when another runs it.
 
 Implements:
 
@@ -1945,6 +1974,9 @@ arrives as 5.
   unique among the plugin's tools.
 - `description` — What the tool does, for the model to read.
 - `input_schema` — The argument object, in the subset of JSON Schema stated above.
+
+  Put first in `required` the argument that says what a call is about, such as a path: it
+  is the one the owner sees while the call runs.
 - `effect` — What a call may change; completion adapters ignore it, and the host uses it when
   dispatching.
 
@@ -2848,8 +2880,8 @@ the host forgets its route.
 fn respond(handle: String, text: ::core::option::Option<String>) -> ::core::result::Result<::core::option::Option<HttpRequest>, Fault>
 ```
 
-The request that answers the accepted message carrying `handle`, showing `text` to its
-sender; absent when nothing more needs sending.
+The request that answers the accepted message carrying `handle`, showing `text`, which is
+Markdown, to its sender; absent when nothing more needs sending.
 
 ### `bindings::exports::enco::plugin::channel::Guest::commands`
 
@@ -2863,17 +2895,15 @@ starts.
 ### `bindings::exports::enco::plugin::channel::Guest::activity`
 
 ```rust
-fn activity(conversation: String, replies_here: bool, shown: ::core::option::Option<String>, update: ActivityUpdate) -> ::core::option::Option<HttpRequest>
+fn activity(conversation: String, shown: ::core::option::Option<String>, update: ActivityUpdate) -> ::core::option::Option<HttpRequest>
 ```
 
 Creates, refreshes, rewrites or removes a Run's view; absent when nothing needs sending,
 and for a new view when the protocol shows none.
 
-`replies-here` says whether the Run's replies go to `conversation`; otherwise the view is
-only for display there. Where they go, create no view when `presence` already shows it.
-
 A view is not a message for the reader's attention: where the protocol allows, create it
-without a notification.
+without a notification. It must leave the reader free to write in the conversation while it
+shows, for that is how they add to the work.
 
 The host reads each response with `answered`. When it creates a live view (`view` without
 `shown`), it keeps the message ID `answered` gives as `shown`, and without one the Run
@@ -2882,11 +2912,11 @@ shows no view there; an epilogue ends the view, so its ID is not kept.
 ### `bindings::exports::enco::plugin::channel::Guest::presence`
 
 ```rust
-fn presence(conversation: String, view: ActivityView) -> ::core::option::Option<HttpRequest>
+fn presence(conversation: String) -> ::core::option::Option<HttpRequest>
 ```
 
-A passing sign in `conversation` that the Agent is working, such as typing or an expiring
-draft of `view`; absent when the protocol has none.
+A passing sign in `conversation` that the Agent is working, such as typing; absent when the
+protocol has none, or only one that keeps the reader from writing.
 
 The host sends it only where the Run's replies go, when the Run starts and at each refresh
 until it ends, keeps nothing of it, and reads its response with `answered`.

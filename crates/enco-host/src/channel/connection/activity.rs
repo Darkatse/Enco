@@ -4,7 +4,7 @@
 //! first. Each tick then sends a small batch: presences, which go where replies go, before
 //! refreshes, which take turns.
 use super::*;
-use enco_kernel::{ChannelActivity, ChannelActivityUpdate, ChannelBackoff};
+use enco_kernel::{ChannelActivityUpdate, ChannelBackoff, Store};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(in crate::channel) struct Card {
@@ -49,7 +49,6 @@ pub(super) enum Operation {
     },
     Presence {
         run: RunId,
-        view: ChannelActivity,
     },
 }
 pub(super) struct Request {
@@ -249,21 +248,41 @@ impl Connection {
         Ok(moved)
     }
 
+    /// Whether this node can tell what `session` does now, which it cannot while the node that holds
+    /// the Session is out of contact.
+    async fn in_sight(&self, session: SessionId) -> Result<bool, ChannelError> {
+        let contact = self.store.contact();
+        // This is asked each time around the connection's loop, so the Session is read only while
+        // some node is away.
+        if contact.borrow().absent.is_empty() {
+            return Ok(true);
+        }
+        let session = unless_gone(self.kernel.session(session).await)?;
+        Ok(session.is_some_and(|session| {
+            let holder = session.binding.node;
+            contact.borrow().absence_of(holder).is_none()
+        }))
+    }
+
     /// New cards and presences, as priorities, and refreshes of shown cards, keyed by when their
     /// Run started.
+    ///
+    /// A Session that is not in sight has none: its views stay as they were last known.
     async fn live_views(
         &mut self,
         refresh: bool,
         moved: &BTreeSet<RunId>,
     ) -> Result<Schedule, ChannelError> {
-        let locations: BTreeMap<_, _> = self
-            .observations
-            .keys()
-            .filter_map(|session| {
-                self.display(*session)
-                    .map(|(target, replies_here)| (*session, (target.to_owned(), replies_here)))
-            })
-            .collect();
+        let mut locations = BTreeMap::new();
+        for (session, observation) in &self.observations {
+            let Some((target, replies_here)) = self.display(*session) else {
+                continue;
+            };
+            let works = observation.runs.values().any(|run| run.ended.is_none());
+            if works && self.in_sight(*session).await? {
+                locations.insert(*session, (target.to_owned(), replies_here));
+            }
+        }
         let mut schedule = Schedule::default();
         let mut plans = std::collections::HashMap::new();
         for (session, observation) in &mut self.observations {
@@ -289,23 +308,16 @@ impl Connection {
                     }) if refresh => Some(Some(shown)),
                     Some(_) => None,
                 };
-                if !presence && shown.is_none() {
-                    continue;
-                }
-                let view = run.view(&self.kernel, &mut plans, self.clock.now()).await?;
                 if presence {
-                    let request = Request {
+                    schedule.priority.push(Request {
                         target: target.clone(),
-                        operation: Operation::Presence {
-                            run: run.id,
-                            view: view.clone(),
-                        },
-                    };
-                    schedule.priority.push(request);
+                        operation: Operation::Presence { run: run.id },
+                    });
                 }
                 let Some(shown) = shown else {
                     continue;
                 };
+                let view = run.view(&self.kernel, &mut plans, self.clock.now()).await?;
                 let request = Request {
                     target: target.clone(),
                     operation: Operation::Activity {
@@ -408,7 +420,7 @@ impl Connection {
             Operation::Activity { run, .. } => {
                 self.views.activity_busy.insert(*run);
             }
-            Operation::Presence { run, .. } => {
+            Operation::Presence { run } => {
                 self.views.presence_busy.insert(*run);
             }
         }
@@ -425,17 +437,12 @@ impl Connection {
                         .close_conversation(&request.target)
                         .await
                         .map(|()| None),
-                    Operation::Activity {
-                        replies_here,
-                        shown,
-                        update,
-                        ..
-                    } => adapter
-                        .activity(&request.target, *replies_here, shown.as_deref(), update)
+                    Operation::Activity { shown, update, .. } => adapter
+                        .activity(&request.target, shown.as_deref(), update)
                         .await
                         .map(|sent| sent.and_then(|sent| sent.message)),
-                    Operation::Presence { view, .. } => {
-                        adapter.presence(&request.target, view).await.map(|()| None)
+                    Operation::Presence { .. } => {
+                        adapter.presence(&request.target).await.map(|()| None)
                     }
                 }
             })

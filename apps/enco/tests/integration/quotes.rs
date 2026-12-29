@@ -54,15 +54,13 @@ async fn telegram_service(message: Value) -> MockServer {
             .mount(&server)
             .await;
     }
-    for method in ["sendMessage", "sendRichMessage"] {
-        Mock::given(path(format!("/bot42:test-secret/{method}")))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"ok":true,"result":{"message_id":900}})),
-            )
-            .mount(&server)
-            .await;
-    }
+    Mock::given(path("/bot42:test-secret/sendRichMessage"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok":true,"result":{"message_id":900}})),
+        )
+        .mount(&server)
+        .await;
     Mock::given(path("/bot42:test-secret/getFile"))
         .respond_with(
             ResponseTemplate::new(200)

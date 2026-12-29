@@ -24,6 +24,7 @@ Session execution through explicit ports.
 - struct `BoundComposer` — A composer generation paired with options accepted by that generation's schema.
 - struct `Budget` — Context limits supplied by configuration.
 - struct `CallContext` — Invocation identity, what the call works with on the node it runs on, cooperative cancellation and the inline result budget.
+- enum `Cancellation` — What came of cancelling the Run of a Session.
 - enum `Cause` — A failure attributed to the part of the intent it concerns.
 - struct `ChangedBy` — Which accepted Space registration last changed one unit in the home, and who offered it.
 - enum `ChannelAction` — The meaning of an incoming message, independent of protocol command syntax.
@@ -108,7 +109,6 @@ Session execution through explicit ports.
 - struct `Holder` — The other node that holds a tree.
 - struct `HolderAbsence` — How the node that holds a tree is absent, and what keeps this one from going on with the tree.
 - enum `HolderChangeOutcome` — What became of a tree that this node asked the control plane to give to another.
-- enum `HolderOnly` — What only the node that holds a Session does with it.
 - struct `HolderOutOfReach` — A node whose trees cannot come by themselves, with those that this node can take over from it.
 - struct `Inspection` — An Attempt reconstructed exclusively from its recorded plan and Log prefix.
 - enum `IntentPart` — The part of the owner's intent that a cause points to.
@@ -257,6 +257,7 @@ Session execution through explicit ports.
 - fn `plugin_settings` — Parse plugin settings using the same ownership boundary as registration.
 - fn `required_arguments` — What a call of `tool` was given for each argument the tool requires, in the order in which `plan` lists them; what else it was given is left out.
 - fn `why_missing` — Why this node cannot count on `missing`, as clauses that go on after a colon.
+- type `CancelAnswer` — What a node answers that is asked to cancel the Run of a Session it holds: whether there was one, or the failure that stopped the Session.
 - type `ComposerOptions` — A profile's composer options: a JSON object whose shape the composer's schema declares.
 - const `CHANNEL_MAX_BACKOFF` — The longest wait between attempts of a channel operation, and how long a socket must stay open before its reconnect skips the wait.
 - const `CHANNEL_UNANSWERED_MAX` — How long reading from a channel's service may go on failing, attempt after attempt, before this node counts as one that cannot serve the account.
@@ -831,6 +832,36 @@ and the inline result budget.
 - `call` — Host-assigned identity used for durable settlement.
 - `cancel` — Cancelled once no one waits for the result.
 - `result_budget` — Maximum inline result size in bytes, including any continuation instructions.
+
+## enum `Cancellation`
+
+`src/kernel/lifecycle.rs`
+
+```rust
+pub enum Cancellation {
+    Requested,
+    NoRun,
+    Unanswered {
+        holder: Holder,
+    },
+}
+```
+
+What came of cancelling the Run of a Session.
+
+- `Requested` — The Run going now is told to end.
+- `NoRun` — No Run is going.
+- `Unanswered` — The other node that holds the Session gave no answer, so its Run may go on.
+  - `holder` — That node.
+
+Implements:
+
+```rust
+impl Clone for Cancellation
+impl Debug for Cancellation
+impl Eq for Cancellation
+impl PartialEq for Cancellation
+```
 
 ## enum `Cause`
 
@@ -1616,7 +1647,7 @@ pub struct ChannelToolActivity {
     pub name: String,
     pub node: Option<enco_core::NodeName>,
     pub state: ChannelToolState,
-    pub arguments: String,
+    pub argument: String,
 }
 ```
 
@@ -1625,8 +1656,10 @@ One tool call visible in a Run's progress view.
 - `name` — The tool's model-visible name, without its arguments.
 - `node` — The other node that runs the call; none when it runs where the Session is.
 - `state` — The call's current outcome.
-- `arguments` — The values of the call's required arguments in its schema's order, on one line the host
-  shortens; empty when it has none.
+- `argument` — The value of the first argument that the call's schema requires, which says what the call
+  is about; empty when it requires none.
+
+  It is on one line, and one that the host shortened ends in `…`.
 
 Implements:
 
@@ -3529,35 +3562,6 @@ impl Eq for HolderChangeOutcome
 impl PartialEq for HolderChangeOutcome
 ```
 
-## enum `HolderOnly`
-
-`src/ports/store/lookup.rs`
-
-```rust
-pub enum HolderOnly {
-    CancelRun,
-    ArchiveChild,
-}
-```
-
-What only the node that holds a Session does with it.
-
-Everything else the owner asks of a Session is an input, which any node accepts and hands to the
-holder.
-
-- `CancelRun` — Cancelling the Run going now: where there is one, only its actor knows.
-- `ArchiveChild` — Archiving a child, whose name the holder of its parent gave out.
-
-Implements:
-
-```rust
-impl Clone for HolderOnly
-impl Copy for HolderOnly
-impl Debug for HolderOnly
-impl Eq for HolderOnly
-impl PartialEq for HolderOnly
-```
-
 ## struct `HolderOutOfReach`
 
 `src/kernel/takeover.rs`
@@ -3990,6 +3994,21 @@ Fails with `UnknownProfile` when the registered configuration has no such profil
 registration that removes the profile while the root is being created fails the root's next
 Round instead.
 
+### `Kernel::cancel`
+
+`src/kernel/lifecycle.rs`
+
+```rust
+pub async fn cancel(&self, session: SessionId) -> Result<Cancellation, KernelError>
+```
+
+Cancel the Run that an unarchived Session is executing now, wherever it is held; the Run
+ends once its work has settled.
+
+Only the node that holds the Session knows of the Run, so this node asks it when that is
+another. Fails with `Archived` when the Session is archived, and with `SessionStopped` when a
+failure stopped it.
+
 ### `Kernel::halt`
 
 `src/kernel/lifecycle.rs`
@@ -4034,8 +4053,8 @@ another node holds, it returns once the archive is recorded: that node halts the
 applies the archive. A child whose root is leaving for another node is archived once it is
 known where the tree is.
 
-Fails with `Archived` when the Session is archived already, and with `HeldElsewhere` when it
-is a child that another node holds.
+Fails with `Archived` when the Session is archived already, and with `ChildHeldElsewhere`
+when it is a child that another node holds.
 
 ### `Kernel::session_overview`
 
@@ -4057,6 +4076,18 @@ pub fn introduction(&self) -> Introduction
 
 What a Session on another node is told of this one before its calls run here: the node as it
 is now and as it is registered, which a draft in the home is not.
+
+### `Kernel::serve_cancel`
+
+`src/kernel/serving.rs`
+
+```rust
+pub async fn serve_cancel(&self, session: SessionId) -> Result<Option<CancelAnswer>, KernelError>
+```
+
+Cancel the Run that `session` is executing here now, for the owner at another node.
+
+None when this node does not hold the Session any more; it asks no other.
 
 ### `Kernel::serve_call`
 
@@ -4190,18 +4221,6 @@ pub fn log_changes(&self) -> SessionChanges
 ```
 
 The Sessions whose Log gets entries from now on, for whoever reads the Logs of several.
-
-### `Kernel::cancel`
-
-```rust
-pub async fn cancel(&self, session: SessionId) -> Result<bool, KernelError>
-```
-
-Signal the Run a Session is executing now, whose actor settles its work before it ends;
-returns whether there was one.
-
-Fails with `SessionStopped` when a failure stopped the Session, and with `HeldElsewhere`
-when another node holds it.
 
 ### `Kernel::set_safe_mode`
 
@@ -7483,10 +7502,9 @@ pub enum SessionLookupError {
     Unknown(SessionSelector),
     Archived(SessionArchived),
     ChildNotFound(SessionName),
-    HeldElsewhere {
-        session: SessionName,
+    ChildHeldElsewhere {
+        child: SessionName,
         holder: Holder,
-        asked: HolderOnly,
     },
     NotARoot {
         child: SessionName,
@@ -7514,10 +7532,10 @@ asked cannot be done to the one there is.
 - `ChildNotFound` — This node knows of no child Session with this name, and only its parent creates it.
 
   When another node holds the tree, the child may exist and have yet to reach this node.
-- `HeldElsewhere` — Another node holds the Session, and what was asked is done only where it is held.
-  - `session` — The Session's name.
+- `ChildHeldElsewhere` — The child was to be archived, and another node holds it: only there is a child archived, for
+  the holder of its parent gave out its name.
+  - `child` — The child's name.
   - `holder` — The node that holds it.
-  - `asked` — What was asked.
 - `NotARoot` — The Session is a child, which goes where its root goes, and what was asked moves a whole
   tree.
   - `child` — The child the owner addressed.
@@ -8480,7 +8498,7 @@ Answer an accepted message after its receipt acknowledgment completes.
 ### `ChannelAdapter::activity`
 
 ```rust
-async fn activity(&self, target: &str, replies_here: bool, shown: Option<&str>, update: &ChannelActivityUpdate) -> Result<Option<ChannelSent>, ChannelCallError>
+async fn activity(&self, target: &str, shown: Option<&str>, update: &ChannelActivityUpdate) -> Result<Option<ChannelSent>, ChannelCallError>
 ```
 
 Create, refresh, rewrite or remove a Run's view; returns the recorded response, if any.
@@ -8488,11 +8506,10 @@ Create, refresh, rewrite or remove a Run's view; returns the recorded response, 
 ### `ChannelAdapter::presence`
 
 ```rust
-async fn presence(&self, target: &str, view: &ChannelActivity) -> Result<(), ChannelCallError>
+async fn presence(&self, target: &str) -> Result<(), ChannelCallError>
 ```
 
-Show in `target` that the Agent is working on `view`, when the protocol can; nothing is
-kept.
+Show in `target` that the Agent is working, when the protocol can; nothing is kept.
 
 ### `ChannelAdapter::open_conversation`
 
@@ -8731,6 +8748,17 @@ Have `node` run `call` as if the Agent were there, and wait for what it came to.
 What the outcome names is in this node's store when this returns; it fails when the store
 cannot take it. Dropping the future gives the call up, and `node` stops it
 once it hears of that.
+
+### `RemoteNodes::cancel`
+
+```rust
+async fn cancel(&self, node: NodeId, session: SessionId) -> Option<CancelAnswer>
+```
+
+Have `node`, which holds `session`, cancel the Run going there, as
+`Kernel::serve_cancel` does.
+
+None when no answer came soon: whether the Run goes on is not known then.
 
 ## trait `Runtime`
 
@@ -9648,6 +9676,17 @@ pub fn why_missing(missing: &[MissingNode]) -> String
 ```
 
 Why this node cannot count on `missing`, as clauses that go on after a colon.
+
+## type `CancelAnswer`
+
+`src/ports/remote.rs`
+
+```rust
+pub type CancelAnswer = Result<bool, String>;
+```
+
+What a node answers that is asked to cancel the Run of a Session it holds: whether there was
+one, or the failure that stopped the Session.
 
 ## type `ComposerOptions`
 

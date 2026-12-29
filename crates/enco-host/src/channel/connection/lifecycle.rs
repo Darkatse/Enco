@@ -5,11 +5,12 @@
 //! update is accepted first, so a node does none of them twice. The node that goes on with the
 //! account may read the update again and not know that. A takeover has its identity from the update,
 //! so it is decided once all the same; what is archived stays so, however often it is asked for; and
-//! a node cancels only a Run of its own.
+//! a cancel that is read again stops, at worst, a Run that started since.
 use super::{
     input::{Asked, answered},
     *,
 };
+use enco_kernel::Cancellation;
 
 /// Group chats address only their own Session, as with `/session`.
 const GROUP_LIFECYCLE: &str = "In a group chat, /halt stops only this group's Session; halt other Sessions by name, or archive or take over Sessions, in a conversation private to you.";
@@ -24,13 +25,18 @@ impl Connection {
             Ok(addressed) => addressed,
             Err(receipt) => return self.receipt(state, asked.key, receipt).await,
         };
+        let owner = asked.owner_at();
         self.commit_update(state, asked.key).await?;
         let receipt = match self.kernel.cancel(session).await {
-            Ok(true) => "Cancellation requested.".into(),
-            Ok(false) => "No active Run.".into(),
+            Ok(Cancellation::Requested) => "Cancellation requested.".into(),
+            Ok(Cancellation::NoRun) => "No active Run.".into(),
+            Ok(Cancellation::Unanswered { holder }) => {
+                let node = &self.node_overview;
+                node.cancel_unanswered(session, &holder, owner).await?
+            }
             Err(error) => format!("Cancel failed: {error}"),
         };
-        Ok(Some(conversation::with_notice(notice, &receipt)))
+        Ok(Some(conversation::with_notice(notice, receipt)))
     }
 
     /// Halt the Session `name` names, or this conversation's own without one.
@@ -55,7 +61,7 @@ impl Connection {
             Err(receipt) => return self.receipt(state, asked.key, receipt).await,
         };
         let root = self.kernel.session(session).await?.reference();
-        let name = root.name.clone();
+        let name = code(&root.name);
         let halt = EventBody::Halt(Halt { root, by: None });
         let halt = self.event(&asked, session, halt);
         let owner = asked.owner_at();
@@ -72,7 +78,7 @@ impl Connection {
             Place::Elsewhere(_) => String::new(),
         };
         let receipt = waits.unwrap_or_else(|| format!("Halted {name} and its children.{pending}"));
-        Ok(Some(conversation::with_notice(notice, &receipt)))
+        Ok(Some(conversation::with_notice(notice, receipt)))
     }
 
     /// Archive the Session `name` names, or list the Sessions to choose from without one.
@@ -91,7 +97,9 @@ impl Connection {
             return self.receipt(state, asked.key, listing).await;
         };
         self.commit_update(state, asked.key).await?;
-        Ok(Some(match answered(self.kernel.archive(&name).await)? {
+        let archived = answered(self.kernel.archive(&name).await)?;
+        let name = code(&name);
+        Ok(Some(match archived {
             Ok(Place::Here(halted)) => {
                 format!(
                     "Archived {name} and its children.{}",
@@ -99,10 +107,11 @@ impl Connection {
                 )
             }
             Ok(Place::Elsewhere(Elsewhere { holder, .. })) if holder.removed => {
-                format!("Archived {name}. It was on {holder}.")
+                format!("Archived {name}. It was on {}.", code(&holder.name))
             }
             Ok(Place::Elsewhere(Elsewhere { holder, .. })) => format!(
-                "Archived {name}. It is on {holder}, which stops it once it learns of the archive."
+                "Archived {name}. It is on {}, which stops it once it learns of the archive.",
+                code(&holder.name)
             ),
             Err(receipt) => receipt,
         }))
@@ -143,7 +152,7 @@ fn halts_pending(halted: &Halted) -> String {
         .map(|session| {
             format!(
                 " {} is no longer running and records the halt when Enco next starts.",
-                session.name
+                code(&session.name)
             )
         })
         .collect()

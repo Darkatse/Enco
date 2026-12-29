@@ -25,12 +25,6 @@ struct TelegramUpdate {
     update_id: i64,
     message: Option<Message>,
     callback_query: Option<Callback>,
-    stopped_message_generation: Option<Stopped>,
-}
-#[derive(Deserialize)]
-struct Stopped {
-    chat: Chat,
-    message_thread_id: Option<i64>,
 }
 #[derive(Deserialize)]
 struct Callback {
@@ -150,8 +144,6 @@ pub(super) fn received(
         let key = update.update_id.to_string();
         let message = if let Some(callback) = update.callback_query {
             callback_inbound(callback, key)?
-        } else if let Some(stopped) = update.stopped_message_generation {
-            Some(stopped_inbound(stopped, key))
         } else if let Some(message) = update.message {
             let topics = &mut state.topics;
             message_inbound(message, key, topics, &identity.account, &facts.username)
@@ -256,28 +248,6 @@ fn message_inbound(
         reply_to: decoded.reply_to,
         action,
     })
-}
-
-/// The owner stopped a draft, which only a private chat has: its ID is the owner's.
-///
-/// A stop is no message of its own; its ID is the update's, marked so that it never equals a
-/// message's.
-fn stopped_inbound(stopped: Stopped, key: String) -> Inbound {
-    let (conversation, realm) = stopped.chat.conversation(stopped.message_thread_id, false);
-    Inbound {
-        message: format!("stop:{key}"),
-        key,
-        conversation,
-        realm,
-        conversation_name: None,
-        sender: Some(stopped.chat.id.to_string()),
-        sender_name: None,
-        direct: true,
-        addressed: true,
-        reply_to: None,
-        respond: None,
-        action: Action::Cancel,
-    }
 }
 
 /// The bot a leading `/command` is for.

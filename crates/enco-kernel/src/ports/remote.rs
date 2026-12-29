@@ -20,7 +20,17 @@ pub trait RemoteNodes: Send + Sync {
         node: NodeId,
         call: &RemoteCall,
     ) -> Result<Result<StoredOutcome, RemoteCallError>, StoreError>;
+
+    /// Have `node`, which holds `session`, cancel the Run going there, as
+    /// [`Kernel::serve_cancel`](crate::Kernel::serve_cancel) does.
+    ///
+    /// None when no answer came soon: whether the Run goes on is not known then.
+    async fn cancel(&self, node: NodeId, session: SessionId) -> Option<CancelAnswer>;
 }
+
+/// What a node answers that is asked to cancel the Run of a Session it holds: whether there was
+/// one, or the failure that stopped the Session.
+pub type CancelAnswer = Result<bool, String>;
 
 /// A call that one node sends another to run, with everything the other needs for it.
 ///

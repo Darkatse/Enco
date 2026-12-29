@@ -7,8 +7,8 @@ use crate::{
 use enco_core::*;
 use enco_host::status::{OwnerAt, Waiting};
 use enco_kernel::{
-    Accepted, Kernel, KernelError, LogReader, RegistryError, RoamRequested, Scheduled,
-    SessionArchived, SessionLookupError,
+    Accepted, Cancellation, Kernel, KernelError, LogReader, RegistryError, RoamRequested,
+    Scheduled, SessionArchived, SessionLookupError,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -261,7 +261,20 @@ impl FullNode {
             }
             FullNodeCommand::Cancel { session: name } => {
                 let session = kernel.find_session(&name).await?;
-                json!({ "cancelled": kernel.cancel(session.id).await? })
+                let cancelled = match kernel.cancel(session.id).await? {
+                    Cancellation::Requested => true,
+                    Cancellation::NoRun => false,
+                    Cancellation::Unanswered { holder } => {
+                        let goes_on =
+                            self.overview
+                                .cancel_unanswered(session.id, &holder, Some(OWNER));
+                        return Err(CommandError {
+                            code: "kernel",
+                            message: goes_on.await?,
+                        });
+                    }
+                };
+                json!({ "cancelled": cancelled })
             }
             FullNodeCommand::Halt { session: name } => {
                 let session = kernel.find_session(&name).await?;

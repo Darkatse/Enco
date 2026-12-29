@@ -1,6 +1,7 @@
 //! `/status` renders the kernel's overview of the conversation's Session.
 //!
-//! A private conversation also shows this node's lines, from [`crate::status::NodeOverview`].
+//! A private conversation also shows this node's build and what is wrong with it, from
+//! [`crate::status::NodeOverview`].
 use super::{input::Asked, *};
 use crate::clock::local_time;
 use enco_kernel::{
@@ -18,55 +19,62 @@ impl Connection {
             Err(receipt) => return self.receipt(state, asked.key, receipt).await,
         };
         let overview = self.kernel.session_overview(session).await?;
-        let mut lines = self.session_lines(&overview);
+        let (name, profile) = (&overview.session.name, &overview.session.profile);
+        let title = format!("**{}** · profile {}", code(name), code(profile.as_str()));
+        let mut facts = self.facts(&overview);
+        let mut notes = Vec::from_iter(input_limit(&overview));
         if asked.kind.private() {
-            lines.extend(self.node_overview.lines().await?);
+            facts.push(("Enco", self.node_overview.build()));
+            notes.extend(self.node_overview.situations().await?);
         }
-        let receipt = conversation::with_notice(notice, &lines.join("\n"));
+        let facts = facts
+            .into_iter()
+            .map(|(label, fact)| format!("- **{label}:** {fact}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let report = conversation::paragraphs([title, facts].into_iter().chain(notes));
+        let receipt = conversation::with_notice(notice, report);
         self.receipt(state, asked.key, receipt).await
     }
 
-    /// A Session as `overview` has it. One that another node holds has no model and no Run to show
-    /// here, and says where it is instead.
-    fn session_lines(&self, overview: &SessionOverview) -> Vec<String> {
+    /// A Session as `overview` has it, each fact under its label. One that another node holds has
+    /// no model and no Run to show here, and says where it is instead.
+    fn facts(&self, overview: &SessionOverview) -> Vec<(&'static str, String)> {
         let (session, timezone) = (&overview.session, self.node_overview.timezone());
-        let named = format!("{} · profile {}", session.name, session.profile);
-        let mut dir = format!("Working directory: {}", session.working_dir.path_str());
-        match overview.children {
-            0 => {}
-            1 => dir.push_str(" · 1 child"),
-            children => dir.push_str(&format!(" · {children} children")),
-        }
-        match &overview.place {
+        let mut facts = match &overview.place {
             Place::Here(run) => {
-                if overview.children > 0 {
-                    dir.push_str(&format!(", {} running", run.running_children));
-                }
+                let reply = run.reply.as_ref().ok();
                 vec![
-                    format!("{named} · {}", model(run)),
-                    run_line(&run.state, timezone),
-                    context_line(&overview.context, run.reply.as_ref().ok()),
-                    dir,
+                    ("State", state_line(&run.state, timezone)),
+                    ("Model", model(run)),
+                    ("Context", context_line(&overview.context, reply)),
                 ]
             }
             Place::Elsewhere(elsewhere) => {
                 let node = &self.node_overview;
-                let whereabouts =
-                    node.whereabouts(session, elsewhere, overview.holder_absence.as_ref());
+                let absence = overview.holder_absence.as_ref();
                 vec![
-                    format!("{named} · {whereabouts}"),
-                    context_line(&overview.context, None),
-                    dir,
+                    ("State", node.whereabouts(session, elsewhere, absence)),
+                    ("Context", context_line(&overview.context, None)),
                 ]
             }
+        };
+        facts.push(("Directory", code(session.working_dir.path_str())));
+        if overview.children > 0 {
+            let running = match &overview.place {
+                Place::Here(run) => format!(", {} running", run.running_children),
+                Place::Elsewhere(_) => String::new(),
+            };
+            facts.push(("Children", format!("{}{running}", overview.children)));
         }
+        facts
     }
 }
 
 /// The model the Session's next request goes to, or why there is none.
 fn model(run: &RunOverview) -> String {
     match &run.reply {
-        Ok(reply) => reply.model.clone(),
+        Ok(reply) => code(&reply.model),
         Err(NoReplyModel::UnknownProfile) => "this profile is not in the configuration".into(),
         Err(NoReplyModel::Elsewhere) => {
             "no reply model of this profile is in effect on this node".into()
@@ -74,25 +82,25 @@ fn model(run: &RunOverview) -> String {
     }
 }
 
-fn run_line(state: &RunState, timezone: Tz) -> String {
+fn state_line(state: &RunState, timezone: Tz) -> String {
     let local = |at: &DateTime<Utc>| local_time(*at, timezone);
     match state {
-        RunState::Idle { last_run: None } => "Idle; no Run has ended yet".into(),
+        RunState::Idle { last_run: None } => "idle; no Run has ended yet".into(),
         RunState::Idle {
             last_run: Some((at, end)),
-        } => format!("Idle since {}; last Run {end}", local(at)),
+        } => format!("idle since {}; last Run {end}", local(at)),
         RunState::Running { started_at, round } => {
-            format!("Running since {}, Round {round}", local(started_at))
+            format!("running since {}, Round {round}", local(started_at))
         }
-        RunState::Leaving { to } => format!("Leaving for {to}"),
+        RunState::Leaving { to } => format!("leaving for {}", code(to)),
         RunState::Waiting { position } => {
-            format!("Waiting its turn to run (position {position})")
+            format!("waiting its turn to run (position {position})")
         }
         RunState::Halted(halt) => match &halt.by {
-            Some(by) => format!("Halted by {}", by.name),
-            None => "Halted by the owner".into(),
+            Some(by) => format!("halted by {}", code(&by.name)),
+            None => "halted by the owner".into(),
         },
-        RunState::Stopped { reason } => format!("Stopped after a failure: {reason}"),
+        RunState::Stopped { reason } => format!("stopped after a failure: {reason}"),
     }
 }
 
@@ -100,23 +108,23 @@ fn run_line(state: &RunState, timezone: Tz) -> String {
 /// request goes to when this node knows it.
 fn context_line(context: &ContextUsage, reply: Option<&ReplyModel>) -> String {
     let mut text = match &context.last_request {
-        None => "Context: no requests in this conversation yet".into(),
+        None => "no requests in this conversation yet".into(),
         Some(last) => {
             let input = last.usage.input_tokens;
             let mut text = match reply {
                 Some(reply) => format!(
-                    "Context: {} of {} tokens in the last request ({}%)",
+                    "{} of {} tokens in the last request ({}%)",
                     tokens(input),
                     tokens(u64::from(reply.window.get())),
                     input * 100 / u64::from(reply.window.get())
                 ),
-                None => format!("Context: {} tokens in the last request", tokens(input)),
+                None => format!("{} tokens in the last request", tokens(input)),
             };
             if let Some(cached) = last.usage.cached_input_tokens.filter(|_| input > 0) {
                 text.push_str(&format!(", {}% cached", cached * 100 / input));
             }
             if !reply.is_some_and(|reply| reply.model == last.model) {
-                text.push_str(&format!(" (on {})", last.model));
+                text.push_str(&format!(" (on {})", code(&last.model)));
             }
             if last.compacted_since {
                 text.push_str("; compacted since that request");
@@ -127,17 +135,23 @@ fn context_line(context: &ContextUsage, reply: Option<&ReplyModel>) -> String {
     if context.compaction_requested {
         text.push_str("; compaction requested for the next Run");
     }
-    if let Some(reply) = reply
-        && let Some(limit) = reply.service_limit
-    {
-        text.push_str(&format!(
-            "\nThe service behind `{endpoint}` turned a request away: it accepts at most {} input tokens, fewer than its configured {}-token window leaves for input. Lower `window_tokens` for `{endpoint}`.",
-            tokens(limit),
-            tokens(u64::from(reply.window.get())),
-            endpoint = reply.endpoint,
-        ));
-    }
     text
+}
+
+/// That the service accepts less input than the window configured for the next request's model
+/// leaves, once it turned a request away for that.
+fn input_limit(overview: &SessionOverview) -> Option<String> {
+    let Place::Here(run) = &overview.place else {
+        return None;
+    };
+    let reply = run.reply.as_ref().ok()?;
+    let limit = reply.service_limit?;
+    Some(format!(
+        "The service behind `{endpoint}` turned a request away: it accepts at most {} input tokens, fewer than its configured {}-token window leaves for input. Lower `window_tokens` for `{endpoint}`.",
+        tokens(limit),
+        tokens(u64::from(reply.window.get())),
+        endpoint = reply.endpoint,
+    ))
 }
 
 /// A token count in thousands with one decimal, such as `61.2k`; exact below a thousand.

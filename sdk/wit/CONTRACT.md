@@ -214,7 +214,7 @@ arrives as 5.
 |---|---|---|
 | `name` | `string` | The name the model calls the tool by: ASCII letters, digits, underscores or hyphens, unique among the plugin's tools. |
 | `description` | `string` | What the tool does, for the model to read. |
-| `input-schema` | `json` | The argument object, in the subset of JSON Schema stated above. |
+| `input-schema` | `json` | The argument object, in the subset of JSON Schema stated above.  Put first in `required` the argument that says what a call is about, such as a path: it is the one the owner sees while the call runs. |
 | `effect` | `effect` | What a call may change; completion adapters ignore it, and the host uses it when dispatching. |
 
 #### variant `outcome`
@@ -1807,7 +1807,7 @@ One tool call shown in an activity view.
 | `name` | `string` | The tool's name, as the model calls it. |
 | `node` | `option<string>` | The name of the other node that runs the call; absent when it runs on the node the Session is on. |
 | `state` | `tool-state` | Where the call stands. |
-| `arguments` | `string` | The values of the call's required arguments in its schema's order, on one line the host shortens; empty when it has none. |
+| `argument` | `string` | The value of the first argument that the call's schema requires, which says what the call is about; empty when it requires none.  It is on one line, and one that the host shortened ends in `…`. |
 
 #### record `activity-view`
 
@@ -1929,8 +1929,8 @@ the host forgets its route.
 respond: func(handle: string, text: option<string>) -> result<option<http-request>, fault>;
 ```
 
-The request that answers the accepted message carrying `handle`, showing `text` to its
-sender; absent when nothing more needs sending.
+The request that answers the accepted message carrying `handle`, showing `text`, which is
+Markdown, to its sender; absent when nothing more needs sending.
 
 #### func `commands`
 
@@ -1944,17 +1944,15 @@ starts.
 #### func `activity`
 
 ```wit
-activity: func(conversation: string, replies-here: bool, shown: option<string>, update: activity-update) -> option<http-request>;
+activity: func(conversation: string, shown: option<string>, update: activity-update) -> option<http-request>;
 ```
 
 Creates, refreshes, rewrites or removes a Run's view; absent when nothing needs sending,
 and for a new view when the protocol shows none.
 
-`replies-here` says whether the Run's replies go to `conversation`; otherwise the view is
-only for display there. Where they go, create no view when `presence` already shows it.
-
 A view is not a message for the reader's attention: where the protocol allows, create it
-without a notification.
+without a notification. It must leave the reader free to write in the conversation while it
+shows, for that is how they add to the work.
 
 The host reads each response with `answered`. When it creates a live view (`view` without
 `shown`), it keeps the message ID `answered` gives as `shown`, and without one the Run
@@ -1963,11 +1961,11 @@ shows no view there; an epilogue ends the view, so its ID is not kept.
 #### func `presence`
 
 ```wit
-presence: func(conversation: string, view: activity-view) -> option<http-request>;
+presence: func(conversation: string) -> option<http-request>;
 ```
 
-A passing sign in `conversation` that the Agent is working, such as typing or an expiring
-draft of `view`; absent when the protocol has none.
+A passing sign in `conversation` that the Agent is working, such as typing; absent when the
+protocol has none, or only one that keeps the reader from writing.
 
 The host sends it only where the Run's replies go, when the Run starts and at each refresh
 until it ends, keeps nothing of it, and reads its response with `answered`.

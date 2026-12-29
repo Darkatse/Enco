@@ -121,13 +121,12 @@ fn runs_show_typing_and_a_card_created_edited_and_deleted_with_cancel() -> Resul
                 name: format!("tool_{index}"),
                 node: None,
                 state: ToolState::Running,
-                arguments: format!("*.rs {index}"),
+                argument: format!("*.rs {index}"),
             })
             .collect(),
     };
     let created = Plugin::activity(
         "thread".into(),
-        true,
         None,
         ActivityUpdate::View(activity.clone()),
     )
@@ -138,39 +137,26 @@ fn runs_show_typing_and_a_card_created_edited_and_deleted_with_cancel() -> Resul
         .as_str()
         .ok_or("text")?;
     assert!(content.starts_with("Working 2:05"));
-    // Arguments may hold Markdown; the card shows them as written.
-    assert!(content.contains(r"… tool\_2 · \*.rs 2"));
-    assert!(content.contains(r"… tool\_6 · \*.rs 6"));
+    // An argument may hold Markdown; the card shows it as written.
+    assert!(content.contains(r"▸ tool\_2 · \*.rs 2"));
+    assert!(content.contains(r"▸ tool\_6 · \*.rs 6"));
     assert_eq!(
         payload["components"][0]["components"][1]["components"][0]["custom_id"],
         "cancel"
     );
     let edited = Plugin::activity(
         "thread".into(),
-        true,
         Some("card".into()),
         ActivityUpdate::View(activity),
     )
     .ok_or("edit")?;
     assert_eq!(edited.method, "PATCH");
     assert_eq!(body(&edited)?["flags"], 32768);
-    let deleted = Plugin::activity(
-        "thread".into(),
-        true,
-        Some("card".into()),
-        ActivityUpdate::Remove,
-    )
-    .ok_or("delete")?;
+    let deleted = Plugin::activity("thread".into(), Some("card".into()), ActivityUpdate::Remove)
+        .ok_or("delete")?;
     assert_eq!(deleted.method, "DELETE");
     assert_eq!(deleted.url, "/channels/thread/messages/card");
-    let typing = Plugin::presence(
-        "thread".into(),
-        ActivityView {
-            elapsed_seconds: 0,
-            tools: vec![],
-        },
-    )
-    .ok_or("typing")?;
+    let typing = Plugin::presence("thread".into()).ok_or("typing")?;
     assert_eq!(
         (typing.method.as_str(), typing.url.as_str()),
         ("POST", "/channels/thread/typing")

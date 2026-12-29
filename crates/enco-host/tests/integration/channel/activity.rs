@@ -67,7 +67,7 @@ async fn progress_tracks_tools_and_shows_presence_until_the_reply_deletes_the_ca
             .tools
             .iter()
             .any(|tool| tool.name == "shell_exec"
-                && tool.arguments == "read line < gate"
+                && tool.argument == "read line < gate"
                 && matches!(tool.state, enco_kernel::ChannelToolState::Running))
     );
     tokio::time::resume();
@@ -130,7 +130,7 @@ async fn answers_wait_for_acknowledgment_without_blocking_acceptance() {
         adapter.answers.lock().await[0],
         (
             "interaction".into(),
-            Some("No Sessions yet. Send a message to open main.".into())
+            Some("No Sessions yet. Send a message to open `main`.".into())
         )
     );
     let mut duplicate = update(3, Action::Sessions);
@@ -253,9 +253,9 @@ async fn a_presence_only_view_cancels_without_creating_or_removing_a_message() {
         .unwrap();
     receive(&mut polling).await;
     let _prompt = receive(&mut prompts).await;
-    let draft = receive(&mut activity).await;
-    assert!(draft.replies_here);
-    draft.result.send(Ok(None)).unwrap();
+    let card = receive(&mut activity).await;
+    assert_eq!(card.target, "chat");
+    card.result.send(Ok(None)).unwrap();
     assert_eq!(receive(&mut presence).await, "chat");
     let session = kernel.find_session("main").await.unwrap().id;
     let mut entries = kernel.subscribe(session).await.unwrap();
@@ -309,7 +309,7 @@ async fn a_group_card_retries_creation_and_removal_after_the_protocols_retry_aft
     receive(&mut polling).await;
     let prompt = receive(&mut prompts).await;
     let create = receive(&mut activity).await;
-    assert!(create.replies_here);
+    assert_eq!(create.target, "chat");
     tokio::time::pause();
     create.result.send(Err(limited())).unwrap();
     tokio::time::advance(Duration::from_secs(9)).await;

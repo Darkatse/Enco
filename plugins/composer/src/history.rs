@@ -7,7 +7,7 @@ use crate::{
     limits::*,
     node, quotes, roam,
     status::{Status, last_source},
-    tokens,
+    stopped, tokens,
 };
 use chrono::{Offset, Timelike, Utc};
 use chrono_tz::Tz;
@@ -185,6 +185,8 @@ pub(super) fn annotated<'a>(
     let can_skip = input.tools.iter().any(|tool| tool.name == REPLY_SKIP);
     let mut previous_hour = None;
     let mut run_ends = input.transcript.run_ends.iter().peekable();
+    // Whether the Session was taken over since the last input.
+    let mut taken_over = false;
     // Inputs consumed since the last Run ended, which a halt supersedes.
     let mut unanswered = 0;
     input
@@ -195,6 +197,7 @@ pub(super) fn annotated<'a>(
             let mut note = match &item.fact {
                 TranscriptFact::Agent | TranscriptFact::Input(_) => String::new(),
                 TranscriptFact::HolderChanged(change) => {
+                    taken_over |= matches!(change, HolderChange::Takeover(_));
                     roam::arrived(change, &input.session, timezone)?
                 }
                 TranscriptFact::RoamFailed(failed) => roam::stayed(failed, &input.session),
@@ -228,8 +231,9 @@ pub(super) fn annotated<'a>(
                 {
                     source.push_str(&format!(" It does not ask for a reply; if there is nothing worth saying about it, you may end your turn with {REPLY_SKIP}."));
                 }
+                let taken_over = std::mem::take(&mut taken_over);
                 for part in [
-                    previous_end.and_then(work_stopped),
+                    previous_end.and_then(|end| stopped::previous_work(end, taken_over)),
                     source,
                     images::attachments(&event.body),
                 ]
@@ -245,12 +249,6 @@ pub(super) fn annotated<'a>(
             Ok((item, note))
         })
         .collect()
-}
-
-fn work_stopped(end: &RunEnd) -> Option<String> {
-    run_end_reason(end).map(|reason| format!(
-        "Your previous work {reason} before it finished. The tool results above show what you did and which actions remain uncertain."
-    ))
 }
 
 /// The narration of one input; `unanswered` counts the inputs before it since the last Run ended.
@@ -291,7 +289,7 @@ fn producer(
             let here = here.map(|owner| owner.node.name.as_str());
             Some(contact::changed(notice, here, timezone)?)
         }
-        EventBody::Halt(halt) => Some(halted(halt, &input.session, unanswered)),
+        EventBody::Halt(halt) => Some(stopped::halted(halt, &input.session, unanswered)),
         EventBody::PluginRolledBack(rollback) => Some(rolled_back(rollback)),
         // The agent cannot see what the owner left, only that the world may not match the history.
         EventBody::Backtrack(None) => Some(STARTED_OVER.into()),
@@ -366,45 +364,11 @@ fn child_ended(event: &Event, end: &RunEnd) -> Result<String, Failure> {
         ));
     }
     // A child answers a completed Run with its reply.
-    let reason = run_end_reason(end)
+    let reason = stopped::reason(end)
         .ok_or_else(|| crate::failed("Child outcome of a Run that completed"))?;
     Ok(format!(
         "`{child}` stopped before finishing: it {reason}. What it did stays in its own history and in its working directory. Send it another message to continue, give the work to another child Session, or do it yourself."
     ))
-}
-
-/// How a Run stopped before finishing; absent when it completed.
-fn run_end_reason(end: &RunEnd) -> Option<String> {
-    Some(match end {
-        RunEnd::Completed => return None,
-        RunEnd::Interrupted => "was interrupted".into(),
-        RunEnd::Cancelled => "was cancelled".into(),
-        RunEnd::Backtracked => "was stopped when the owner went back in the conversation".into(),
-        RunEnd::Halted => "was halted".into(),
-        RunEnd::BudgetExhausted => "reached the step limit".into(),
-        RunEnd::Failed(failure) => format!("failed ({}: {})", failure.code, failure.message),
-    })
-}
-
-/// Who halted which Sessions, by the full names the halt records, and the inputs it superseded.
-fn halted(Halt { root, by }: &Halt, session: &Session, unanswered: usize) -> String {
-    let who = by
-        .as_ref()
-        .map_or_else(|| "The owner".into(), |by| format!("`{by}`"));
-    let what = if *root == session.name {
-        "this Session and its children".into()
-    } else {
-        format!("`{root}` and its children, including this Session")
-    };
-    let mut text = format!("{who} halted {what}.");
-    match unanswered {
-        0 => {}
-        1 => text.push_str(" The last message above was not answered."),
-        count => text.push_str(&format!(
-            " The last {count} messages above were not answered."
-        )),
-    }
-    text
 }
 
 /// The parent by its full name, as Environment lists it.

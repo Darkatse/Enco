@@ -327,7 +327,7 @@ impl ObservedRun {
                             Executor::Local { .. } => None,
                         },
                         state: ChannelToolState::Running,
-                        arguments: String::new(),
+                        argument: String::new(),
                     },
                 });
                 let excess = self
@@ -387,8 +387,8 @@ fn elapsed(start: DateTime<Utc>, end: DateTime<Utc>) -> u32 {
     u32::try_from((end - start).num_seconds().max(0)).unwrap_or(u32::MAX)
 }
 
-/// Fill in the arguments of the Run's tools that still hold them, just before a view shows them;
-/// `plans` keeps each plan read once per refresh.
+/// Fill in the argument that a view shows of each of the Run's tools, before the first view that
+/// shows the tool; `plans` keeps each plan read once per refresh.
 async fn fill_arguments(
     kernel: &Kernel,
     plans: &mut HashMap<ContentHash, ContextPlan>,
@@ -403,8 +403,8 @@ async fn fill_arguments(
             PlanEntry::Vacant(entry) => entry.insert(kernel.plan(&hash).await?),
         };
         let given = required_arguments(plan, &tool.activity.name, &arguments);
-        let given = given.iter().map(AsRef::as_ref);
-        tool.activity.arguments = one_line(given, CHANNEL_ACTIVITY_LINE_CHARS);
+        let first = given.first().map(AsRef::as_ref);
+        tool.activity.argument = one_line(first, CHANNEL_ACTIVITY_LINE_CHARS);
     }
     Ok(())
 }

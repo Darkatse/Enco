@@ -15,10 +15,9 @@ use crate::{
 use async_trait::async_trait;
 use enco_core::{CodeRef, Failure, FileData, MappingOrigin, Outgoing, code};
 use enco_kernel::{
-    Channel, ChannelActivity, ChannelActivityUpdate, ChannelAdapter, ChannelCallError,
-    ChannelCommand, ChannelFault, ChannelHold, ChannelIdentity, ChannelPacingGap,
-    ChannelQuotedMessage, ChannelReading, ChannelSent, ChannelSettings, Fetched, IdentifiedChannel,
-    NotSent, Store, StoreError,
+    Channel, ChannelActivityUpdate, ChannelAdapter, ChannelCallError, ChannelCommand, ChannelFault,
+    ChannelHold, ChannelIdentity, ChannelPacingGap, ChannelQuotedMessage, ChannelReading,
+    ChannelSent, ChannelSettings, Fetched, IdentifiedChannel, NotSent, Store, StoreError,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -355,7 +354,6 @@ impl ChannelAdapter for Connection {
     async fn activity(
         &self,
         target: &str,
-        replies_here: bool,
         shown: Option<&str>,
         update: &ChannelActivityUpdate,
     ) -> Result<Option<ChannelSent>, ChannelCallError> {
@@ -363,11 +361,7 @@ impl ChannelAdapter for Connection {
         let request = self
             .transport
             .mapper
-            .call(async |guest, store| {
-                guest
-                    .call_activity(store, target, replies_here, shown, &update)
-                    .await
-            })
+            .call(async |guest, store| guest.call_activity(store, target, shown, &update).await)
             .await
             .map_err(|failure| convert::failure(failure, false, None))?;
         let Some(request) = request else {
@@ -377,12 +371,11 @@ impl ChannelAdapter for Connection {
         self.transport.answered(response).await.map(Some)
     }
 
-    async fn presence(&self, target: &str, view: &ChannelActivity) -> Result<(), ChannelCallError> {
-        let view = convert::activity(view);
+    async fn presence(&self, target: &str) -> Result<(), ChannelCallError> {
         let request = self
             .transport
             .mapper
-            .call(async |guest, store| guest.call_presence(store, target, &view).await)
+            .call(async |guest, store| guest.call_presence(store, target).await)
             .await
             .map_err(|failure| convert::failure(failure, false, None))?;
         if let Some(request) = request {

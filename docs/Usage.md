@@ -217,9 +217,9 @@ Agent 可以用 `session_send(to, text, profile)` 把任务委派给子 Session�
 
 你可以用 `enco chat --session main/research` 或渠道中的 `/session main/research` 直接与已有的子 Session 对话（子 Session 只能由父创建，切到不存在的子 Session 会被拒绝）。直接发消息会把它的回复去向切给你，父下次向它发消息时再回到父。
 
-- `enco cancel [--session <name>]` 或 `/cancel`：只停止当前这一个 Run，后台运行的子 Session 不受影响。
+- `enco cancel [--session <name>]`、`/cancel` 或进度卡上的 `Cancel`：只停止当前这一个 Run，后台运行的子 Session 不受影响。Session 在别的节点上时，由那个节点取消；它没有回音时，回执说明那边的工作可能还在进行，以及怎样让这个 Session 到这里接着做。
 - `enco halt [--session <name>]` 或 `/halt [<name>]`（`enco chat` 中输入 `/halt`）：叫停该 Session 及整棵子树，等待工作静止，此前未回答的输入不再回答；之后发消息即可继续。本节点断开得太久、什么都写不下时，命令不一直等，写明叫停要到重新连上才生效。Session 在别的节点上时，由那个节点叫停，命令接纳了就返回。
-- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档在别的节点上的根 Session 时，命令在归档记下之后就返回，由那个节点停下它；它不在线时，要等它再连上；它已被移除时，归档只释放名字。子 Session 只能在它所在的节点上归档。`enco halt` 与 `enco archive` 的输出形状相同，分别在 `halted` 与 `archived` 之下：在本节点停下的列在 `sessions`，在别的节点上的写明 `holder` 与 `copy`。对已归档的 Session 再叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停、归档与接管在私聊中进行。
+- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档在别的节点上的根 Session 时，命令在归档记下之后就返回，由那个节点停下它；它不在线时，要等它再连上；它已被移除时，归档只释放名字。子 Session 只能在它所在的节点上归档。`enco halt` 与 `enco archive` 的输出形状相同，分别在 `halted` 与 `archived` 之下：在本节点停下的列在 `sessions`，在别的节点上的写明 `holder` 与 `copy`。对已归档的 Session 再取消、叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停、归档与接管在私聊中进行。
 
 `enco status` 按树显示未归档 Session 的 profile、工作目录，与它在做什么：运行、等待名额、正在离开、停止或空闲；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session；`enco status --json` 的 `node.sessions` 用同一种 JSON，未归档与已归档的都在其中。一个 Session 与它的根在同一个节点上运行，起初是创建这个根的节点，漫游之后是它去的那个；别的节点各有一份副本，连着时随它推进：在哪个节点上都列得出每个 Session，看得到它的日志、请求、定时与子 Session，`enco chat` 也能跟着看。不在本节点上的，`enco status` 写明它在哪里，没连着时写明本节点的副本停在什么时候；JSON 里写明那个节点（`holder.name`）、它是否已被移除（`holder.removed`）与副本里最后一次提交的时间（`copy.until`）。在本节点上的，JSON 里用 `state` 写它在做什么：`running`，`waiting` 另带排在第几位（`position`），`leaving` 另带去哪个节点（`to`），`stopped` 另带原因（`reason`），或 `idle`；不在本节点上的没有这一项。副本因故障走不下去时，列进需要关注的条目，重启 Enco 之后接着走。在哪个节点上都可以对它发消息、回溯、叫停、压缩、改 profile 与工作目录、取消定时，由它所在的节点处理，附件随消息送到。两个节点没连着时，输入留在接纳它的节点上，连上之后按先后一起送到；命令行在标准错误里（JSON 里是 `note`，等的节点是 `holder`）、渠道在回执里写明它在等哪个节点，那个节点断开着时还写明到什么时候会在这里接着做，`enco status` 把等着的输入列进需要关注的条目，JSON 里是 `held_up`。那个节点断开着时，JSON 里还有 `holder_absence`：从什么时候起、到什么时候为止、是不是已经到了，以及有事情要做而本节点接不了的原因（`obstacle`）。只有取消当前的 Run 与归档一个子 Session 要在它所在的节点上进行，在别的节点上会失败并写明它在哪里。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错，并列出那些 ID，在哪个节点上都这样回答；归档之后才加入的节点没有它的历史，就不列 ID。
 
@@ -303,7 +303,7 @@ Telegram、Discord 与 QQ 中，主人可以用 `/status` 查看当前会话的 
 
 ### Telegram
 
-取消配置示例中 `[channel.telegram]` 段的注释，把 `owner` 设为你自己的用户 ID 字符串，`nodes` 写可以运行它的节点，最想用的在前（`enco init` 生成的模板里已经是本节点的名字），并用 `enco secret set` 设好 `secrets` 指名的 token（见「密钥」）。文件与图片会连同说明文字进入同一条消息，取不回的附件会把原因告知 Agent。私聊支持 `/session` 切换会话、`/cancel` 停止当前 Run、`/halt [<name>]` 叫停子树、`/archive <name>` 归档子树、回复消息发送 `/backtrack` 回溯。命令菜单自动注册，其中的 `/status`、`/compact` 与 `/clear`（见「会话状态与压缩」）群里也可用。
+取消配置示例中 `[channel.telegram]` 段的注释，把 `owner` 设为你自己的用户 ID 字符串，`nodes` 写可以运行它的节点，最想用的在前（`enco init` 生成的模板里已经是本节点的名字），并用 `enco secret set` 设好 `secrets` 指名的 token（见「密钥」）。文件与图片会连同说明文字进入同一条消息，取不回的附件会把原因告知 Agent。私聊支持 `/session` 切换会话、`/cancel` 停止当前 Run、`/halt [<name>]` 叫停子树、`/archive <name>` 归档子树、回复消息发送 `/backtrack` 回溯。命令菜单自动注册，其中的 `/status`、`/compact` 与 `/clear`（见「会话状态与压缩」）群里也可用。新建的 bot 要先接上，再在聊天里点 Start：第一次连上之前发给它的消息，Telegram 不会补给它。
 
 在 @BotFather 中开启私聊话题（Threaded Mode）后，每个私聊话题会自动建立一个带主人上下文的根 Session，名字取自话题标题，空白与 `/` 换成 `-`；重名时依次加 `-2`、`-3`；取不到标题时（例如开启之前就有的话题），名字用连接名加会话 ID。没有话题的私聊仍挂到 `main`，公开群的论坛话题则各自建立群 Session。话题里也可以用 `/session` 改绑已有的 Session。
 
@@ -358,7 +358,7 @@ Telegram 与 Discord 使用消息里自带的引用内容。QQ 会读取 SnowLum
 
 ### 实时进度
 
-任务运行期间，进度显示耗时，以及最近五个工具的名字、必填参数的值与结局。Telegram 私聊在等回复时用带停止按钮的草稿显示进度，按下即可取消当前 Run，回复送达后草稿消失；沉默结束不留消息，草稿最多再保留 30 秒。Telegram 群与 Discord 使用带 `Cancel` 按钮的进度卡，同时显示「正在输入」，回复送达后删除卡片。渠道状态以及最近失败或未知的投递都可以在 `enco status` 中查看。
+任务运行期间，进度显示耗时，以及最近五个工具的名字、第一个必填参数的值与结局。Telegram 与 Discord 使用带 `Cancel` 按钮的进度卡，静默发出，同时显示「正在输入」，回复送达后删除卡片，沉默结束也不留消息。进度显示期间照常可以说话，Agent 做完手上的一步就会看到。对话所在的节点断开时，卡片停在最后知道的样子，等它回来，或对话换到别的节点，再接着更新。渠道状态以及最近失败或未知的投递都可以在 `enco status` 中查看。
 
 ### 子会话与接手
 

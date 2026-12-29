@@ -1,80 +1,94 @@
-//! Live drafts and cards, epilogues and child topics translated to Bot API requests.
+//! Live cards, typing, epilogues and child topics translated to Bot API requests.
 use crate::{
     channel::{Fault, HttpRequest, HttpResponse},
     limits::{SEND_TIMEOUT_MS, TOPIC_NAME_CHARS},
     wire::{answer, conversation, conversation_id, destination, request},
 };
-use enco_sdk::channel::{ActivityUpdate, ActivityView, CANCEL_LABEL, child_title};
+use enco_sdk::channel::{ActivityUpdate, ActivityView, CANCEL_LABEL, ToolState, child_title};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The icon color given only to topics opened for child Sessions.
 const CHILD_TOPIC_ICON_COLOR: i64 = 0xCB86DB;
 
 /// Whether the chat with this ID is a private chat with a user: Telegram gives users positive IDs
 /// and groups and channels negative ones.
-///
-/// Drafts and child topics exist only in private chats, so `presence` shows a draft exactly where
-/// `activity` leaves the view where the replies go to it.
 fn private(chat: &str) -> bool {
     !chat.starts_with('-')
 }
 
-pub(super) fn presence(id: String, view: ActivityView) -> Option<HttpRequest> {
+pub(super) fn presence(id: String) -> HttpRequest {
     let (chat, thread) = conversation(&id);
     let mut body = destination(chat, thread);
-    let method = if private(chat) {
-        body["draft_id"] = json!(1);
-        body["can_stop"] = json!(true);
-        body["text"] = json!(view.text());
-        "sendMessageDraft"
-    } else {
-        body["action"] = json!("typing");
-        "sendChatAction"
-    };
-    Some(request(method, body, SEND_TIMEOUT_MS))
+    // Not a message draft: while one shows, some of Telegram's apps hold back what the reader
+    // writes.
+    body["action"] = json!("typing");
+    request("sendChatAction", body, SEND_TIMEOUT_MS)
 }
 
 pub(super) fn activity(
     id: String,
-    replies_here: bool,
     shown: Option<String>,
     update: ActivityUpdate,
 ) -> Option<HttpRequest> {
     let (chat, thread) = conversation(&id);
-    let mut body = json!({"chat_id": chat});
-    match update {
+    let blocks = match update {
         ActivityUpdate::Remove => {
-            body["message_id"] = json!(shown?);
+            let body = json!({"chat_id": chat, "message_id": shown?});
             return Some(request("deleteMessage", body, SEND_TIMEOUT_MS));
         }
-        ActivityUpdate::View(view) => {
-            if shown.is_none() && replies_here && private(chat) {
-                return None;
-            }
-            body["text"] = json!(view.text());
-            let cancel =
-                json!({"text": CANCEL_LABEL, "callback_data": "cancel", "style": "danger"});
-            body["reply_markup"] = json!({"inline_keyboard": [[cancel]]});
-        }
+        ActivityUpdate::View(view) => card(&view),
         ActivityUpdate::Epilogue(epilogue) => {
-            body["text"] = json!(epilogue.text());
-            if shown.is_some() {
-                body["reply_markup"] = json!({"inline_keyboard": []});
-            }
+            vec![json!({"type": "paragraph", "text": epilogue.text()})]
         }
-    }
-    let method = if let Some(message) = shown {
-        body["message_id"] = json!(message);
-        "editMessageText"
+    };
+    let message = json!({"blocks": blocks});
+    let (method, body) = if let Some(shown) = shown {
+        let body = json!({"chat_id": chat, "message_id": shown, "rich_message": message});
+        ("editMessageText", body)
     } else {
-        if let Some(thread) = thread {
-            body["message_thread_id"] = json!(thread);
-        }
+        let mut body = destination(chat, thread);
+        body["rich_message"] = message;
         body["disable_notification"] = json!(true);
-        "sendMessage"
+        ("sendRichMessage", body)
     };
     Some(request(method, body, SEND_TIMEOUT_MS))
+}
+
+/// The card that shows `view`: its heading, a line per tool with those that run now in bold, and a
+/// button that cancels the Run.
+///
+/// The button is at the left, where it stays while the card's width changes with its lines.
+fn card(view: &ActivityView) -> Vec<Value> {
+    let bold = |text: String| json!({"type": "bold", "text": text});
+    let mut text = vec![bold(view.heading())];
+    for tool in &view.tools {
+        text.push(json!(format!("\n{} ", tool.mark())));
+        text.push(match tool.state {
+            ToolState::Running => bold(tool.label()),
+            ToolState::Ok | ToolState::Failed | ToolState::Unknown => json!(tool.label()),
+        });
+        if !tool.argument.is_empty() {
+            text.push(json!(" "));
+            text.push(argument(&tool.argument));
+        }
+    }
+    let cancel = json!({"text": CANCEL_LABEL, "callback_data": "cancel"});
+    vec![
+        json!({"type": "paragraph", "text": text}),
+        json!({"type": "buttons", "align": "left", "buttons": [cancel]}),
+    ]
+}
+
+/// A call's argument as code, where Telegram looks for no links: it would take a file name such as
+/// `notes.md` for a site. A whole web address is left as text, for the reader to open.
+fn argument(value: &str) -> Value {
+    let address = value.starts_with("https://") || value.starts_with("http://");
+    if address && !value.ends_with('…') {
+        json!(value)
+    } else {
+        json!({"type": "code", "text": value})
+    }
 }
 
 /// Child topics open only in private chats. Telegram refuses one when the owner has not turned on

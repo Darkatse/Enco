@@ -7,8 +7,7 @@
 use crate::support::channel;
 use enco_core::{FileData, Outgoing};
 use enco_kernel::{
-    ChannelAction, ChannelActivity, ChannelAdapter, ChannelCallError, ChannelHold, ChannelReading,
-    NotSent,
+    ChannelAction, ChannelAdapter, ChannelCallError, ChannelHold, ChannelReading, NotSent,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -216,16 +215,7 @@ async fn send_outputs(
             .message
             .is_none()
     );
-    adapter
-        .presence(
-            "private:9",
-            &ChannelActivity {
-                elapsed_seconds: 1,
-                tools: vec![],
-            },
-        )
-        .await
-        .unwrap();
+    adapter.presence("private:9").await.unwrap();
     for route in [
         "/send_private_msg",
         "/upload_private_file",

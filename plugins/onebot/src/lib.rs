@@ -12,10 +12,7 @@ use channel::{
     Arrival, Command, Fault, FetchStep, HttpRequest, HttpResponse, Identity, Outgoing, ReadStep,
     Reading,
 };
-use enco_sdk::{
-    channel::{ActivityUpdate, ActivityView},
-    types::Failure,
-};
+use enco_sdk::{channel::ActivityUpdate, types::Failure};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -170,7 +167,6 @@ impl channel::Guest for Plugin {
     // QQ cannot edit a sent message, so a Run has no view to keep current.
     fn activity(
         _conversation: String,
-        _replies_here: bool,
         _shown: Option<String>,
         _update: ActivityUpdate,
     ) -> Option<HttpRequest> {
@@ -178,7 +174,7 @@ impl channel::Guest for Plugin {
     }
 
     // Only private chats have an input status.
-    fn presence(conversation: String, _view: ActivityView) -> Option<HttpRequest> {
+    fn presence(conversation: String) -> Option<HttpRequest> {
         let wire::Conversation::Private(user) = wire::Conversation::parse(&conversation).ok()?
         else {
             return None;

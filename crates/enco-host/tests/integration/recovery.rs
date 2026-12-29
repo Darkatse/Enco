@@ -553,7 +553,10 @@ async fn cancellation_reaches_context_and_shutdown_waits_for_tool_settlement() {
         .await
         .unwrap();
     observed(&source.entered).await;
-    assert!(kernel.cancel(session.id).await.unwrap());
+    assert_eq!(
+        kernel.cancel(session.id).await.unwrap(),
+        Cancellation::Requested
+    );
     let log = finish(&mut rx).await;
     assert!(source.finished.load(Ordering::SeqCst));
     assert!(provider.requests.lock().unwrap().is_empty());

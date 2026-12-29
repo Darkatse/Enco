@@ -1,5 +1,5 @@
 //! What the owner's names lead to, and the start and end of a Session: the kernel's entries that
-//! find one, open one, halt one and archive one.
+//! find one, open one, cancel its Run, halt one and archive one.
 use super::*;
 use crate::session::{Doubt, NotBegun, Working};
 
@@ -16,6 +16,20 @@ pub struct Halted {
     /// None when their actors ended, after a failure or as the host shut down: they take it when
     /// the host next starts.
     pub lost_contact: Option<LostContact>,
+}
+
+/// What came of cancelling the Run of a Session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cancellation {
+    /// The Run going now is told to end.
+    Requested,
+    /// No Run is going.
+    NoRun,
+    /// The other node that holds the Session gave no answer, so its Run may go on.
+    Unanswered {
+        /// That node.
+        holder: Holder,
+    },
 }
 
 /// A channel conversation that needs a root of its own.
@@ -110,46 +124,22 @@ impl Kernel {
         Ok(self.deps.store.look_up(selector).await??)
     }
 
-    /// Fail unless this node holds the Session, for what was `asked` and is done only there.
+    /// Begin to archive `child` in its tree, once the tree is not paused.
     ///
-    /// An archived Session is answered as archived, wherever it is held.
-    pub(super) async fn ensure_held(
-        &self,
-        id: SessionId,
-        asked: HolderOnly,
-    ) -> Result<(), KernelError> {
-        let Some(elsewhere) = self.deps.store.elsewhere(id).await? else {
-            return Ok(());
-        };
-        let session = self.session(id).await?;
-        Err(if session.archived_at.is_some() {
-            SessionArchived::here(session.reference()).into()
-        } else {
-            SessionLookupError::HeldElsewhere {
-                session: session.name,
-                holder: elsewhere.holder,
-                asked,
-            }
-            .into()
-        })
-    }
-
-    /// Begin what was `asked` in the tree of `session`, once the tree is not paused.
-    ///
-    /// Fails as [`Self::ensure_held`] when this node does not hold the tree by then, and with
-    /// `SessionStopped` when it is not known whether it does.
-    async fn begin_in_tree(
-        &self,
-        session: SessionId,
-        asked: HolderOnly,
-    ) -> Result<Working, KernelError> {
+    /// Fails with `Archived` when it is archived by then, with `ChildHeldElsewhere` when another
+    /// node holds the tree by then, and with `SessionStopped` when it is not known whether one does.
+    async fn begin_archiving_child(&self, child: SessionId) -> Result<Working, KernelError> {
         loop {
-            self.ensure_held(session, asked).await?;
-            let tree = self.deps.tree(&self.session(session).await?).await?;
+            let session = self.find_unarchived(&child.into()).await?;
+            if let Some(Elsewhere { holder, .. }) = self.deps.store.elsewhere(child).await? {
+                let child = session.name;
+                return Err(SessionLookupError::ChildHeldElsewhere { child, holder }.into());
+            }
+            let tree = self.deps.tree(&session).await?;
             match tree.begin().await {
                 Ok(working) => return Ok(working),
                 Err(NotBegun::InDoubt(Doubt(reason))) => {
-                    return Err(KernelError::SessionStopped(session, reason));
+                    return Err(KernelError::SessionStopped(child, reason));
                 }
                 Err(NotBegun::HoldEnded) if self.deps.shutdown.is_cancelled() => {
                     return Err(KernelError::ShuttingDown);
@@ -267,6 +257,40 @@ impl Kernel {
         }
     }
 
+    /// Cancel the Run that an unarchived Session is executing now, wherever it is held; the Run
+    /// ends once its work has settled.
+    ///
+    /// Only the node that holds the Session knows of the Run, so this node asks it when that is
+    /// another. Fails with `Archived` when the Session is archived, and with `SessionStopped` when a
+    /// failure stopped it.
+    pub async fn cancel(&self, session: SessionId) -> Result<Cancellation, KernelError> {
+        let node = self.find_unarchived(&session.into()).await?.binding.node;
+        let signalled = match self.deps.store.elsewhere(session).await? {
+            None => self.cancel_here(session)?,
+            Some(Elsewhere { holder, .. }) => {
+                match self.deps.remote_nodes.cancel(node, session).await {
+                    Some(Ok(signalled)) => signalled,
+                    Some(Err(reason)) => return Err(KernelError::SessionStopped(session, reason)),
+                    None => return Ok(Cancellation::Unanswered { holder }),
+                }
+            }
+        };
+        Ok(if signalled {
+            Cancellation::Requested
+        } else {
+            Cancellation::NoRun
+        })
+    }
+
+    /// Signal the Run of a Session this node holds; returns whether there was one.
+    pub(super) fn cancel_here(&self, session: SessionId) -> Result<bool, KernelError> {
+        let Some(actor) = self.deps.trees.actor(session) else {
+            return Ok(false);
+        };
+        actor.ensure_serving()?;
+        Ok(actor.cancel_run())
+    }
+
     /// Halt an unarchived subtree for the owner, wherever it is held, and wait as
     /// [`Kernel::halted`] does.
     ///
@@ -307,15 +331,12 @@ impl Kernel {
     /// applies the archive. A child whose root is leaving for another node is archived once it is
     /// known where the tree is.
     ///
-    /// Fails with `Archived` when the Session is archived already, and with `HeldElsewhere` when it
-    /// is a child that another node holds.
+    /// Fails with `Archived` when the Session is archived already, and with `ChildHeldElsewhere`
+    /// when it is a child that another node holds.
     pub async fn archive(&self, selector: &str) -> Result<Place<Halted>, KernelError> {
         let session = self.find_unarchived(&select(selector)?).await?;
         let working = match session.parent {
-            Some(_) => Some(
-                self.begin_in_tree(session.id, HolderOnly::ArchiveChild)
-                    .await?,
-            ),
+            Some(_) => Some(self.begin_archiving_child(session.id).await?),
             None => None,
         };
         let at = self.deps.clock.now();
