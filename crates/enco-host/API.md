@@ -160,6 +160,52 @@ Sessions.
 
 They are in one database: the trees this node holds, and its copies of those that others hold.
 
+### `FullNodeStore::take_account`
+
+`src/store/accounts.rs`
+
+```rust
+pub async fn take_account(&self, account: &ChannelAccount, absence: Option<AbsenceId>) -> Result<Option<HeldAccount>, SubmitError>
+```
+
+Have the control plane give `account` to this node, where `turn` said it may take it; none
+when another node has it by then.
+
+The connection goes on from the state this node has of it.
+
+### `FullNodeStore::connection_state`
+
+`src/store/connections.rs`
+
+```rust
+pub async fn connection_state(&self, account: &ChannelAccount) -> Result<Option<serde_json::Value>, StoreError>
+```
+
+The state of the connection of `account`, as this node has it; none before the first.
+
+### `FullNodeStore::connection_update_seen`
+
+`src/store/connections.rs`
+
+```rust
+pub async fn connection_update_seen(&self, account: &ChannelAccount, update: &str) -> Result<bool, StoreError>
+```
+
+Whether the connection of `account` accepted `update` before, by what this node has.
+
+### `FullNodeStore::sessions_to_follow`
+
+`src/store/connections.rs`
+
+```rust
+pub async fn sessions_to_follow(&self, account: &ChannelAccount, among: SessionChange) -> Result<Vec<SessionId>, StoreError>
+```
+
+The Sessions that the connection of `account` delivers for, as far as `among` names them.
+
+They took an input from the account, by their Logs here, whichever node gave it to them. One
+whose Log has ended is among them until the connection is done with it, through that end.
+
 ### `FullNodeStore::over`
 
 ```rust
@@ -1163,15 +1209,19 @@ Configuration ownership for the host components assembled by the application.
 
 Connections between a messaging protocol and Sessions.
 
-A connection owns its routing state; adapters own only protocol interpretation.
+A connection owns its routing state; adapters own only protocol interpretation. An account has a
+connection on the node that holds it, and the nodes the owner lists for it take turns at that.
 
-- struct `channel::Channel` — A running connection.
+- struct `channel::Channel` — The connection of an account that this node holds.
+- struct `channel::ChannelDeps` — What every connection of this node works with.
 - enum `channel::ChannelError` — Why a connection stopped or could not start.
 - struct `channel::ChannelFailure` — Why a connection failed, and the recorded mapper call responsible, when one exists.
 - enum `channel::ChannelState` — Where a configured connection is in its life.
 - struct `channel::ChannelStatus` — A connection's state, and the deliveries that failed for good.
-- struct `channel::ChannelSupervisor` — Maintains the configured connections and joins each old owner before replacing it.
+- struct `channel::ChannelSupervisor` — Maintains the configured connections, and waits until one has stopped before it replaces it.
 - struct `channel::ConnectionSettings` — One configured account and its host routing policy.
+- struct `channel::DeliveryFailure` — A delivery that failed for good, and whose reply it was.
+- struct `channel::HeldAccount` — A channel account that this node took, and holds until it lets go of it or another node takes it over.
 - const `channel::TABLE_OWNER` — Named connection tables, interpreted by the host and admitted by the registry.
 
 ## struct `channel::Channel`
@@ -1184,18 +1234,20 @@ pub struct Channel {
 }
 ```
 
-A running connection.
+The connection of an account that this node holds.
 
 Shutdown signals the connection actor and all its helpers, then waits for them.
 
 ### `channel::Channel::start`
 
 ```rust
-pub fn start(kernel: Arc<Kernel>, adapter: Arc<dyn Adapter>, settings: ConnectionSettings, code: CodeRef, clock: Arc<dyn Clock>, node_overview: crate::status::NodeOverview) -> Self
+pub fn start(deps: ChannelDeps, identified: Arc<dyn IdentifiedChannel>, held: HeldAccount, settings: ConnectionSettings, code: CodeRef, stop: &CancellationToken) -> Self
 ```
 
-Start the connection; it carries addressed messages to Sessions and their replies back
-until shutdown.
+Start the connection of the `identified` account in the hold `held`.
+
+It carries addressed messages to Sessions and their replies back until shutdown, until
+`stop` is cancelled, or until the hold ends.
 
 ### `channel::Channel::status`
 
@@ -1219,6 +1271,32 @@ Implements:
 impl Drop for Channel
 ```
 
+## struct `channel::ChannelDeps`
+
+`src/channel.rs`
+
+```rust
+pub struct ChannelDeps {
+    pub kernel: std::sync::Arc<enco_kernel::Kernel>,
+    pub store: std::sync::Arc<crate::store::FullNodeStore>,
+    pub clock: std::sync::Arc<dyn Clock>,
+    pub node_overview: crate::status::NodeOverview,
+}
+```
+
+What every connection of this node works with.
+
+- `kernel` — Takes the input, and gives what the Sessions say.
+- `store` — Holds the accounts, and keeps what their connections commit.
+- `clock` — Gives an input the time it arrived.
+- `node_overview` — Says where a Session is that another node holds.
+
+Implements:
+
+```rust
+impl Clone for ChannelDeps
+```
+
 ## enum `channel::ChannelError`
 
 `src/channel.rs`
@@ -1226,6 +1304,7 @@ impl Drop for Channel
 ```rust
 pub enum ChannelError {
     Kernel(enco_kernel::KernelError),
+    Store(enco_kernel::StoreError),
     Registry(enco_kernel::RegistryError),
     State(serde_json::Error),
     Protocol(enco_kernel::ChannelCallError),
@@ -1238,11 +1317,12 @@ pub enum ChannelError {
 Why a connection stopped or could not start.
 
 - `Kernel` — The kernel failed to accept input or report Session facts.
+- `Store` — What the store has of the account could not be read or written.
 - `Registry` — The registry failed while reporting a mapper call's result.
 - `State` — The stored connection state cannot be read.
 - `Protocol` — The protocol failed in a way that stops the connection.
 - `Task` — A task of the connection stopped unexpectedly.
-- `Unjoined` — The owner did not complete cleanup, so its helpers may still be running.
+- `Unjoined` — The connection's task did not complete its cleanup, so its helpers may still be running.
 - `Config` — The channel's configuration is invalid, such as a malformed bot token.
 
 Implements:
@@ -1256,6 +1336,7 @@ impl From<ChannelCallError> for ChannelError
 impl From<Error> for ChannelError
 impl From<KernelError> for ChannelError
 impl From<RegistryError> for ChannelError
+impl From<StoreError> for ChannelError
 ```
 
 ## struct `channel::ChannelFailure`
@@ -1291,15 +1372,23 @@ pub enum ChannelState {
     Opening {
         retrying: Option<ChannelFailure>,
     },
+    Standby {
+        holder: Option<NodeName>,
+        others_first: Option<ChannelFailure>,
+        copy_stopped: Option<String>,
+    },
     Running,
     Stopped {
         failure: Option<ChannelFailure>,
     },
     Duplicate {
-        owner: String,
+        served_by: String,
     },
     AwaitingSecret {
         secret: SecretName,
+    },
+    Elsewhere {
+        nodes: Nodes,
     },
 }
 ```
@@ -1308,14 +1397,25 @@ Where a configured connection is in its life.
 
 - `Opening` — Identifying the account; while it retries, the latest retryable failure.
   - `retrying` — The failure the next attempt follows, absent before any failed.
-- `Running` — Receiving and delivering.
+- `Standby` — This node can serve the account, and takes it when its turn comes.
+  - `holder` — The node that holds the account now; absent while none does.
+  - `others_first` — Why this node lets the others listed go first for now, wherever the owner lists it: what
+    the service failed with when this node last served the account.
+  - `copy_stopped` — Why the copy this node keeps of the connection takes nothing more, if so: once it took
+    the account it would go on from there.
+- `Running` — Receiving and delivering, or waiting to while this node is out of contact.
 - `Stopped` — Stopped by shutdown or a change, or on a failure that needs the owner.
   - `failure` — Why it stopped, when it stopped on a failure.
-- `Duplicate` — Not started, because another connection already owns the account.
-  - `owner` — The connection that owns the account.
+- `Duplicate` — Not started, because another connection of this node serves the account, or is to.
+  - `served_by` — The name of that connection.
 - `AwaitingSecret` — Not started, because a secret the account reads is not open on this node; it opens once
   the owner sets it.
   - `secret` — The first such secret, by name.
+- `Elsewhere` — Not for this node: the owner lists others for the account.
+
+  Which account it is takes the account's secrets to find out, so this node does not know
+  which of them serves it.
+  - `nodes` — The nodes listed.
 
 Implements:
 
@@ -1331,17 +1431,17 @@ impl Serialize for ChannelState
 ```rust
 pub struct ChannelStatus {
     pub name: String,
-    pub key: Option<String>,
+    pub account: Option<ChannelAccount>,
     pub state: ChannelState,
     pub menu_failure: Option<String>,
-    pub recent_failures: Vec<enco_kernel::DeliveryStatus>,
+    pub recent_failures: Vec<DeliveryFailure>,
 }
 ```
 
 A connection's state, and the deliveries that failed for good.
 
 - `name` — The connection's name in the `channel` table.
-- `key` — The account's state key, `<protocol>:<account>`, once the mapper identified it.
+- `account` — The account, once the service said which it is.
 - `state` — Where the connection is in its life.
 - `menu_failure` — Why publishing the protocol command menu failed; the connection continues running.
 - `recent_failures` — The latest deliveries that failed for good.
@@ -1362,16 +1462,18 @@ pub struct ChannelSupervisor {
 }
 ```
 
-Maintains the configured connections and joins each old owner before replacing it.
+Maintains the configured connections, and waits until one has stopped before it replaces it.
 
 ### `channel::ChannelSupervisor::start`
 
 ```rust
-pub fn start(kernel: Arc<Kernel>, store: Arc<dyn Store>, secrets: &dyn Secrets, clock: Arc<dyn Clock>, node_overview: crate::status::NodeOverview) -> Self
+pub fn start(deps: ChannelDeps, secrets: &dyn Secrets) -> Self
 ```
 
 Follow the registry's active view and this node's open secrets, opening accounts through
 their fixed mapper code.
+
+From then on the other nodes may ask this one to let go of an account.
 
 ### `channel::ChannelSupervisor::status`
 
@@ -1419,7 +1521,9 @@ One configured account and its host routing policy.
 - `plugin` — Registered mapper plugin.
 - `base_url` — Service origin, with an optional base path.
 - `owner` — Protocol ID of the owner.
-- `nodes` — The nodes this account may run on, in the owner's order of preference.
+- `nodes` — The nodes this account may be on, in the owner's order of preference.
+
+  The first that is there and can serve it does, and another goes on for it while it is away.
 - `secrets` — The mapper's declared credential names mapped to the secrets that fill them; these are
   the secrets the account reads.
 - `context` — Maximum number of earlier group messages quoted with the next input.
@@ -1436,17 +1540,6 @@ One configured account and its host routing policy.
 - `name` — The connection's name in the `channel` table; a Session it creates without a name of the
   conversation's own is named after it and the conversation.
 
-### `channel::ConnectionSettings::held_by`
-
-```rust
-pub fn held_by(&self, node: &NodeName) -> bool
-```
-
-Whether `node` holds this account, and so runs its connection.
-
-The first of `nodes` holds it. An account has at most one holder, and nothing can yet
-prove that an earlier holder stopped, so the holder never moves to another node.
-
 Implements:
 
 ```rust
@@ -1455,6 +1548,66 @@ impl<'de> Deserialize<'de> for ConnectionSettings
 impl Eq for ConnectionSettings
 impl PartialEq for ConnectionSettings
 impl Serialize for ConnectionSettings
+```
+
+## struct `channel::DeliveryFailure`
+
+`src/channel.rs`
+
+```rust
+pub struct DeliveryFailure {
+    pub settlement: DeliverySettlement,
+    pub session: SessionRef,
+}
+```
+
+A delivery that failed for good, and whose reply it was.
+
+- `settlement` — What was delivered, and what came of it.
+- `session` — The Session that said it.
+
+Implements:
+
+```rust
+impl Serialize for DeliveryFailure
+```
+
+## struct `channel::HeldAccount`
+
+`src/store/accounts.rs`
+
+```rust
+pub struct HeldAccount {
+    /* private fields */
+}
+```
+
+A channel account that this node took, and holds until it lets go of it or another node takes
+it over.
+
+The node serves an account only in a hold it began since it started, so whatever it had on its
+way before does nothing.
+
+### `channel::HeldAccount::account`
+
+```rust
+pub fn account(&self) -> &ChannelAccount
+```
+
+The account that this node took.
+
+### `channel::HeldAccount::epoch`
+
+```rust
+pub fn epoch(&self) -> Epoch
+```
+
+Which hold of the account this is.
+
+Implements:
+
+```rust
+impl Clone for HeldAccount
 ```
 
 ## const `channel::TABLE_OWNER`
@@ -6721,7 +6874,7 @@ Readers order by kind in the order written here, then by name.
 - `Plugin` — A plugin that runs or would run here, whose `[plugin.<name>]` settings map a fixed
   credential to the secret.
 - `Endpoint` — An endpoint in effect on this node, whose `secret` names it.
-- `Channel` — A channel account this node holds, whose `secrets` map a credential to it.
+- `Channel` — A channel account that may be on this node, whose `secrets` map a credential to it.
 - `Variable` — A variable registered under `[env]` that names it; the processes Enco starts are given
   its value.
 

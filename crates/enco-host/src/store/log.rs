@@ -116,6 +116,20 @@ pub(super) fn log_entry(
         .backend()
 }
 
+/// The Sessions whose Logs here record that they took the input `event`.
+pub(super) fn takers(
+    connection: &Connection,
+    event: EventId,
+) -> Result<Vec<SessionId>, StoreError> {
+    connection
+        .prepare("SELECT session_id FROM log WHERE event_id=?")
+        .backend()?
+        .query_map([event.to_string()], |row| rows::text(row, 0))
+        .backend()?
+        .collect::<Result<_, _>>()
+        .backend()
+}
+
 fn query_entries(
     connection: &Connection,
     sql: &str,
@@ -130,39 +144,37 @@ fn query_entries(
         .backend()
 }
 
-/// Where the message with this protocol ID, from this channel conversation, was consumed.
+/// Where each Session that was given it consumed the message with this protocol ID, from this
+/// conversation of `account`.
 ///
-/// Protocols keep message IDs unique within a conversation, so at most one input matches.
+/// Protocols keep message IDs unique within a conversation, so at most one input matches in each.
 pub(super) fn consumed_message(
     connection: &Connection,
-    protocol: &str,
-    account: &str,
+    account: &ChannelAccount,
     conversation: &str,
     message: &str,
-) -> Result<Option<ConsumedMessage>, StoreError> {
-    // Only an owner's command asks, so this scans the Log instead of indexing every input.
+) -> Result<Vec<ConsumedMessage>, StoreError> {
     connection
-        .query_row(
+        .prepare(
             "SELECT session_id,epoch,seq,json_extract(body,'$.event.source.owner')
              FROM log
-             WHERE kind='event_consumed'
+             WHERE account=?
                AND json_extract(body,'$.event.body.kind')='user_message'
-               AND json_extract(body,'$.event.source.protocol')=?
-               AND json_extract(body,'$.event.source.account')=?
                AND json_extract(body,'$.event.source.conversation')=?
                AND json_extract(body,'$.event.source.message')=?",
-            params![protocol, account, conversation, message],
-            |r| {
-                Ok(ConsumedMessage {
-                    session: rows::text(r, 0)?,
-                    pos: LogPos {
-                        epoch: Epoch(rows::unsigned(r, 1)?),
-                        seq: Seq(rows::unsigned(r, 2)?),
-                    },
-                    owner: r.get(3)?,
-                })
-            },
         )
-        .optional()
+        .backend()?
+        .query_map(params![account.as_str(), conversation, message], |r| {
+            Ok(ConsumedMessage {
+                session: rows::text(r, 0)?,
+                pos: LogPos {
+                    epoch: Epoch(rows::unsigned(r, 1)?),
+                    seq: Seq(rows::unsigned(r, 2)?),
+                },
+                owner: r.get(3)?,
+            })
+        })
+        .backend()?
+        .collect::<Result<_, _>>()
         .backend()
 }

@@ -1,20 +1,27 @@
 //! Connections between a messaging protocol and Sessions.
 //!
-//! A connection owns its routing state; adapters own only protocol interpretation.
+//! A connection owns its routing state; adapters own only protocol interpretation. An account has a
+//! connection on the node that holds it, and the nodes the owner lists for it take turns at that.
+mod account;
 mod connection;
 mod health;
 mod projection;
 mod settings;
+mod state;
 mod supervisor;
 mod transport;
 pub(crate) use settings::account_secrets;
 pub use settings::{ConnectionSettings, TABLE_OWNER};
+use state::{Appearance, Cursor, Route, State};
 pub use supervisor::ChannelSupervisor;
 
+use crate::store::FullNodeStore;
+pub use crate::store::HeldAccount;
 use enco_core::*;
 use enco_kernel::{
     Accepted, ChannelAction as Action, ChannelAdapter as Adapter, ChannelCallError,
-    ChannelFault as Fault, ChannelIdentity as Identity, Clock, Kernel, KernelError,
+    ChannelFault as Fault, ChannelIdentity as Identity, Clock, IdentifiedChannel, Kernel,
+    KernelError, StoreError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,7 +29,7 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use tokio::task::JoinHandle;
+use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 /// Why a connection stopped or could not start.
@@ -31,6 +38,9 @@ pub enum ChannelError {
     /// The kernel failed to accept input or report Session facts.
     #[error(transparent)]
     Kernel(#[from] KernelError),
+    /// What the store has of the account could not be read or written.
+    #[error(transparent)]
+    Store(#[from] StoreError),
     /// The registry failed while reporting a mapper call's result.
     #[error(transparent)]
     Registry(#[from] enco_kernel::RegistryError),
@@ -43,8 +53,8 @@ pub enum ChannelError {
     /// A task of the connection stopped unexpectedly.
     #[error("channel task: {0}")]
     Task(String),
-    /// The owner did not complete cleanup, so its helpers may still be running.
-    #[error("channel owner did not finish shutdown: {0}")]
+    /// The connection's task did not complete its cleanup, so its helpers may still be running.
+    #[error("a channel connection did not finish its shutdown: {0}")]
     Unjoined(tokio::task::JoinError),
     /// The channel's configuration is invalid, such as a malformed bot token.
     #[error("channel configuration: {0}")]
@@ -58,49 +68,62 @@ impl ChannelError {
             _ => None,
         }
     }
+
+    /// Whether this says only that the node does not hold the account any more.
+    fn is_not_held(&self) -> bool {
+        matches!(
+            self,
+            Self::Kernel(KernelError::Store(StoreError::AccountNotHeld { .. }))
+                | Self::Protocol(ChannelCallError::NotSent(_))
+        )
+    }
+
+    /// The protocol's failure, when the same may go well once this node tries again after a while.
+    fn retryable_fault(&self) -> Option<&Fault> {
+        match self {
+            Self::Protocol(ChannelCallError::Protocol(fault))
+                if !fault.fatal && fault.failure.retryable =>
+            {
+                Some(fault)
+            }
+            _ => None,
+        }
+    }
 }
 
-/// A connection's committed state, which the host alone reads and writes.
-#[derive(Clone, Serialize, Deserialize)]
-struct State {
-    protocol: Option<Value>,
-    chats: BTreeMap<String, SessionId>,
-    context: BTreeMap<String, Vec<EarlierMessage>>,
-    everyone: std::collections::BTreeSet<String>,
-    outbound: BTreeMap<SessionId, Cursor>,
-    sending: Option<Delivery>,
-    children: BTreeMap<SessionId, Appearance>,
-    activity: BTreeMap<RunId, connection::activity::Card>,
+/// What every connection of this node works with.
+#[derive(Clone)]
+pub struct ChannelDeps {
+    /// Takes the input, and gives what the Sessions say.
+    pub kernel: Arc<Kernel>,
+    /// Holds the accounts, and keeps what their connections commit.
+    pub store: Arc<FullNodeStore>,
+    /// Gives an input the time it arrived.
+    pub clock: Arc<dyn Clock>,
+    /// Says where a Session is that another node holds.
+    pub node_overview: crate::status::NodeOverview,
 }
 
-/// Where a conversation's route leads; a route to an archived Session, or to one that is no more,
-/// counts as no route.
-enum Route {
-    /// The conversation has no route.
-    Unrouted,
-    /// It goes to this unarchived Session.
-    Live(SessionId),
-    /// It led to this archived Session, so it has no route.
-    Archived(SessionName),
-}
-
-impl Route {
-    /// The route `conversation` has in `chats`.
-    async fn of(
-        kernel: &Kernel,
-        chats: &BTreeMap<String, SessionId>,
-        conversation: &str,
-    ) -> Result<Self, ChannelError> {
-        let Some(id) = chats.get(conversation) else {
-            return Ok(Self::Unrouted);
-        };
-        let Some(session) = unless_gone(kernel.session(*id).await)? else {
-            return Ok(Self::Unrouted);
-        };
-        Ok(match session.archived_at {
-            Some(_) => Self::Archived(session.name),
-            None => Self::Live(*id),
-        })
+impl ChannelDeps {
+    /// The latest deliveries through `account` that failed for good.
+    ///
+    /// Those of a Session this node has no more are left out: nothing can be done about them.
+    async fn recent_failures(
+        &self,
+        account: &ChannelAccount,
+    ) -> Result<Vec<DeliveryFailure>, KernelError> {
+        let mut failures = Vec::new();
+        for settlement in self.store.delivery_failures(account).await? {
+            let session = self.kernel.session(settlement.delivery.session).await;
+            if let Some(session) = unless_gone(session)? {
+                let session = session.reference();
+                failures.push(DeliveryFailure {
+                    settlement,
+                    session,
+                });
+            }
+        }
+        Ok(failures)
     }
 }
 
@@ -112,47 +135,14 @@ fn unless_gone<T>(read: Result<T, KernelError>) -> Result<Option<T>, KernelError
     }
 }
 
-/// How a Run's card or a child's conversation appears on the connection: what came of creating
-/// it, which happens once.
-#[derive(Clone, Serialize, Deserialize)]
-enum Appearance {
-    /// The protocol's ID for what was created: the card's message, or the conversation.
-    Shown(String),
-    /// The connection goes without it here: nothing is shown and nothing will be created.
-    ///
-    /// Creating it failed or its result is unknown, the protocol has no way to show it here, or
-    /// something else shows it, such as a draft.
-    Forgone,
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct Cursor {
-    processed: Option<LogPos>,
-    /// Where replies were going at `processed`, which is all a projection resumes from.
-    destination: Option<ReplyDestination>,
-}
-
-impl Cursor {
-    /// What the Log of `session` got after this cursor; none when the Session is no more.
-    ///
-    /// When it was taken over in there, where replies were going is read anew first: the input that
-    /// chose it may be among what the takeover left out.
-    async fn read_on(
-        &mut self,
-        kernel: &Kernel,
-        session: SessionId,
-    ) -> Result<Option<Vec<Entry>>, KernelError> {
-        let Some(entries) = unless_gone(kernel.log(session, self.processed).await)? else {
-            return Ok(None);
-        };
-        let taken_over = |entry: &Entry| entry.body.taken_over_at().is_some();
-        if let Some(processed) = self.processed
-            && entries.iter().any(taken_over)
-        {
-            self.destination = kernel.reply_destination(session, processed).await?;
-        }
-        Ok(Some(entries))
-    }
+/// A delivery that failed for good, and whose reply it was.
+#[derive(Serialize)]
+pub struct DeliveryFailure {
+    /// What was delivered, and what came of it.
+    #[serde(flatten)]
+    pub settlement: DeliverySettlement,
+    /// The Session that said it.
+    pub session: SessionRef,
 }
 
 /// A connection's state, and the deliveries that failed for good.
@@ -160,14 +150,14 @@ impl Cursor {
 pub struct ChannelStatus {
     /// The connection's name in the `channel` table.
     pub name: String,
-    /// The account's state key, `<protocol>:<account>`, once the mapper identified it.
-    pub key: Option<String>,
+    /// The account, once the service said which it is.
+    pub account: Option<ChannelAccount>,
     /// Where the connection is in its life.
     pub state: ChannelState,
     /// Why publishing the protocol command menu failed; the connection continues running.
     pub menu_failure: Option<String>,
     /// The latest deliveries that failed for good.
-    pub recent_failures: Vec<enco_kernel::DeliveryStatus>,
+    pub recent_failures: Vec<DeliveryFailure>,
 }
 
 /// Where a configured connection is in its life.
@@ -179,23 +169,42 @@ pub enum ChannelState {
         /// The failure the next attempt follows, absent before any failed.
         retrying: Option<ChannelFailure>,
     },
-    /// Receiving and delivering.
+    /// This node can serve the account, and takes it when its turn comes.
+    Standby {
+        /// The node that holds the account now; absent while none does.
+        holder: Option<NodeName>,
+        /// Why this node lets the others listed go first for now, wherever the owner lists it: what
+        /// the service failed with when this node last served the account.
+        others_first: Option<ChannelFailure>,
+        /// Why the copy this node keeps of the connection takes nothing more, if so: once it took
+        /// the account it would go on from there.
+        copy_stopped: Option<String>,
+    },
+    /// Receiving and delivering, or waiting to while this node is out of contact.
     Running,
     /// Stopped by shutdown or a change, or on a failure that needs the owner.
     Stopped {
         /// Why it stopped, when it stopped on a failure.
         failure: Option<ChannelFailure>,
     },
-    /// Not started, because another connection already owns the account.
+    /// Not started, because another connection of this node serves the account, or is to.
     Duplicate {
-        /// The connection that owns the account.
-        owner: String,
+        /// The name of that connection.
+        served_by: String,
     },
     /// Not started, because a secret the account reads is not open on this node; it opens once
     /// the owner sets it.
     AwaitingSecret {
         /// The first such secret, by name.
         secret: SecretName,
+    },
+    /// Not for this node: the owner lists others for the account.
+    ///
+    /// Which account it is takes the account's secrets to find out, so this node does not know
+    /// which of them serves it.
+    Elsewhere {
+        /// The nodes listed.
+        nodes: Nodes,
     },
 }
 
@@ -217,17 +226,33 @@ impl From<&ChannelError> for ChannelFailure {
     }
 }
 
-/// A running connection.
+/// The connection of an account that this node holds.
 ///
 /// Shutdown signals the connection actor and all its helpers, then waits for them.
 pub struct Channel {
     name: String,
-    key: String,
-    kernel: Arc<Kernel>,
+    account: ChannelAccount,
+    deps: ChannelDeps,
     stop: CancellationToken,
+    finish: CancellationToken,
     state: Arc<Mutex<ChannelState>>,
     menu_failure: Arc<Mutex<Option<String>>>,
+    ended: watch::Receiver<Option<Ended>>,
     task: Mutex<Option<JoinHandle<Result<(), ChannelError>>>>,
+}
+
+/// Why a connection ended.
+#[derive(Clone)]
+enum Ended {
+    /// It was told to stop, or to finish.
+    Finished,
+    /// This node does not hold the account any more.
+    NotHeld,
+    /// It read nothing for so long that another node may fare better, and this is what the service
+    /// failed with last.
+    Unanswered(ChannelFailure),
+    /// It failed in a way that needs the owner, as its state says.
+    Failed,
 }
 
 pub(crate) fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -237,58 +262,69 @@ pub(crate) fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Channel {
-    /// Start the connection; it carries addressed messages to Sessions and their replies back
-    /// until shutdown.
+    /// Start the connection of the `identified` account in the hold `held`.
+    ///
+    /// It carries addressed messages to Sessions and their replies back until shutdown, until
+    /// `stop` is cancelled, or until the hold ends.
     pub fn start(
-        kernel: Arc<Kernel>,
-        adapter: Arc<dyn Adapter>,
+        deps: ChannelDeps,
+        identified: Arc<dyn IdentifiedChannel>,
+        held: HeldAccount,
         settings: ConnectionSettings,
         code: CodeRef,
-        clock: Arc<dyn Clock>,
-        node_overview: crate::status::NodeOverview,
+        stop: &CancellationToken,
     ) -> Self {
         let name = settings.name.clone();
-        let key = adapter.identity().key();
-        let stop = CancellationToken::new();
+        let account = held.account().clone();
+        let (stop, finish) = (stop.child_token(), CancellationToken::new());
         let state = Arc::new(Mutex::new(ChannelState::Running));
         let menu_failure = Arc::new(Mutex::new(None));
+        let (ending, ended) = watch::channel(None);
+        let start = connection::Start {
+            deps: deps.clone(),
+            identified,
+            held,
+            settings,
+            code,
+            stop: stop.clone(),
+            finish: finish.clone(),
+            menu_failure: menu_failure.clone(),
+        };
         let task = tokio::spawn({
-            let kernel = kernel.clone();
-            let stop = stop.clone();
-            let state = state.clone();
-            let key = key.clone();
-            let menu_failure = menu_failure.clone();
+            let (state, account) = (state.clone(), account.clone());
             async move {
-                let exit = connection::run(connection::Start {
-                    kernel,
-                    adapter,
-                    settings,
-                    code,
-                    clock,
-                    stop,
-                    menu_failure,
-                    node_overview,
-                })
-                .await;
-                let failure = exit
-                    .stopped
-                    .as_ref()
-                    .or(exit.shutdown.as_ref().err())
-                    .map(ChannelFailure::from);
-                if let Some(failure) = &failure {
-                    tracing::error!(%key, error = %failure.reason, "channel stopped");
-                }
+                let exit = connection::run(start).await;
+                let failed = exit.stopped.as_ref().or(exit.shutdown.as_ref().err());
+                let (why, failure) = match failed {
+                    None => (Ended::Finished, None),
+                    Some(error) if error.is_not_held() => (Ended::NotHeld, None),
+                    Some(error) => {
+                        tracing::error!(%account, %error, "channel stopped");
+                        let failure = ChannelFailure::from(error);
+                        let why = match error.retryable_fault() {
+                            Some(_) => Ended::Unanswered(failure.clone()),
+                            None => Ended::Failed,
+                        };
+                        (why, Some(failure))
+                    }
+                };
                 *lock(&state) = ChannelState::Stopped { failure };
-                exit.shutdown
+                ending.send_replace(Some(why));
+                match exit.shutdown {
+                    Err(error) if error.is_not_held() => Ok(()),
+                    shutdown => shutdown,
+                }
             }
         });
         Self {
             name,
-            key,
-            kernel,
+            account,
+            deps,
             stop,
+            finish,
             state,
             menu_failure,
+            ended,
             task: Mutex::new(Some(task)),
         }
     }
@@ -299,11 +335,28 @@ impl Channel {
         let menu_failure = lock(&self.menu_failure).clone();
         Ok(ChannelStatus {
             name: self.name.clone(),
-            key: Some(self.key.clone()),
+            account: Some(self.account.clone()),
             state,
             menu_failure,
-            recent_failures: self.kernel.delivery_failures(&self.key).await?,
+            recent_failures: self.deps.recent_failures(&self.account).await?,
         })
+    }
+
+    /// Have the connection stop once it has sent the reply it is sending, so that another node goes
+    /// on after it; why it ended, once it has.
+    async fn finish(&self) -> Ended {
+        self.finish.cancel();
+        self.ended().await
+    }
+
+    /// Why the connection ended, once it and its helpers have.
+    async fn ended(&self) -> Ended {
+        let mut ended = self.ended.clone();
+        let ended = ended.wait_for(Option::is_some).await.ok();
+        // A task that stopped without saying why did not finish its shutdown, which fails then.
+        ended
+            .and_then(|ended| ended.clone())
+            .unwrap_or(Ended::Failed)
     }
 
     /// Stop the connection and wait until it and its helpers have stopped.

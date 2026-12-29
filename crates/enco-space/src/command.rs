@@ -1,8 +1,9 @@
 //! Commands to the control plane: what each asks it to record.
 use crate::Root;
 use enco_core::{
-    AbsenceId, Addresses, CommandId, DateTime, Epoch, HolderChangeCause, IfTaken, Member, MemoryId,
-    NodeId, Registration, Relay, Sealed, SecretName, SessionId, Statement, Uptime, Utc,
+    AbsenceId, Addresses, ChannelAccount, CommandId, CommitPos, DateTime, Epoch, HolderChangeCause,
+    IfTaken, Member, MemoryId, NodeId, Registration, Relay, Sealed, SecretName, SessionId,
+    Statement, Uptime, Utc,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -139,6 +140,34 @@ pub enum CommandBody {
         to: NodeId,
         /// Why the holder changes.
         cause: HolderChangeCause,
+    },
+    /// Have a node hold a channel account from now on.
+    ///
+    /// Accepted for a full node, in the hold the command names, when no other node holds the
+    /// account or the one that does is in the absence the command goes by. So of several nodes
+    /// that ask at once only the first gets it, and a command that arrives late does nothing.
+    TakeAccount {
+        /// The account to hold.
+        account: ChannelAccount,
+        /// The latest hold of the account, which the new one follows; none when no node ever held
+        /// it.
+        after: Option<Epoch>,
+        /// The node that is to hold it.
+        node: NodeId,
+        /// The absence of the node that holds it, when the command goes by that.
+        absence: Option<AbsenceId>,
+    },
+    /// Record that the node that holds a channel account let go of it.
+    ///
+    /// Accepted while the account is in the hold the command names.
+    ReleaseAccount {
+        /// The account that was let go of.
+        account: ChannelAccount,
+        /// The hold that ends.
+        held: Epoch,
+        /// The last commit to the account, which the node makes none after; none when there never
+        /// was one.
+        end: Option<CommitPos>,
     },
     /// Withdraw the command that carries the same identity.
     ///

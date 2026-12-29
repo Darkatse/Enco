@@ -234,9 +234,10 @@ impl Forwarding {
         let mut last = None;
         for ((number, event), answer) in to_hand_over.inputs.iter().zip(answers) {
             if let InputAnswer::Refused = answer {
-                let id = event.id;
-                let remove =
-                    move |database: &mut Database| accept::remove(&database.connection, id);
+                let (session, id) = (event.session, event.id);
+                let remove = move |database: &mut Database| {
+                    accept::remove(&database.connection, session, id)
+                };
                 let removed = self.database.write(remove).await;
                 removed.map_err(|error| HeldUpCause::Failed {
                     reason: error.to_string(),

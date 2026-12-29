@@ -5,7 +5,7 @@ use enco_core::{NodeId, SessionId};
 use enco_kernel::StoreError;
 use rusqlite::{Transaction, TransactionBehavior};
 use std::{collections::BTreeSet, ops::Deref};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 /// Where the store tells what it changed: one sender for each kind of change.
 #[derive(Clone)]
@@ -17,6 +17,9 @@ pub(super) struct ChangeSenders {
     /// The trees that got a commit or an input, each by its root; the archive of a child is a
     /// commit too, and changes no Log.
     pub(super) tree: broadcast::Sender<SessionId>,
+    /// Told whenever the connection of some channel account got a commit; there are few of them, so
+    /// whoever follows looks at each.
+    pub(super) connection: watch::Sender<()>,
 }
 
 impl Default for ChangeSenders {
@@ -25,6 +28,7 @@ impl Default for ChangeSenders {
             log: broadcast::Sender::new(SESSION_CHANGES_CAPACITY),
             inbox: broadcast::Sender::new(SESSION_CHANGES_CAPACITY),
             tree: broadcast::Sender::new(SESSION_CHANGES_CAPACITY),
+            connection: watch::Sender::new(()),
         }
     }
 }
@@ -42,6 +46,7 @@ pub(super) struct SessionTransaction<'a> {
     log: BTreeSet<SessionId>,
     inbox: BTreeSet<SessionId>,
     tree: BTreeSet<SessionId>,
+    connection: bool,
 }
 
 impl Database {
@@ -57,6 +62,7 @@ impl Database {
             log: BTreeSet::new(),
             inbox: BTreeSet::new(),
             tree: BTreeSet::new(),
+            connection: false,
         })
     }
 }
@@ -82,6 +88,11 @@ impl SessionTransaction<'_> {
         self.tree.insert(root);
     }
 
+    /// Note that the connection of a channel account got a commit in this transaction.
+    pub(super) fn connection_changed(&mut self) {
+        self.connection = true;
+    }
+
     /// Commit, then tell of each change noted.
     pub(super) fn commit(self) -> Result<(), StoreError> {
         self.tx.commit().backend()?;
@@ -94,6 +105,9 @@ impl SessionTransaction<'_> {
                 // With no one listening there is no one to tell.
                 let _ = sender.send(session);
             }
+        }
+        if self.connection {
+            self.change_senders.connection.send_replace(());
         }
         Ok(())
     }

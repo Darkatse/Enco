@@ -6,6 +6,7 @@
 use super::{
     BackendResult, CreatedTo, KnownNodes, StoreError,
     consensus::{self, Consensus, Published},
+    contact::InContact,
     content::Contents,
     control,
     database::Database,
@@ -35,7 +36,7 @@ pub struct SpaceStore {
     /// When the control plane last confirmed this node.
     pub(in crate::store) lease: Arc<OwnLease>,
     /// Which nodes are in contact, as `watching` tells it.
-    pub(in crate::store) contact: watch::Receiver<Contact>,
+    pub(in crate::store) in_contact: InContact,
     pub(in crate::store) watching: Following,
     pub(in crate::store) contents: Arc<Contents>,
     /// This node's record in the Space, as it was when the store opened; a node keeps its name.
@@ -91,7 +92,7 @@ impl SpaceStore {
 
     /// Which nodes of the Space are in contact, as this node can tell now and from now on.
     pub(crate) fn contact(&self) -> watch::Receiver<Contact> {
-        self.contact.clone()
+        self.in_contact.contact.clone()
     }
 
     /// The records of the Space's nodes as this node has applied them.

@@ -7,13 +7,13 @@
 use super::{Cursor, Identity};
 use enco_core::*;
 
-/// Advance through completed boundaries after the cursor; stop at the first one this connection
-/// delivers.
+/// Advance through completed boundaries after the cursor, by the `entries` that follow it; stop at
+/// the first one this connection delivers.
 pub(super) fn project(
     cursor: &mut Cursor,
     identity: &Identity,
     session: SessionId,
-    entries: Vec<Entry>,
+    entries: &mut impl Iterator<Item = Entry>,
 ) -> Option<(Delivery, Outgoing)> {
     let mut projection = DeliveryProjection::resume(cursor.destination.clone());
     for entry in entries {

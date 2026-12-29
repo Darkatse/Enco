@@ -13,7 +13,7 @@ pub(super) async fn call<T>(
     let verdict = match &result {
         Ok(_) => Some(Verdict::Ok),
         Err(ChannelCallError::Protocol(error)) => Some(Verdict::Failed(error.failure.clone())),
-        Err(ChannelCallError::Store(_)) => None,
+        Err(ChannelCallError::Store(_) | ChannelCallError::NotSent(_)) => None,
     };
     if let Some(verdict) = verdict {
         kernel.registry().report(code, verdict, None).await?;

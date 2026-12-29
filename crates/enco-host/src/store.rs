@@ -4,6 +4,7 @@
 //! It has two layers. [`SpaceStore`] is what every member keeps of its Space. [`FullNodeStore`],
 //! the one implementation of the kernel's persistence port, adds the trees of Sessions on top.
 mod accept;
+mod accounts;
 mod baselines;
 mod changes;
 mod commit;
@@ -44,6 +45,7 @@ mod test_link;
 mod tree_commits;
 
 use crate::{following::Following, sqlite::Ordered};
+pub use accounts::HeldAccount;
 pub(crate) use baselines::{BaselineEntry, HomeBaselines};
 use changes::ChangeSenders;
 pub use consensus::{KnownNodes, Quorums};
@@ -66,7 +68,7 @@ pub use opening::{Join, Joining, Opened, StorePaths};
 pub(in crate::store) use rows::{encode, signed};
 pub(crate) use secrets::{Outdated, SecretRecipient, StoredSecrets};
 pub(crate) use session_exchange::{HoldQuestion, HostQuestion, TreeProfiles};
-use session_exchange::{SessionExchange, Trees};
+use session_exchange::{SessionExchange, Telling};
 pub use space::SpaceStore;
 use std::{path::PathBuf, sync::Arc};
 
@@ -84,7 +86,7 @@ pub struct FullNodeStore {
     change_senders: ChangeSenders,
     /// What talks with the other nodes about Sessions.
     sessions: Arc<SessionExchange>,
-    /// This node's copies of the trees other nodes hold.
+    /// This node's copies of what other nodes hold.
     copies: Arc<Copies>,
     /// What hands the inputs accepted here to the nodes that hold their Sessions.
     forwarding: Arc<Forwarding>,
@@ -111,9 +113,13 @@ impl FullNodeStore {
             .run(|database| database.change_senders.clone())
             .await
             .backend()?;
-        let trees = Trees::new(database.clone(), change_senders.tree.clone());
-        let sessions = SessionExchange::new(Arc::clone(&space.exchange), trees);
-        let copies = Arc::new(Copies::new(&space, Arc::clone(&sessions)));
+        let telling = Telling::new(database.clone(), change_senders.clone());
+        let sessions = SessionExchange::new(Arc::clone(&space.exchange), telling);
+        let copies = Arc::new(Copies::new(
+            &space,
+            Arc::clone(&sessions),
+            change_senders.tree.clone(),
+        ));
         let forwarding = Arc::new(Forwarding::new(
             &space,
             Arc::clone(&sessions),
@@ -149,7 +155,7 @@ impl FullNodeStore {
     /// What went wrong between this node and the trees other nodes hold, as it stands now.
     fn troubles(&self) -> Troubles {
         Troubles {
-            stopped: self.copies.stopped(),
+            stopped: self.copies.stopped_trees(),
             held_up: self.forwarding.held_up(),
         }
     }

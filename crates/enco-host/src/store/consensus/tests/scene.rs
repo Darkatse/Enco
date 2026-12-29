@@ -82,9 +82,9 @@ async fn host(
     let contents = contents(&node.database);
     let exchange = Exchange::new(link.clone(), id, published.clone(), contents.clone());
     let lease = lease();
-    let (contact, _watching) =
+    let (in_contact, _watching) =
         contact::start(id, database.clone(), published.applied(), lease.clone());
-    tokio::spawn(report_contact(name, contact, told.clone()));
+    tokio::spawn(report_contact(name, in_contact.contact, told.clone()));
     tokio::spawn(report_confirmed(name, lease.clone(), told.clone()));
     let consensus = Consensus::start(
         &database,

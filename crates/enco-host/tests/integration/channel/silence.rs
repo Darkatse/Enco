@@ -26,7 +26,7 @@ async fn a_skipped_reply_keeps_its_note_but_only_deletes_the_activity_card() {
     } = harness(dir.path(), provider.clone()).await;
     let session = kernel.open_session("main").await.unwrap().id;
     let mut rx = kernel.subscribe(session).await.unwrap();
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("hello".into()))])
@@ -46,7 +46,7 @@ async fn a_skipped_reply_keeps_its_note_but_only_deletes_the_activity_card() {
             .success()
     );
     adapter.activity_enabled.store(true, Ordering::SeqCst);
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     remind(&kernel, session, schedule).await;
     let created = receive(&mut activity).await;
@@ -90,7 +90,7 @@ async fn a_skipped_reply_keeps_its_note_but_only_deletes_the_activity_card() {
 
     // A later ordinary reply still follows the same route and does not replay the skipped note.
     adapter.activity_enabled.store(false, Ordering::SeqCst);
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     remind(&kernel, session, schedule).await;
     let delivered = receive(&mut sending).await;

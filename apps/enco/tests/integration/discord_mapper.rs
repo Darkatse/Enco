@@ -22,13 +22,15 @@ async fn discord_preserves_split_text_and_renders_it_after_the_host_boundary() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"sent"})))
         .mount(&server)
         .await;
-    let (_root, _store, adapter) = channel::open(
+    let (_root, _store, identified) = channel::identify(
         include_bytes!(env!("ENCO_FACTORY_DISCORD")),
         "token",
         &format!("{}/api/v10", server.uri()),
     )
     .await;
-    assert_eq!(adapter.identity().key(), "discord:42");
+    let account = identified.identity().channel_account();
+    assert_eq!(account.as_str(), "discord:42");
+    let adapter = channel::connect(&*identified);
     let text = "| Name | Value |\n| --- | --- |\n| one | two |\n\n---\n```rust\nlet x = 1;\n```\n";
     let parts = adapter
         .split(Outgoing {

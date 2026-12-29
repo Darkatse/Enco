@@ -36,7 +36,7 @@ async fn groups_quote_bounded_context_and_keep_a_fresh_session_across_creation_p
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
     policy.context = 2;
-    let channel = start_with(&kernel, &store, &adapter, policy.clone());
+    let channel = start_with(&kernel, &store, &adapter, policy.clone()).await;
     receive(&mut polling).await;
     updates
         .send(vec![
@@ -87,7 +87,7 @@ async fn groups_quote_bounded_context_and_keep_a_fresh_session_across_creation_p
 
     // Changing the creation profile does not replace an already routed Session.
     policy.group_profile = Some("second".parse().unwrap());
-    let channel = start_with(&kernel, &store, &adapter, policy);
+    let channel = start_with(&kernel, &store, &adapter, policy).await;
     receive(&mut polling).await;
     updates
         .send(vec![group(
@@ -114,11 +114,67 @@ async fn groups_quote_bounded_context_and_keep_a_fresh_session_across_creation_p
     kernel.shutdown().await.unwrap();
 }
 
+/// A node that copied only a part of what another did has a state older than the last commits. The
+/// connection still knows what the group was shown, and finds the Session that was made for it. What
+/// was said there before goes along once more, and no more after that.
+#[tokio::test]
+async fn an_older_state_goes_on_with_what_was_committed_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![reply("one"), reply("two"), reply("three")]);
+    let mut h = group_harness(dir.path(), provider).await;
+    let mut policy = settings();
+    policy.group_profile = Some("group".parse().unwrap());
+    policy.context = 2;
+    let channel = start_with(&h.kernel, &h.store, &h.adapter, policy.clone()).await;
+    receive(&mut h.polling).await;
+    let background = group(1, "member", true, Action::Message("background".into()));
+    h.updates.send(vec![background]).await.unwrap();
+    assert_eq!(receive(&mut h.polling).await, json!(1));
+    let database = rusqlite::Connection::open(dir.path().join("enco.db")).unwrap();
+    database
+        .execute_batch("CREATE TEMP TABLE older AS SELECT * FROM connections")
+        .unwrap();
+    let ask = |at, text: &str| group(at, "owner", true, Action::Message(text.into()));
+    h.updates.send(vec![ask(2, "question")]).await.unwrap();
+    assert_eq!(receive(&mut h.polling).await, json!(2));
+    let answer = receive(&mut h.sending).await;
+    assert_eq!(answer.text, "one");
+    answer.result.send(Ok(())).unwrap();
+    channel.shutdown().await.unwrap();
+    database
+        .execute_batch("REPLACE INTO connections SELECT * FROM older")
+        .unwrap();
+
+    let channel = start_with(&h.kernel, &h.store, &h.adapter, policy).await;
+    assert_eq!(receive(&mut h.polling).await, json!(1));
+    for (at, question, expected) in [(3, "and now", "two"), (4, "and then", "three")] {
+        h.updates.send(vec![ask(at, question)]).await.unwrap();
+        assert_eq!(receive(&mut h.polling).await, json!(at));
+        let answer = receive(&mut h.sending).await;
+        assert_eq!(answer.text, expected);
+        answer.result.send(Ok(())).unwrap();
+    }
+    channel.shutdown().await.unwrap();
+    let sessions = records_here(&h.store).await;
+    let [session] = &sessions[..] else {
+        panic!("one Session expected")
+    };
+    let heard = consumed(&h.kernel, session.id).await.into_iter();
+    let heard = heard.map(|event| match event.body {
+        EventBody::UserMessage { text, earlier, .. } => (text, earlier.len()),
+        _ => panic!("message expected"),
+    });
+    let expected = [("question", 1), ("and now", 1), ("and then", 0)];
+    let expected = expected.map(|(text, earlier)| (text.to_owned(), earlier));
+    assert_eq!(heard.collect::<Vec<_>>(), expected);
+    h.kernel.shutdown().await.unwrap();
+}
+
 /// What a connection leaves when it stops between the two steps: the root its request created
 /// for the group `chat`, and nothing of the message.
 async fn root_without_its_message(kernel: &Kernel) -> SessionRecord {
     let request = enco_kernel::ConversationRoot {
-        connection: "controlled:bot".into(),
+        account: bot(),
         conversation: "chat".into(),
         replaces: None,
         name: "controlled:chat".parse().unwrap(),
@@ -131,7 +187,7 @@ async fn root_without_its_message(kernel: &Kernel) -> SessionRecord {
 async fn first_message(h: &mut Harness) -> String {
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&h.kernel, &h.store, &h.adapter, policy);
+    let channel = start_with(&h.kernel, &h.store, &h.adapter, policy).await;
     receive(&mut h.polling).await;
     let question = group(1, "owner", true, Action::Message("question".into()));
     h.updates.send(vec![question]).await.unwrap();
@@ -187,7 +243,7 @@ async fn only_new_owner_commands_open_groups_and_member_sources_survive_backtrac
     } = group_harness(dir.path(), provider.clone()).await;
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&kernel, &store, &adapter, policy);
+    let channel = start_with(&kernel, &store, &adapter, policy).await;
     receive(&mut polling).await;
     let mut open = group(5, "owner", true, Action::Everyone(Some(true)));
     open.key = "open".into();
@@ -276,7 +332,7 @@ async fn shutdown_cancels_an_attachment_read_and_groups_without_a_profile_explai
         mut fetching,
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![group(1, "owner", true, photo())])
@@ -324,7 +380,7 @@ async fn a_rejected_protocol_state_resets_once_and_duplicate_commands_advance_th
         value.key = format!("select-{offset}");
         value
     };
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![command(1, "work"), command(2, "later")])
@@ -336,10 +392,10 @@ async fn a_rejected_protocol_state_resets_once_and_duplicate_commands_advance_th
     assert_eq!(receive(&mut polling).await, json!(2));
     channel.shutdown().await.unwrap();
     *adapter.invalid_state.lock().await = Some(Some(json!(2)));
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     assert_eq!(receive(&mut polling).await, json!(2));
     assert_eq!(receive(&mut polling).await, Value::Null);
-    assert!(kernel.connection("controlled:bot").await.unwrap().unwrap()["protocol"].is_null());
+    assert!(store.connection_state(&bot()).await.unwrap().unwrap()["protocol"].is_null());
     updates
         .send(vec![command(1, "work"), command(2, "later")])
         .await
@@ -379,7 +435,7 @@ async fn archived_group_routes_create_fresh_sessions_with_transcribed_root_names
     } = group_harness(dir.path(), provider.clone()).await;
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&kernel, &store, &adapter, policy);
+    let channel = start_with(&kernel, &store, &adapter, policy).await;
     receive(&mut polling).await;
     let mut first = group(
         1,
@@ -452,4 +508,42 @@ async fn archived_group_routes_create_fresh_sessions_with_transcribed_root_names
     ));
     channel.shutdown().await.unwrap();
     kernel.shutdown().await.unwrap();
+}
+
+/// A node goes on with a group from before the group had its Session. Commands find that Session as
+/// a message does, and what it says there again is not taken for another's.
+#[tokio::test]
+async fn a_group_has_its_session_though_the_state_does_not_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![reply("one"), reply("two")]);
+    let mut h = group_harness(dir.path(), provider).await;
+    let mut policy = settings();
+    policy.group_profile = Some("group".parse().unwrap());
+    let channel = start_with(&h.kernel, &h.store, &h.adapter, policy.clone()).await;
+    receive(&mut h.polling).await;
+    let question = group(1, "owner", true, Action::Message("question".into()));
+    conversation::command(&mut h, question).await;
+    channel.shutdown().await.unwrap();
+    let database = rusqlite::Connection::open(dir.path().join("enco.db")).unwrap();
+    database
+        .execute_batch(
+            "DELETE FROM connections; DELETE FROM connection_commits WHERE update_key IS NULL;",
+        )
+        .unwrap();
+
+    let channel = start_with(&h.kernel, &h.store, &h.adapter, policy).await;
+    let again = receive(&mut h.sending).await;
+    assert_eq!(again.text, "one");
+    again.result.send(Ok(())).unwrap();
+    receive(&mut h.polling).await;
+    let mut back = group(2, "owner", true, Action::Backtrack);
+    back.input.reply_to = Some(again.id);
+    let (receipt, _) = conversation::command(&mut h, back).await;
+    assert!(receipt.starts_with("Back at that message."), "{receipt}");
+    let next = group(3, "owner", true, Action::Message("and now".into()));
+    let (answer, _) = conversation::command(&mut h, next).await;
+    assert_eq!(answer, "two");
+    assert_eq!(records_here(&h.store).await.len(), 1);
+    channel.shutdown().await.unwrap();
+    h.kernel.shutdown().await.unwrap();
 }

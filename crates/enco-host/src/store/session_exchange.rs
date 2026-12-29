@@ -1,14 +1,17 @@
 //! What this node and the other full nodes say to one another about Sessions.
 //!
-//! They ask what follows their copies of trees, hand over inputs for them, and have each other run
-//! calls.
+//! They ask what follows their copies of trees and of channel connections, hand over inputs, have
+//! each other run calls, and ask one that holds a channel account to let go of it.
 //!
 //! `SessionExchange` takes the questions about Sessions from the store's [`Exchange`], which knows
-//! nothing of them. What the trees answer it answers itself; a question about more than the store
-//! knows goes to the host, which writes the answer.
+//! nothing of them. What the store knows it answers itself; a question about more than that goes to
+//! the host, which writes the answer.
 mod calls;
+mod connections;
 mod hold;
 mod inputs;
+mod release;
+mod telling;
 #[cfg(test)]
 mod tests;
 mod trees;
@@ -22,23 +25,28 @@ use crate::{
     following::Following,
     link::{Incoming, Unreached},
 };
-use enco_core::{NodeId, SessionId, TreePos};
-use enco_kernel::RemoteCall;
+pub(super) use connections::{BroughtInput, CommitWithInput, ConnectionNext};
+use enco_core::{ChannelAccount, NodeId};
+use enco_kernel::{RemoteCall, StoreError};
 pub(crate) use hold::{HoldQuestion, TreeProfiles};
 pub(super) use inputs::{InputAnswer, InputsAnswer};
 use serde::de::DeserializeOwned;
 use std::{future::Future, sync::Arc};
+pub(super) use telling::{NextQuestion, Telling, ToldNext};
 use tokio_util::sync::CancellationToken;
-pub(super) use trees::{CopyNext, Next, NextQuestion, Progress, Trees};
+pub(super) use trees::{Next, TreeNext, TreeProgress};
 use wire::Kind;
 
 /// The one owner in the store of what this node asks the other full nodes about Sessions, and of
 /// how it answers what they ask.
 pub(super) struct SessionExchange {
     exchange: Arc<Exchange>,
-    trees: Trees,
+    /// What this node tells the others of what it has, and how far their copies have come.
+    pub(super) telling: Telling,
     /// Who answers what takes more than the store knows: the host.
     host: Taker<HostQuestion>,
+    /// Who lets go of a channel account that another node asks for.
+    channels: Taker<ChannelAccount>,
 }
 
 /// A question about Sessions that the host of a node answers.
@@ -55,13 +63,14 @@ pub(crate) enum HostQuestion {
 impl SessionExchange {
     /// What this node says over `exchange` about Sessions.
     ///
-    /// The questions of the other nodes about trees are answered from `trees`, which also take the
-    /// inputs they hand over.
-    pub(super) fn new(exchange: Arc<Exchange>, trees: Trees) -> Arc<Self> {
+    /// What the other nodes ask of its copies is answered by `telling`, which also takes the inputs
+    /// they hand over.
+    pub(super) fn new(exchange: Arc<Exchange>, telling: Telling) -> Arc<Self> {
         Arc::new(Self {
             exchange,
-            trees,
+            telling,
             host: Taker::default(),
+            channels: Taker::default(),
         })
     }
 
@@ -89,7 +98,7 @@ impl SessionExchange {
         let member = incoming.from();
         match kind {
             Kind::Next => {
-                while_awaited(incoming, stop, self.trees.answer(member, body)).await;
+                while_awaited(incoming, stop, self.telling.answer(member, body)).await;
             }
             Kind::Inputs => while_awaited(incoming, stop, self.answer_inputs(member, body)).await,
             Kind::Hold => {
@@ -101,6 +110,11 @@ impl SessionExchange {
             Kind::Call => {
                 if let Some(call) = read(body) {
                     self.host.hand(HostQuestion::Call(call), incoming);
+                }
+            }
+            Kind::Release => {
+                if let Some(account) = read(body) {
+                    self.channels.hand(account, incoming);
                 }
             }
         }
@@ -126,18 +140,6 @@ impl SessionExchange {
             reason: "no one there takes such a question now".into(),
         })
     }
-
-    /// Wait until `member` said that its copy of the tree of `root` ends at `end`, and that it was
-    /// told of the waiting input numbered `input`, if one is given.
-    pub(super) async fn until_copied(
-        &self,
-        member: NodeId,
-        root: SessionId,
-        end: Option<TreePos>,
-        input: Option<u64>,
-    ) {
-        self.trees.until_copied(member, root, end, input).await;
-    }
 }
 
 impl FullNodeStore {
@@ -148,6 +150,14 @@ impl FullNodeStore {
     /// answered is let go of: whoever asked finds no answer.
     pub(crate) fn host_questions(&self) -> Questions<HostQuestion> {
         self.sessions.host.questions()
+    }
+}
+
+/// What a question comes to when `error` keeps this node from asking it, or from reading the
+/// answer: no answer.
+fn unanswered(error: StoreError) -> Unreached {
+    Unreached::Unanswered {
+        reason: error.to_string(),
     }
 }
 

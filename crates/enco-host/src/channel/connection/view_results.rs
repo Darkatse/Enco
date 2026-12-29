@@ -1,4 +1,5 @@
-//! View request outcomes commit protocol identities, retry known refusals, and forget gone routes.
+//! What came of view requests: the protocol's IDs are committed, known refusals tried again, and
+//! conversations that are gone forgotten.
 use super::*;
 use activity::{Card, Completed, Operation};
 use enco_kernel::{ChannelActivityUpdate, ChannelBackoff};
@@ -79,7 +80,7 @@ impl Connection {
                 let mut state = self.state.clone();
                 let creation = match sent {
                     Some(conversation) => {
-                        state.chats.insert(conversation.clone(), session);
+                        state.routes.insert(conversation.clone(), session);
                         Appearance::Shown(conversation)
                     }
                     None => Appearance::Forgone,
@@ -90,8 +91,8 @@ impl Connection {
             Operation::Close { session } => {
                 let mut state = self.state.clone();
                 state.children.remove(&session);
-                if state.chats.get(&target) == Some(&session) {
-                    state.chats.remove(&target);
+                if state.routes.get(&target) == Some(&session) {
+                    state.routes.remove(&target);
                 }
                 self.commit(state, None).await?;
             }

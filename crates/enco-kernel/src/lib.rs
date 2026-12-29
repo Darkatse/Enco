@@ -37,7 +37,7 @@ pub use environment::{ENV_TABLE, Environment, Given};
 pub use fork::{ForkPart, fork_notice};
 pub use inspect::Inspection;
 pub use kernel::*;
-pub use limits::{CHANNEL_MAX_BACKOFF, IMAGE_MAX_BYTES, TRIAL_CALLS};
+pub use limits::{CHANNEL_MAX_BACKOFF, CHANNEL_UNANSWERED_MAX, IMAGE_MAX_BYTES, TRIAL_CALLS};
 pub use log_reader::LogReader;
 pub use nodes::NotFullNode;
 pub use phrase::{name_list, one_line, required_arguments};

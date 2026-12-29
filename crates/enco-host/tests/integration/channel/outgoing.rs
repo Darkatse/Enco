@@ -28,7 +28,7 @@ async fn settled_message_arrives_before_the_same_rounds_shell_finishes() {
             .unwrap()
             .success()
     );
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("start".into()))])
@@ -95,7 +95,7 @@ async fn restart_delivers_recorded_files_and_continues_after_missing_blobs() {
     std::fs::write(workspace.join("kept.txt"), "original bytes").unwrap();
     let session = kernel.open_session("main").await.unwrap();
     let mut entries = kernel.subscribe(session.id).await.unwrap();
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("seed".into()))])
@@ -128,7 +128,7 @@ async fn restart_delivers_recorded_files_and_continues_after_missing_blobs() {
     let path = enco_host::blob_path(&dir.path().join("blobs"), &missing.content);
     std::fs::remove_file(path).unwrap();
     std::fs::write(workspace.join("kept.txt"), "changed bytes").unwrap();
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     let file = receive(&mut sending).await;
     assert_eq!(file.text, "");
@@ -169,7 +169,7 @@ async fn a_split_failure_settles_as_failed_before_any_send_instead_of_recovering
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![reply("reply")])).await;
     adapter.split_failure.store(true, Ordering::SeqCst);
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("input".into()))])
@@ -184,7 +184,7 @@ async fn a_split_failure_settles_as_failed_before_any_send_instead_of_recovering
     assert!(
         matches!(&failures[0].settlement.outcome, Settlement::Failed { failure } if failure.code == code::PLUGIN_TRAP)
     );
-    assert!(kernel.connection("controlled:bot").await.unwrap().unwrap()["sending"].is_null());
+    assert!(store.connection_state(&bot()).await.unwrap().unwrap()["sending"].is_null());
     kernel.shutdown().await.unwrap();
 }
 
@@ -210,7 +210,7 @@ async fn deliveries_and_receipts_share_pacing_and_started_waits_finish_on_stop()
         jitter_ms: 0,
     });
     adapter.split_lines.store(true, Ordering::SeqCst);
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("start".into()))])
@@ -257,12 +257,15 @@ async fn deliveries_and_receipts_share_pacing_and_started_waits_finish_on_stop()
     kernel.shutdown().await.unwrap();
 }
 
+/// Replies to a conversation that is gone fail without another send, until the owner writes in it
+/// again.
 #[tokio::test]
-async fn replies_to_a_gone_conversation_fail_without_another_send() {
+async fn a_gone_conversation_is_sent_nothing_until_it_is_written_in() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![
         calls(vec![call("message_send", r#"{"text":"first"}"#)]),
         reply("second"),
+        reply("third"),
     ]);
     let Harness {
         kernel,
@@ -273,7 +276,7 @@ async fn replies_to_a_gone_conversation_fail_without_another_send() {
         mut sending,
         ..
     } = harness(dir.path(), provider).await;
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("start".into()))])
@@ -282,15 +285,11 @@ async fn replies_to_a_gone_conversation_fail_without_another_send() {
     receive(&mut polling).await;
     let first = receive(&mut sending).await;
     assert_eq!(first.text, "first");
-    let mut gone = lost_response();
-    gone.unknown = false;
-    gone.failure.retryable = false;
-    gone.failure.code = code::CHANNEL_CONVERSATION_GONE.into();
-    first.result.send(Err(gone)).unwrap();
+    first.result.send(Err(gone())).unwrap();
     // Both the sent message and the reply after it settle as failed.
     let failures = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let failures = kernel.delivery_failures("controlled:bot").await.unwrap();
+            let failures = channel.status().await.unwrap().recent_failures;
             if failures.len() == 2 {
                 return failures;
             }
@@ -303,7 +302,24 @@ async fn replies_to_a_gone_conversation_fail_without_another_send() {
         &failure.settlement.outcome,
         Settlement::Failed { failure } if failure.code == code::CHANNEL_CONVERSATION_GONE
     )));
+    updates
+        .send(vec![update(2, Action::Message("back again".into()))])
+        .await
+        .unwrap();
+    receive(&mut polling).await;
+    let third = receive(&mut sending).await;
+    assert_eq!(third.text, "third");
+    third.result.send(Ok(())).unwrap();
     channel.shutdown().await.unwrap();
     assert!(sending.try_recv().is_err());
     kernel.shutdown().await.unwrap();
+}
+
+/// The protocol's word that the conversation is no more.
+pub(super) fn gone() -> Fault {
+    let mut gone = lost_response();
+    gone.unknown = false;
+    gone.failure.retryable = false;
+    gone.failure.code = code::CHANNEL_CONVERSATION_GONE.into();
+    gone
 }

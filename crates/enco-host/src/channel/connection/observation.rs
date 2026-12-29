@@ -1,5 +1,5 @@
-//! Following Sessions: their Logs projected for views and epilogues, and the child Sessions found
-//! in them.
+//! Following Sessions: which ones, their Logs projected for views and epilogues, and the child
+//! Sessions found in them.
 //!
 //! A Session whose Log has ended, or that is no more, is let go of.
 use super::*;
@@ -18,10 +18,19 @@ pub(super) struct Observation {
     pub cursor: Cursor,
     /// Set for a Session found as a child in its parent's Log.
     pub child_of: Option<ChildOf>,
-    /// Whether the Log has ended or is no more, so that nothing more comes to show or deliver.
-    pub log_ended: bool,
+    /// Why nothing more comes from the Log to show or to deliver; none while more may.
+    pub over: Option<Over>,
     pub runs: BTreeMap<RunId, ObservedRun>,
     current: Option<RunId>,
+}
+/// Why nothing more comes from a Session's Log.
+#[derive(Clone, Copy)]
+pub(super) enum Over {
+    /// It ended with the entry at this position.
+    Ended(LogPos),
+    /// This node has no such Session: another took the tree over from before it was created, or the
+    /// copy of the tree here does not go as far yet.
+    Gone,
 }
 /// The parent a child Session works for, and the child's full name.
 pub(super) struct ChildOf {
@@ -49,21 +58,53 @@ struct ObservedTool {
 }
 
 impl Connection {
-    /// Read the Log of every Session this connection delivers for.
-    pub(super) async fn observe_all(&mut self) -> Result<(), ChannelError> {
-        let sessions: Vec<_> = self.state.outbound.keys().copied().collect();
-        for session in sessions {
+    /// Read on in the Logs that `change` names, of the Sessions this connection delivers for.
+    ///
+    /// Those are found by their Logs. The connection need not have given them an input itself: a
+    /// node that was apart from this one may have, and the input comes here with the Session's
+    /// tree, whenever that does.
+    pub(super) async fn logs_changed(&mut self, change: SessionChange) -> Result<(), ChannelError> {
+        let changed: Vec<_> = match change {
+            SessionChange::One(session) if self.state.followed.contains_key(&session) => {
+                vec![session]
+            }
+            SessionChange::One(_) => self.follow_new(change).await?,
+            SessionChange::Any => {
+                self.follow_new(change).await?;
+                self.state.followed.keys().copied().collect()
+            }
+        };
+        for session in changed {
             self.observe(session).await?;
         }
         Ok(())
     }
 
+    /// Deliver from now on for the Sessions that `among` names, too, as far as they are to be
+    /// followed; return those that were not before.
+    async fn follow_new(&mut self, among: SessionChange) -> Result<Vec<SessionId>, ChannelError> {
+        let mut new = self.store.sessions_to_follow(&self.account, among).await?;
+        new.retain(|session| !self.state.followed.contains_key(session));
+        if !new.is_empty() {
+            self.follow(&new).await?;
+        }
+        Ok(new)
+    }
+
+    /// Deliver for `sessions`, too, from the beginning of their Logs.
+    async fn follow(&mut self, sessions: &[SessionId]) -> Result<(), ChannelError> {
+        let mut state = self.state.clone();
+        for session in sessions {
+            state.followed.insert(*session, Cursor::default());
+        }
+        self.commit(state, None).await
+    }
+
     /// Read what `session`'s Log got since it was last read, and the Logs of the children it names,
     /// for what to show.
     ///
-    /// What they hold to deliver is read by the next [`Connection::next_delivery`]. A Session that
-    /// is no more, for it was created at this node after another had taken its tree over, has ended
-    /// as an archived one has.
+    /// What they hold to deliver is read by the next [`Connection::next_delivery`]. Of a Session
+    /// that this node does not have, nothing is shown any more.
     pub(super) async fn observe(&mut self, session: SessionId) -> Result<(), ChannelError> {
         let mut pending = std::collections::VecDeque::from([session]);
         while let Some(session) = pending.pop_front() {
@@ -72,7 +113,7 @@ impl Connection {
             let restoring = observation.cursor.processed.is_none();
             let mut children = Vec::new();
             let Some(entries) = observation.cursor.read_on(&self.kernel, session).await? else {
-                observation.log_ended = true;
+                observation.over = Some(Over::Gone);
                 observation.runs.clear();
                 continue;
             };
@@ -92,30 +133,24 @@ impl Connection {
                 observation.apply(entry);
             }
             // Runs already projected before a restart need no new view without a saved card.
-            let processed = self
-                .state
-                .outbound
-                .get(&session)
-                .and_then(|cursor| cursor.processed);
+            let delivered = self.state.delivered_through(session);
             if restoring {
                 observation.runs.retain(|id, run| {
                     run.ended
                         .as_ref()
-                        .is_none_or(|(pos, _)| Some(*pos) > processed)
+                        .is_none_or(|(pos, _)| Some(*pos) > delivered)
                         || self.state.activity.contains_key(id)
                 });
             }
             for child in children {
-                if !self.state.outbound.contains_key(&child.id) {
-                    // A child archived or gone without a cursor has nothing left here: none of its
-                    // replies came to this connection, and no conversation of its own is open.
+                if !self.state.followed.contains_key(&child.id) {
+                    // One that is archived or gone is not shown any more. If it still has something
+                    // to deliver here, it took an input from this account and is found by that.
                     let known = unless_gone(self.kernel.session(child.id).await)?;
                     if known.is_none_or(|child| child.archived_at.is_some()) {
                         continue;
                     }
-                    let mut state = self.state.clone();
-                    state.outbound.insert(child.id, Cursor::default());
-                    self.commit(state, None).await?;
+                    self.follow(&[child.id]).await?;
                 }
                 self.observations.entry(child.id).or_default().child_of = Some(ChildOf {
                     parent: session,
@@ -145,8 +180,8 @@ impl Connection {
                 .is_none_or(|flight| flight.delivery.session != session)
     }
 
-    /// Let go of the Sessions finished here whose Log has ended, once any conversation opened for
-    /// them is put away.
+    /// Let go of the Sessions finished here from whose Logs nothing more comes, once any
+    /// conversation opened for them is put away.
     ///
     /// One still bound to them is closed first (`conversation_requests`); one the owner bound
     /// elsewhere stays theirs.
@@ -154,27 +189,26 @@ impl Connection {
         let retiring: Vec<_> = self
             .observations
             .iter()
-            .filter(|(session, observation)| {
-                observation.log_ended
-                    && !self.views.conversation_busy.contains(*session)
-                    && self.finished(**session)
+            .filter_map(|(session, observation)| Some((*session, observation.over?)))
+            .filter(|(session, _)| {
+                !self.views.conversation_busy.contains(session)
+                    && self.finished(*session)
                     && !matches!(
-                        self.state.children.get(*session),
-                        Some(Appearance::Shown(target)) if self.state.chats.get(target) == Some(*session)
+                        self.state.children.get(session),
+                        Some(Appearance::Shown(target)) if self.state.routes.get(target) == Some(session)
                     )
             })
-            .map(|(session, _)| *session)
             .collect();
-        if retiring.is_empty() {
-            return Ok(());
-        }
-        let mut state = self.state.clone();
-        for session in &retiring {
-            state.children.remove(session);
-            state.outbound.remove(session);
-        }
-        self.commit(state, None).await?;
-        for session in retiring {
+        for (session, over) in retiring {
+            let mut state = self.state.clone();
+            state.children.remove(&session);
+            state.followed.remove(&session);
+            let handled = match over {
+                Over::Ended(end) => Some(Handled::Session { id: session, end }),
+                // It may still come here, with something to deliver.
+                Over::Gone => None,
+            };
+            self.commit(state, handled).await?;
             self.observations.remove(&session);
         }
         Ok(())
@@ -184,7 +218,7 @@ impl Connection {
 impl Observation {
     fn apply(&mut self, entry: enco_core::Entry) {
         self.cursor.processed = Some(entry.pos);
-        self.log_ended |= entry.body.ends_log();
+        self.over = entry.body.ends_log().then_some(Over::Ended(entry.pos));
         if entry.body.taken_over_at().is_some() {
             // One whose end the Log does not have goes no further than here.
             for run in self.runs.values_mut().filter(|run| run.ended.is_none()) {

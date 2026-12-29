@@ -1,6 +1,6 @@
 //! How the control plane decides a command: what each comes to, and what is recorded of it.
 use crate::ControlWrite;
-use enco_core::{AbsenceId, MemoryId, NodeId, RegistrationId, RelayUrl, SessionId};
+use enco_core::{AbsenceId, Epoch, MemoryId, NodeId, RegistrationId, RelayUrl, SessionId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -79,6 +79,26 @@ pub enum ChangeHolderRejection {
     HoldsAlready,
     /// The node that holds the tree is not in the absence that the takeover goes by: it is back.
     HolderBack,
+}
+
+/// Why a node was not given a channel account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TakeAccountRejection {
+    /// The hold the command was to follow is not the latest: another began since.
+    AnotherHold,
+    /// The node that was to hold the account is no full node of the Space.
+    NotFullNode,
+    /// Another node holds the account, and is not in the absence that the command goes by.
+    HeldElsewhere,
+}
+
+/// Why it was not recorded that a node let go of a channel account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseAccountRejection {
+    /// The account is not in that hold, which has ended or never was.
+    NotHeld,
 }
 
 /// Why a registration offered to the control plane was rejected.
@@ -249,6 +269,10 @@ pub enum Decided {
     ArchiveRoot(Outcome<Archived, ArchiveRootRejection>),
     /// Changing a tree's holder, with the row that records the change.
     ChangeHolder(Outcome<(), ChangeHolderRejection>),
+    /// Giving a node a channel account: the hold it began, with the account's new record.
+    TakeAccount(Outcome<Epoch, TakeAccountRejection>),
+    /// A node letting go of a channel account, with the account's new record.
+    ReleaseAccount(Outcome<(), ReleaseAccountRejection>),
     /// Withdrawing a command that was not decided.
     Withdrawn,
     /// Offering a registration: the number it is recorded under, with the row that records it.
@@ -299,6 +323,14 @@ impl Decided {
             Self::ChangeHolder(outcome) => {
                 let (result, writes) = outcome.into_parts();
                 (Decision::ChangeHolder(result), writes)
+            }
+            Self::TakeAccount(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::TakeAccount(result), writes)
+            }
+            Self::ReleaseAccount(outcome) => {
+                let (result, writes) = outcome.into_parts();
+                (Decision::ReleaseAccount(result), writes)
             }
             Self::Withdrawn => (Decision::Withdrawn, Vec::new()),
             Self::Register(outcome) => {
@@ -370,6 +402,10 @@ pub enum Decision {
     ArchiveRoot(Result<Archived, ArchiveRootRejection>),
     /// Changing a tree's holder.
     ChangeHolder(Result<(), ChangeHolderRejection>),
+    /// Giving a node a channel account: the hold it began.
+    TakeAccount(Result<Epoch, TakeAccountRejection>),
+    /// A node letting go of a channel account.
+    ReleaseAccount(Result<(), ReleaseAccountRejection>),
     /// Withdrawing the command that carries the identity, which was not decided and never will be.
     Withdrawn,
     /// Offering a registration: the number it was recorded under, the one it carried.

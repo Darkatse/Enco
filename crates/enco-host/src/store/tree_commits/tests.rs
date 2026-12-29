@@ -286,9 +286,9 @@ fn create(node: NodeId) -> (SessionId, Command) {
 
 impl Node {
     /// Where this node's copy of the tree of `root` ends, as it asks for what follows.
-    fn end(&self, root: SessionId) -> CopyEnd {
+    fn end(&self, root: SessionId) -> TreeEnd {
         let row = sessions::recorded(self.connection(), root).unwrap();
-        CopyEnd {
+        TreeEnd {
             root,
             hold: row.binding.epoch,
             last: last(self.connection(), root).unwrap(),

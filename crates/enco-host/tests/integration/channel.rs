@@ -8,25 +8,28 @@ mod files;
 mod groups;
 mod lifecycle;
 mod outgoing;
+mod quotes;
+mod service;
 mod silence;
 mod status;
 mod supervisor;
 mod topics;
+mod transfer;
 use crate::support;
 
 use async_trait::async_trait;
 use enco_core::*;
 use enco_host::{
     FullNodeStore,
-    channel::{Channel, ChannelState, ConnectionSettings},
+    channel::{Channel, ChannelDeps, ChannelState, ConnectionSettings},
 };
 use enco_kernel::{
     ChannelAction as Action, ChannelActivity, ChannelActivityUpdate, ChannelAdapter as Adapter,
     ChannelAttachment as Attachment, ChannelCallError, ChannelCommand,
-    ChannelContent as MessageContent, ChannelFault as Fault, ChannelIdentity as Identity,
-    ChannelInput as Input, ChannelMessage, ChannelQuotedMessage, ChannelReading, ChannelSent,
-    ConnectionWrite, ContextError, ContextQuery, ContextSource, Fetched, Kernel, LogReader,
-    OfferedMemories, Store,
+    ChannelContent as MessageContent, ChannelFault as Fault, ChannelHold,
+    ChannelIdentity as Identity, ChannelInput as Input, ChannelMessage, ChannelQuotedMessage,
+    ChannelReading, ChannelSent, ConnectionWrite, ContextError, ContextQuery, ContextSource,
+    Fetched, IdentifiedChannel, Kernel, LogReader, NotSent, OfferedMemories, SessionChange, Store,
 };
 use serde_json::{Value, json};
 use std::{
@@ -39,6 +42,7 @@ use std::{
 };
 use support::*;
 use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 struct Update {
     key: String,
@@ -112,6 +116,8 @@ fn fetched<T>(content: Result<T, &str>) -> Fetched<T> {
 struct ControlledChannel {
     /// The account it identifies, within the `controlled` protocol.
     account: &'static str,
+    /// The hold that the latest connection goes by.
+    hold: std::sync::Mutex<Option<Arc<dyn ChannelHold>>>,
     updates: Mutex<mpsc::Receiver<Vec<Update>>>,
     polls: mpsc::UnboundedSender<Value>,
     sends: mpsc::UnboundedSender<Send>,
@@ -140,15 +146,35 @@ struct ControlledChannel {
     receive_failed: tokio::sync::Notify,
 }
 
-#[async_trait]
-impl Adapter for ControlledChannel {
+/// The controlled account as the service answered for it.
+struct Identified(Arc<ControlledChannel>);
+
+impl IdentifiedChannel for Identified {
     fn identity(&self) -> Identity {
         Identity {
             protocol: "controlled".into(),
-            account: self.account.into(),
+            account: self.0.account.into(),
             facts: Value::Null,
         }
     }
+    fn connect(&self, hold: Arc<dyn ChannelHold>) -> Arc<dyn Adapter> {
+        *self.0.hold.lock().unwrap() = Some(hold);
+        self.0.clone()
+    }
+}
+
+impl ControlledChannel {
+    /// The hold that every request goes by, as a real adapter's does.
+    fn hold(&self) -> Arc<dyn ChannelHold> {
+        self.hold.lock().unwrap().clone().unwrap()
+    }
+    async fn may_send(&self) -> Result<(), NotSent> {
+        self.hold().may_send().await
+    }
+}
+
+#[async_trait]
+impl Adapter for ControlledChannel {
     fn pacing(&self) -> Option<enco_kernel::ChannelPacingGap> {
         *self.pacing.lock().unwrap()
     }
@@ -156,9 +182,11 @@ impl Adapter for ControlledChannel {
         &self,
         mut protocol: Option<Value>,
         readings: mpsc::UnboundedSender<ChannelReading>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: CancellationToken,
     ) -> Result<(), ChannelCallError> {
+        let hold = self.hold();
         loop {
+            hold.may_send().await?;
             self.polls
                 .send(protocol.clone().unwrap_or(Value::Null))
                 .unwrap();
@@ -176,12 +204,12 @@ impl Adapter for ControlledChannel {
                         accepted,
                     })
                     .unwrap();
-                tokio::select! { _ = stop.cancelled() => return Ok(()), _ = done => {} }
+                tokio::select! { biased; _ = stop.cancelled() => return Ok(()), _ = done => {} }
                 protocol = None;
                 continue;
             }
             drop(invalid);
-            let updates = tokio::select! { _ = stop.cancelled() => return Ok(()), updates = async { self.updates.lock().await.recv().await.unwrap() } => updates };
+            let updates = tokio::select! { _ = stop.cancelled() => return Ok(()), () = hold.suspended() => continue, updates = async { self.updates.lock().await.recv().await.unwrap() } => updates };
             if let Some(error) = self.receive_failure.lock().await.take() {
                 self.receive_failed.notify_one();
                 return Err(error.into());
@@ -215,7 +243,7 @@ impl Adapter for ControlledChannel {
                     acknowledged,
                 })
                 .unwrap();
-            tokio::select! { _ = stop.cancelled() => return Ok(()), _ = done => {} }
+            tokio::select! { biased; _ = stop.cancelled() => return Ok(()), _ = done => {} }
         }
     }
     async fn fetch_file(&self, locator: &str) -> Result<Fetched<Vec<u8>>, ChannelCallError> {
@@ -299,6 +327,7 @@ impl Adapter for ControlledChannel {
         target: &str,
         message: &Outgoing<FileData>,
     ) -> Result<ChannelSent, ChannelCallError> {
+        self.may_send().await?;
         let (result, receive) = oneshot::channel();
         let id = format!("sent-{}", self.sent.fetch_add(1, Ordering::SeqCst));
         self.sends
@@ -330,6 +359,7 @@ impl Adapter for ControlledChannel {
         Ok(())
     }
     async fn respond(&self, handle: &str, text: Option<&str>) -> Result<(), ChannelCallError> {
+        self.may_send().await?;
         self.answers
             .lock()
             .await
@@ -412,6 +442,10 @@ struct Traffic {
 fn traffic() -> Traffic {
     traffic_of("bot")
 }
+/// The account that [`traffic`] identifies.
+fn bot() -> ChannelAccount {
+    ChannelAccount::new("controlled", "bot")
+}
 /// The traffic of a connection that identifies `account`.
 fn traffic_of(account: &'static str) -> Traffic {
     let (updates, rx) = mpsc::channel(4);
@@ -426,6 +460,7 @@ fn traffic_of(account: &'static str) -> Traffic {
     let (presences, presence) = mpsc::unbounded_channel();
     let adapter = Arc::new(ControlledChannel {
         account,
+        hold: std::sync::Mutex::new(None),
         updates: Mutex::new(rx),
         polls,
         sends,
@@ -527,22 +562,38 @@ fn node_overview(
     )
 }
 
-fn start(
+fn deps(kernel: &Arc<Kernel>, store: &Arc<FullNodeStore>) -> ChannelDeps {
+    ChannelDeps {
+        kernel: kernel.clone(),
+        store: store.clone(),
+        clock: Arc::new(enco_host::SystemClock),
+        node_overview: node_overview(kernel, store),
+    }
+}
+
+async fn start(
     kernel: &Arc<Kernel>,
     store: &Arc<FullNodeStore>,
     adapter: &Arc<ControlledChannel>,
 ) -> Channel {
-    start_with(kernel, store, adapter, settings())
+    start_with(kernel, store, adapter, settings()).await
 }
-fn start_with(
+
+/// Have the node take the account of `adapter`, anew when it has it already, and start its
+/// connection.
+async fn start_with(
     kernel: &Arc<Kernel>,
     store: &Arc<FullNodeStore>,
     adapter: &Arc<ControlledChannel>,
     settings: ConnectionSettings,
 ) -> Channel {
+    let identified = Arc::new(Identified(adapter.clone()));
+    let account = identified.identity().channel_account();
+    let held = store.take_account(&account, None).await.unwrap().unwrap();
     Channel::start(
-        kernel.clone(),
-        adapter.clone(),
+        deps(kernel, store),
+        identified,
+        held,
         settings,
         *kernel
             .registry()
@@ -552,8 +603,7 @@ fn start_with(
             .find(|active| active.name.as_ref() == "fixture")
             .unwrap()
             .code,
-        Arc::new(enco_host::SystemClock),
-        node_overview(kernel, store),
+        &CancellationToken::new(),
     )
 }
 
@@ -655,7 +705,7 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
         reply("cli only"),
     ]);
     let mut h = harness(dir.path(), provider.clone()).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     assert_eq!(receive(&mut h.polling).await, Value::Null);
     let mut foreign = update(0, Action::Message("unauthorized".into()));
     foreign.input.sender = Some("another user".into());
@@ -673,12 +723,7 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
     assert_eq!(receive(&mut h.polling).await, json!(1));
     let first = receive(&mut h.sending).await;
     assert_eq!((&*first.target, &*first.text), ("chat", "first"));
-    let before_send = h
-        .kernel
-        .connection("controlled:bot")
-        .await
-        .unwrap()
-        .unwrap();
+    let before_send = h.store.connection_state(&bot()).await.unwrap().unwrap();
     assert!(!before_send["sending"].is_null());
 
     // The previous send remains in flight while input is accepted and its cursor committed.
@@ -727,7 +772,7 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
     assert_eq!(provider.requests.lock().unwrap().len(), 2);
 
     // Reopening retains the failure while processed replies are not sent again.
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     assert_eq!(receive(&mut h.polling).await, json!(3));
     let mut entries = h.kernel.subscribe(session.id).await.unwrap();
     h.kernel
@@ -765,7 +810,7 @@ async fn a_delivery_left_unsettled_by_a_crash_is_recorded_as_unknown_on_restart(
         ..
     } = harness(dir.path(), provider).await;
     // An earlier delivery whose outcome is unknown; shutdown settles it.
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("hello".into()))])
@@ -795,25 +840,26 @@ async fn a_delivery_left_unsettled_by_a_crash_is_recorded_as_unknown_on_restart(
         .rev()
         .find_map(|e| matches!(e.body, EntryBody::RunEnded { .. }).then_some(e.pos))
         .unwrap();
-    let mut state = kernel.connection("controlled:bot").await.unwrap().unwrap();
+    let mut state = store.connection_state(&bot()).await.unwrap().unwrap();
     state["sending"] = json!(Delivery {
         session: session.id,
         pos,
         target: "chat".into()
     });
+    let held = hold_account(&store, &bot()).await;
     store
         .accept(
             &[],
             Some(&ConnectionWrite {
-                key: "controlled:bot".into(),
+                account: bot(),
+                held,
                 state,
-                settlement: None,
-                update: None,
+                handled: None,
             }),
         )
         .await
         .unwrap();
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     assert_eq!(receive(&mut polling).await, json!(1));
     let status = channel.status().await.unwrap();
     assert_eq!(status.recent_failures.len(), 2);
@@ -836,7 +882,7 @@ async fn a_fatal_send_failure_stops_the_connection_as_status() {
         mut sending,
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     // An operational failure, whether observed before or during shutdown, is status, not a shutdown error.
     updates
@@ -909,7 +955,7 @@ async fn attachments_are_authorized_before_fetch_and_retry_after_the_committed_p
     // Heard from before the first message comes, so no Round of it is missed.
     let session = kernel.open_session("main").await.unwrap().id;
     let mut entries = kernel.subscribe(session).await.unwrap();
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(0, Action::Message("seed".into()))])
@@ -998,7 +1044,7 @@ async fn a_receiver_failure_keeps_its_protocol_reason_when_the_preparation_queue
         mut polling,
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     *adapter.receive_failure.lock().await = Some(Fault {
         failure: Failure {
@@ -1039,98 +1085,6 @@ fn quoted_message(
         attachments,
         unviewable: Vec::new(),
     }
-}
-
-#[tokio::test]
-async fn fetched_quotes_record_identity_attachments_and_fetch_origin_with_the_event() {
-    let dir = tempfile::tempdir().unwrap();
-    let Harness {
-        kernel,
-        store,
-        adapter,
-        updates,
-        mut polling,
-        mut sending,
-        mut fetching,
-        mut quoting,
-        ..
-    } = harness(dir.path(), ScriptedProvider::new(vec![reply("done")])).await;
-    let channel = start(&kernel, &store, &adapter);
-    receive(&mut polling).await;
-    let content = MessageContent {
-        text: "what is in this picture?".into(),
-        attachments: Vec::new(),
-        unviewable: Vec::new(),
-        quote: Some(enco_kernel::ChannelQuote {
-            kind: QuoteKind::Reply,
-            messages: enco_kernel::ChannelQuoted::Fetch("replied-message".into()),
-        }),
-    };
-    updates
-        .send(vec![update(1, Action::Message(content))])
-        .await
-        .unwrap();
-    let quote_read = receive(&mut quoting).await;
-    assert_eq!(quote_read.locator, "replied-message");
-    let origin = MappingOrigin {
-        call: ContentHash::of(b"quoted response"),
-        index: 0,
-    };
-    quote_read
-        .result
-        .send(Ok(Fetched {
-            origin: Some(origin),
-            content: Ok(vec![
-                quoted_message(
-                    "owner",
-                    "Original owner name",
-                    "a picture",
-                    vec![Attachment {
-                        name: "photo".into(),
-                        locator: "quoted-image".into(),
-                    }],
-                ),
-                quoted_message("bot", "Bot", "my earlier answer", Vec::new()),
-            ]),
-        }))
-        .unwrap();
-    let image_read = receive(&mut fetching).await;
-    assert_eq!(image_read.locator, "quoted-image");
-    image_read
-        .result
-        .send(Ok(fetched(Ok(PNG.to_vec()))))
-        .unwrap();
-    assert_eq!(receive(&mut polling).await, json!(1));
-    receive(&mut sending).await.result.send(Ok(())).unwrap();
-    channel.shutdown().await.unwrap();
-    let session = kernel.open_session("main").await.unwrap();
-    let events = consumed(&kernel, session.id).await;
-    let event = events.into_iter().next().unwrap();
-    let EventBody::UserMessage {
-        quote: Some(quote), ..
-    } = &event.body
-    else {
-        panic!("quoted input expected")
-    };
-    assert_eq!(quote.fetched, Some(origin));
-    let Quoted::Messages(messages) = &quote.messages else {
-        panic!("quoted messages expected")
-    };
-    assert!(messages[0].owner && !messages[0].yours);
-    assert!(!messages[1].owner && messages[1].yours);
-    assert_eq!(messages[0].text, "a picture");
-    let enco_core::Attachment::Image(quoted_image) = &messages[0].attachments[0] else {
-        panic!("expected image")
-    };
-    assert_eq!(store.get_blob(&quoted_image.content).await.unwrap(), PNG);
-    assert!(
-        event
-            .canonical_message()
-            .parts
-            .iter()
-            .any(|part| matches!(part, Part::Image(image) if image == quoted_image))
-    );
-    kernel.shutdown().await.unwrap();
 }
 
 /// Holds a Session's Round while its context is gathered, so a test can act mid-Run.

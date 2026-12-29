@@ -48,7 +48,7 @@ pub(super) fn halted(
 ) -> Result<Vec<SessionRef>, StoreError> {
     let mut halted = Vec::new();
     for session in sessions::node_sessions(connection)?.subtree(top) {
-        if accept::accepted(connection, EventId::halt_at(halt, top, session))? {
+        if accept::accepted(connection, session, EventId::halt_at(halt, top, session))? {
             halted.push(sessions::recorded(connection, session)?.reference());
         }
     }

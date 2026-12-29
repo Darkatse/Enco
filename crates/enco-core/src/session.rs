@@ -1,4 +1,4 @@
-use crate::{DateTime, Epoch, NodeId, SessionId, Utc};
+use crate::{Binding, DateTime, Epoch, SessionId, Utc};
 use serde::{Deserialize, Serialize};
 
 /// Profile selected when a Session is created; every node configuration must define it.
@@ -154,39 +154,12 @@ impl SessionRecord {
     }
 }
 
-/// Who executes a root with every Session under it: the node that holds the tree, and which of the
-/// tree's holds this is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Binding {
-    /// The node that holds the tree: it alone appends to the Logs of its Sessions.
-    pub node: NodeId,
-    /// Which hold of the tree this is, which every Log position the node appends carries.
-    pub epoch: Epoch,
-}
-
-impl Binding {
-    /// The Binding a root starts with: held by `node`, which it was created to run on, at epoch
-    /// one.
-    pub fn first(node: NodeId) -> Self {
-        Self {
-            node,
-            epoch: Epoch(1),
-        }
-    }
-
-    /// The Binding that follows this one: held by `node`.
-    pub fn next(self, node: NodeId) -> Self {
-        Self {
-            node,
-            epoch: Epoch(self.epoch.0 + 1),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EntryBody, Event, EventBody, EventId, EventSource, ProfileName, WorkingDir};
+    use crate::{
+        EntryBody, Event, EventBody, EventId, EventSource, NodeId, ProfileName, WorkingDir,
+    };
 
     fn creation() -> Creation {
         let node = NodeId::new();

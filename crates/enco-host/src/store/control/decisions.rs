@@ -4,13 +4,13 @@
 //! read back their own kind of decision through typed accessors that reject mismatched variants.
 use crate::sqlite::{document, text};
 use crate::store::{BackendResult, encode};
-use enco_core::{CommandId, MemoryId, RegistrationId, SessionId};
+use enco_core::{CommandId, Epoch, MemoryId, RegistrationId, SessionId};
 use enco_kernel::StoreError;
 use enco_space::{
     ArchiveRootRejection, Archived, ChangeHolderRejection, CreateRootRejection, Decision,
-    ForgetMemoryRejection, JoinRejection, Joined, RegisterRejection, RemoveMemberRejection,
-    RemoveSecretRejection, SaveMemoryRejection, SetSecretRejection, SetVotersRejection,
-    UpdateMemberRejection, UpdateMemoryRejection,
+    ForgetMemoryRejection, JoinRejection, Joined, RegisterRejection, ReleaseAccountRejection,
+    RemoveMemberRejection, RemoveSecretRejection, SaveMemoryRejection, SetSecretRejection,
+    SetVotersRejection, TakeAccountRejection, UpdateMemberRejection, UpdateMemoryRejection,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -124,6 +124,28 @@ pub(in crate::store) fn change_holder_decision(
     applied_decision(connection, command, |decision| match decision {
         Decision::ChangeHolder(result) => Ok(Some(result)),
         Decision::Withdrawn => Ok(None),
+        other => Err(other),
+    })
+}
+
+/// How the `TakeAccount` command `command` was decided; fails as [`applied_decision`] says.
+pub(in crate::store) fn take_account_decision(
+    connection: &Connection,
+    command: CommandId,
+) -> Result<Result<Epoch, TakeAccountRejection>, StoreError> {
+    applied_decision(connection, command, |decision| match decision {
+        Decision::TakeAccount(result) => Ok(result),
+        other => Err(other),
+    })
+}
+
+/// How the `ReleaseAccount` command `command` was decided; fails as [`applied_decision`] says.
+pub(in crate::store) fn release_account_decision(
+    connection: &Connection,
+    command: CommandId,
+) -> Result<Result<(), ReleaseAccountRejection>, StoreError> {
+    applied_decision(connection, command, |decision| match decision {
+        Decision::ReleaseAccount(result) => Ok(result),
         other => Err(other),
     })
 }

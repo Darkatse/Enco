@@ -1,5 +1,5 @@
 //! Whether another member can hold a tree that this node holds, as its host says.
-use super::{Kind, SessionExchange, unread};
+use super::{Kind, SessionExchange, unanswered, unread};
 use crate::{link::Unreached, store::encode};
 use enco_core::{HoldObstacle, NodeId, ProfileName, SessionId, SessionName};
 use serde::{Deserialize, Serialize};
@@ -39,9 +39,7 @@ impl SessionExchange {
         member: NodeId,
         question: &HoldQuestion,
     ) -> Result<Option<HoldObstacle>, Unreached> {
-        let question = encode(question).map_err(|error| Unreached::Unanswered {
-            reason: error.to_string(),
-        })?;
+        let question = encode(question).map_err(unanswered)?;
         let answer = self.ask(member, Kind::Hold, &question).await?;
         serde_json::from_slice(&answer).map_err(|_| unread("question whether it can hold a tree"))
     }

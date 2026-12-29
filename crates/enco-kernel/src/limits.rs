@@ -29,6 +29,10 @@ pub const IMAGE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// before its reconnect skips the wait.
 pub const CHANNEL_MAX_BACKOFF: Duration = Duration::from_secs(30);
 
+/// How long reading from a channel's service may go on failing, attempt after attempt, before this
+/// node counts as one that cannot serve the account.
+pub const CHANNEL_UNANSWERED_MAX: Duration = Duration::from_mins(2);
+
 pub(crate) const CONFIG_PROBE_IMAGE: &[u8] = include_bytes!("image/probe.png");
 
 pub(crate) const CONFIG_PROBE_PROMPT: &str = "Reply with the single word OK.";

@@ -142,6 +142,9 @@ pub trait Store: Send + Sync {
         root: NewRoot,
         if_taken: IfTaken,
     ) -> Result<SessionId, SubmitError>;
+    /// The root that the request `command` to create one was given; none when no such request was
+    /// decided, as far as this node knows.
+    async fn given_root(&self, command: CommandId) -> Result<Option<SessionId>, StoreError>;
 
     // ---- Holders (writer: the control plane, as the node that holds a tree asks)
     /// Where a Session works that starts on this node, or comes to it from another, until the owner
@@ -280,21 +283,21 @@ pub trait Store: Send + Sync {
     ) -> Result<CommitOutcome, StoreError>;
     /// Restore a recorded request plan and verify its complete content address.
     async fn plan(&self, hash: &ContentHash) -> Result<ContextPlan, StoreError>;
-    /// Find where a channel message with this protocol ID was consumed.
+    /// Find where the message with this protocol ID, from this conversation of `account`, was
+    /// consumed, in each Session that was given it.
     ///
     /// Commands recorded as inputs, such as backtracks, never match.
     async fn consumed_message(
         &self,
-        protocol: &str,
-        account: &str,
+        account: &ChannelAccount,
         conversation: &str,
         message: &str,
-    ) -> Result<Option<ConsumedMessage>, StoreError>;
+    ) -> Result<Vec<ConsumedMessage>, StoreError>;
 
     // ---- Inbox (any producer may submit, on any node; only the Session actor consumes through
     //      Commit)
-    /// Atomically accept Events with a connection's state, and with it the protocol update and a
-    /// delivery outcome, if any.
+    /// Atomically accept Events with a connection's state, and with what the connection is done
+    /// with, if anything.
     ///
     /// A halt given to the Session at the top of a subtree goes to every Session under it in the
     /// same transaction on the node that holds the tree, so the subtree stops as one.
@@ -304,26 +307,13 @@ pub trait Store: Send + Sync {
     ///
     /// Returns how each Event was accepted, in input order. One that is refused is not written, and
     /// everything else commits all the same. Accepting an update key twice is an error: the
-    /// connection checks it before preparing.
+    /// connection checks it before preparing. Fails with [`StoreError::AccountNotHeld`] when this
+    /// node does not hold the channel account in the hold that the connection names.
     async fn accept(
         &self,
         events: &[Event],
         connection: Option<&ConnectionWrite>,
     ) -> Result<Vec<Accepted>, StoreError>;
-    /// Check durable update acceptance before preparing attachments or creating Sessions.
-    async fn connection_update_seen(&self, key: &str, update: &str) -> Result<bool, StoreError>;
-    /// Read the state owned by one channel connection.
-    async fn connection(&self, key: &str) -> Result<Option<serde_json::Value>, StoreError>;
-    /// Read recent failed or uncertain deliveries in reverse commit order.
-    async fn delivery_failures(&self, key: &str) -> Result<Vec<DeliverySettlement>, StoreError>;
-    /// Find the connection's delivery to `target` whose confirmed parts include the protocol
-    /// message `message`, if the Log still has the entry it delivered.
-    async fn delivered_message(
-        &self,
-        key: &str,
-        target: &str,
-        message: &str,
-    ) -> Result<Option<Delivery>, StoreError>;
     /// Read unconsumed inputs in acceptance order.
     async fn pending(&self, session: SessionId) -> Result<Vec<Event>, StoreError>;
 

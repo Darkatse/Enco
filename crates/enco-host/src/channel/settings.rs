@@ -18,7 +18,9 @@ pub struct ConnectionSettings {
     pub base_url: BaseUrl,
     /// Protocol ID of the owner.
     pub owner: String,
-    /// The nodes this account may run on, in the owner's order of preference.
+    /// The nodes this account may be on, in the owner's order of preference.
+    ///
+    /// The first that is there and can serve it does, and another goes on for it while it is away.
     pub nodes: Nodes,
     /// The mapper's declared credential names mapped to the secrets that fill them; these are
     /// the secrets the account reads.
@@ -53,14 +55,6 @@ fn default_show_children() -> bool {
 }
 
 impl ConnectionSettings {
-    /// Whether `node` holds this account, and so runs its connection.
-    ///
-    /// The first of `nodes` holds it. An account has at most one holder, and nothing can yet
-    /// prove that an earlier holder stopped, so the holder never moves to another node.
-    pub fn held_by(&self, node: &NodeName) -> bool {
-        self.nodes.first() == node
-    }
-
     pub(super) fn transport(&self) -> ChannelSettings {
         ChannelSettings {
             base_url: self.base_url.clone(),
@@ -69,7 +63,7 @@ impl ConnectionSettings {
     }
 }
 
-/// Each account of `document`'s `channel` table that `node` holds, with each secret its
+/// Each account of `document`'s `channel` table that may be on `node`, with each secret its
 /// `secrets` name, in account order.
 ///
 /// A table that cannot be read runs no account, and reads nothing; the registry reports it.
@@ -80,7 +74,7 @@ pub(crate) fn account_secrets(
     read(document)
         .unwrap_or_default()
         .into_values()
-        .filter(|account| account.held_by(node))
+        .filter(|account| account.nodes.contains(node))
         .flat_map(|account| {
             let name = account.name;
             account
@@ -172,15 +166,6 @@ mod tests {
             account["nodes"] = serde_json::json!(nodes);
         }
         serde_json::json!({ "channel": { "telegram": account } })
-    }
-
-    #[test]
-    fn the_first_of_an_accounts_nodes_holds_it() {
-        let document = account(Some(&["vps", "mac"]));
-        let settings = read(&document).unwrap().remove("telegram").unwrap();
-        let [vps, mac] = ["vps", "mac"].map(|name| name.parse::<NodeName>().unwrap());
-        assert!(settings.held_by(&vps));
-        assert!(!settings.held_by(&mac));
     }
 
     #[test]

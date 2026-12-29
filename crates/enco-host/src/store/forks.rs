@@ -38,7 +38,7 @@ pub(super) struct Fork {
 pub(super) fn find(
     connection: &Connection,
     root: SessionId,
-    kept: Option<TreePos>,
+    kept: Option<CommitPos>,
 ) -> Result<Option<Fork>, StoreError> {
     let mut commits: Vec<TreeCommit> = Vec::new();
     let mut end = kept;

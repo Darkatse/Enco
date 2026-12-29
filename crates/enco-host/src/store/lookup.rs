@@ -21,8 +21,8 @@ type Lookup = Result<SessionRecord, SessionLookupError>;
 /// What this node knows of the trees other nodes hold and its database does not record, by the
 /// root of each.
 pub(super) struct Troubles {
-    /// Where this node's copies of some trees stopped.
-    pub(super) stopped: StoppedCopies,
+    /// This node's copies of trees that stopped.
+    pub(super) stopped: StoppedCopies<SessionId>,
     /// The inputs for some trees that wait here.
     pub(super) held_up: HeldUpInputs,
 }
@@ -74,8 +74,7 @@ fn tree_elsewhere(
     if binding.node == node {
         return Ok(None);
     }
-    let stopped = troubles.stopped.get(&root);
-    let stopped = stopped.and_then(|copy| copy.reason_in(binding.epoch));
+    let stopped = troubles.stopped.reason(&root, binding.epoch);
     Ok(Some(Elsewhere {
         holder: control::members::holder(connection, binding.node)?,
         copy: TreeCopy {

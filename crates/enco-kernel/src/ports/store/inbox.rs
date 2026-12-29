@@ -1,17 +1,40 @@
 //! What goes into an Inbox, with the channel connection that brings it, and what became of it.
 use enco_core::*;
+use serde::{Deserialize, Serialize};
 
-/// State returned to the connection owner for atomic acceptance.
+/// What the connection of a channel account commits, with the input it brings, if any.
 #[derive(Clone)]
 pub struct ConnectionWrite {
-    /// The connection-state key, `<protocol>:<account>`.
-    pub key: String,
-    /// Complete state snapshot owned by this connection.
+    /// The account the connection is for.
+    pub account: ChannelAccount,
+    /// The hold of the account in which this node has the connection.
+    pub held: Epoch,
+    /// The complete state it has from then on.
     pub state: serde_json::Value,
-    /// Protocol update accepted with this state, absent for outbound or cursor-only progress.
-    pub update: Option<String>,
-    /// Final settlement of a Log-derived delivery, if any.
-    pub settlement: Option<DeliverySettlement>,
+    /// What it is done with from then on; none when only its state changes.
+    pub handled: Option<Handled>,
+}
+
+/// What a connection is done with once and for all, which its later commits do not change.
+///
+/// What it is still busy with is in its state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Handled {
+    /// The update of the service with this key, which it accepted.
+    Update(String),
+    /// A delivery, with its final outcome.
+    Delivery(DeliverySettlement),
+    /// A Session through the end of its Log: nothing of it is left to deliver or to show.
+    ///
+    /// A takeover may leave that end out. The Session goes on then, and its Log ends elsewhere, if
+    /// it ends again.
+    Session {
+        /// The Session.
+        id: SessionId,
+        /// Where the entry stands that ended its Log.
+        end: LogPos,
+    },
 }
 
 /// Where a channel message became a Session's input.
@@ -29,7 +52,7 @@ pub struct ConsumedMessage {
 pub enum Accepted {
     /// Accepted for the first time.
     New,
-    /// The Event ID was already accepted.
+    /// The target Session was given the Event before, by its ID.
     Duplicate,
     /// The target Session is archived and accepts no input.
     Archived,

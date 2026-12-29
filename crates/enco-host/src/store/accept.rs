@@ -1,5 +1,5 @@
-//! Accepting input events, each once by its ID, together with the connection state that read
-//! them, and what waits here for the nodes that hold its Sessions.
+//! Accepting inputs, each once by its ID and its Session, with the connection state that read them,
+//! and what waits here for the nodes that hold their Sessions.
 //!
 //! An input may point at something in the tree: a Session, an entry to go back to, a schedule.
 //! While it waits, that is there: it is accepted only where that is, goes only to a node that has
@@ -11,6 +11,7 @@
 use super::{
     BackendResult,
     changes::SessionTransaction,
+    connections,
     database::Database,
     encode, log, rows, schedules, sessions, signed, subtree,
     tree_commits::{self, AcceptedOn},
@@ -25,43 +26,10 @@ pub(super) fn accept(
     write: Option<&ConnectionWrite>,
 ) -> Result<Vec<Accepted>, StoreError> {
     let events = encode_events(events)?;
-    let prepared = write
-        .map(|write| {
-            let settlement = write
-                .settlement
-                .as_ref()
-                .map(|settlement| Ok::<_, StoreError>((&settlement.delivery, encode(settlement)?)))
-                .transpose()?;
-            Ok::<_, StoreError>((write, encode(&write.state)?, settlement))
-        })
-        .transpose()?;
     let mut tx = database.session_transaction()?;
     let events = events_in(&mut tx, &events, None)?;
-    if let Some((write, state, settlement)) = prepared {
-        tx.execute(
-            "INSERT INTO connections(key,state) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET state=excluded.state",
-            params![write.key, state],
-        ).backend()?;
-        if let Some(update) = &write.update {
-            tx.execute(
-                "INSERT INTO connection_updates(connection,update_key) VALUES (?,?)",
-                params![write.key, update],
-            )
-            .backend()?;
-        }
-        if let Some((delivery, body)) = settlement {
-            tx.execute(
-                "INSERT INTO deliveries(connection,session_id,epoch,seq,body) VALUES (?,?,?,?,?)",
-                params![
-                    write.key,
-                    delivery.session.to_string(),
-                    signed(delivery.pos.epoch.0)?,
-                    signed(delivery.pos.seq.0)?,
-                    body
-                ],
-            )
-            .backend()?;
-        }
+    if let Some(write) = write {
+        connections::write_as_holder(&mut tx, write)?;
     }
     tx.commit()?;
     Ok(events)
@@ -106,10 +74,10 @@ pub(super) fn encode_events(events: &[Event]) -> Result<Vec<Encoded<'_>>, StoreE
 /// The Inbox's single write function, reused by owners that accept inputs together with their
 /// own state transition.
 ///
-/// An Event is written once by its ID, whichever node holds its Session: it waits here until this
-/// node's Log of the Session shows it consumed. An archived Session gets nothing but the halt its
-/// archive brings, and no other Session gets that. An Event naming a schedule, a reminder or an
-/// owner's cancel, is written only while that schedule is active in the effective view, so no
+/// An Event is written once by its ID and its Session, whichever node holds that: it waits here
+/// until this node's Log of the Session shows it consumed. An archived Session gets nothing but the
+/// halt its archive brings, and no other Session gets that. An Event naming a schedule, a reminder
+/// or an owner's cancel, is written only while that schedule is active in the effective view, so no
 /// reminder follows an accepted cancel and a schedule is cancelled once. A backtrack to an entry is
 /// written only while the Log here has that entry: a takeover may leave out the end of the Log.
 ///
@@ -133,7 +101,7 @@ pub(super) fn events_in(
                 (false, true) => return Ok(Accepted::NotArchived),
                 (true, true) | (false, false) => {}
             }
-            if accepted(tx, event.id)? {
+            if accepted(tx, event.session, event.id)? {
                 return Ok(Accepted::Duplicate);
             }
             if let Some(schedule) = event.body.schedule()
@@ -171,12 +139,43 @@ pub(super) fn events_in(
         .collect()
 }
 
-/// Take the input `event` out of this node's Inbox, if it waits there.
-pub(super) fn remove(connection: &Connection, event: EventId) -> Result<(), StoreError> {
+/// Take the input `event` of `session` out of this node's Inbox, if it waits there.
+pub(super) fn remove(
+    connection: &Connection,
+    session: SessionId,
+    event: EventId,
+) -> Result<(), StoreError> {
     connection
-        .execute("DELETE FROM inbox WHERE event_id=?", [event.to_string()])
+        .execute(
+            "DELETE FROM inbox WHERE event_id=? AND session_id=?",
+            [event.to_string(), session.to_string()],
+        )
         .backend()?;
     Ok(())
+}
+
+/// The input `event` as it waits here, for each Session that has yet to take it.
+pub(super) fn waiting(connection: &Connection, event: EventId) -> Result<Vec<Event>, StoreError> {
+    connection
+        .prepare("SELECT event FROM inbox WHERE event_id=?")
+        .backend()?
+        .query_map([event.to_string()], |row| rows::document(row, 0))
+        .backend()?
+        .collect::<Result<_, _>>()
+        .backend()
+}
+
+/// Whether any Session was given the input `event`, by what this node has: it waits here, or a Log
+/// records that it was consumed.
+pub(super) fn given(connection: &Connection, event: EventId) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM inbox WHERE event_id=?1)
+                 OR EXISTS(SELECT 1 FROM log WHERE event_id=?1)",
+            [event.to_string()],
+            |row| row.get(0),
+        )
+        .backend()
 }
 
 /// Take every input that waits here for the tree of `root` out of the Inbox; they come in the order
@@ -188,7 +187,7 @@ pub(super) fn take_waiting(
     let waiting = waiting_inputs(connection, root, None, None)?.into_iter();
     let waiting: Vec<_> = waiting.map(|(_, event)| event).collect();
     for event in &waiting {
-        remove(connection, event.id)?;
+        remove(connection, event.session, event.id)?;
     }
     Ok(waiting)
 }
@@ -241,14 +240,18 @@ pub(super) fn waiting_inputs(
         .backend()
 }
 
-/// Whether an Event with this identity was accepted before: it waits in an Inbox, or a Log
-/// records that it was consumed.
-pub(super) fn accepted(connection: &Connection, event: EventId) -> Result<bool, StoreError> {
+/// Whether the input `event` was accepted for `session` before: it waits in the Session's Inbox, or
+/// the Session's Log records that it was consumed.
+pub(super) fn accepted(
+    connection: &Connection,
+    session: SessionId,
+    event: EventId,
+) -> Result<bool, StoreError> {
     connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM inbox WHERE event_id=?1)
-                 OR EXISTS(SELECT 1 FROM log WHERE event_id=?1)",
-            [event.to_string()],
+            "SELECT EXISTS(SELECT 1 FROM inbox WHERE event_id=?1 AND session_id=?2)
+                 OR EXISTS(SELECT 1 FROM log WHERE event_id=?1 AND session_id=?2)",
+            [event.to_string(), session.to_string()],
             |row| row.get(0),
         )
         .backend()

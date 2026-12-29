@@ -10,7 +10,7 @@ pub(super) const BODY_MAX_BYTES: usize = exchange::BODY_MAX_BYTES - 1;
 /// What a question about Sessions asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
-    /// What follows the sender's copies of trees.
+    /// What follows the sender's copies.
     Next,
     /// That the node takes inputs that the sender accepted for a tree.
     Inputs,
@@ -20,15 +20,18 @@ pub(super) enum Kind {
     Introduction,
     /// That the node runs a call.
     Call,
+    /// That the node lets go of a channel account.
+    Release,
 }
 
 impl Kind {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Next,
         Self::Inputs,
         Self::Hold,
         Self::Introduction,
         Self::Call,
+        Self::Release,
     ];
 
     fn byte(self) -> u8 {
@@ -38,6 +41,7 @@ impl Kind {
             Self::Hold => 2,
             Self::Introduction => 3,
             Self::Call => 4,
+            Self::Release => 5,
         }
     }
 }

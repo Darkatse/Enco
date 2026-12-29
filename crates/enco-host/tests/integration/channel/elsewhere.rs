@@ -15,7 +15,7 @@ async fn the_status_of_a_session_elsewhere_says_where_it_is() {
     first.follows(&second).await;
     let [here, there] = [&first, &second].map(|node| node.store.member().node);
     let mut h = controlled(first.kernel, Arc::clone(&first.store));
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     let (text, _) = command(&mut h, update(1, Action::Status)).await;
     let lines: Vec<_> = text.lines().take(2).collect();
@@ -49,7 +49,7 @@ async fn a_message_for_a_session_elsewhere_is_answered_here_or_said_to_wait() {
     first.follows(&second).await;
     let [here, there] = [&first, &second].map(|node| node.store.member().node);
     let mut h = controlled(first.kernel, Arc::clone(&first.store));
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     let message = |offset, text: &str| update(offset, Action::Message(text.into()));
     let (text, _) = command(&mut h, message(1, "first question")).await;
@@ -112,7 +112,7 @@ async fn a_channel_goes_on_where_a_session_was_taken_from() {
         node, mut prompts, ..
     } = second;
     let mut h = controlled(node.kernel, Arc::clone(&node.store));
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     let message = |offset, text: &str| update(offset, Action::Message(text.into()));
     h.updates
@@ -123,6 +123,9 @@ async fn a_channel_goes_on_where_a_session_was_taken_from() {
     let sent = receive(&mut h.sending).await;
     assert_eq!(sent.text, "first answer");
     sent.result.send(Ok(())).unwrap();
+    // It reads on only as it knows that the message is not with it alone, which it would not learn
+    // while the nodes are apart.
+    receive(&mut h.polling).await;
     let ended = |body: &EntryBody| matches!(body, EntryBody::RunEnded { .. });
     first.until_logged(main.id, ended).await;
 

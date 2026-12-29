@@ -73,7 +73,7 @@ fn told_of(connection: &Connection, main: SessionId) -> Result<Vec<AbsenceId>, S
         let node = record.member.node;
         for number in (1..=record.absences.len() as u64).rev() {
             let absence = AbsenceId { node, number };
-            if accept::accepted(connection, EventId::of_absence(absence, main))? {
+            if accept::accepted(connection, main, EventId::of_absence(absence, main))? {
                 told.push(absence);
                 break;
             }

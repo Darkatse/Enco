@@ -13,9 +13,8 @@ const TO_MEMBER_MESSAGE: &str = "Back at that message; replying again.";
 const NO_REPLY: &str = "Send this as a reply to the message to go back to.";
 pub(super) const NOT_RECORDED: &str = "That message is not part of any conversation.";
 
-/// A message the owner pointed at, where it was recorded and how to acknowledge going back to it.
+/// A message the owner pointed at, where the Log has it and how to acknowledge going back to it.
 struct Target {
-    session: SessionId,
     pos: LogPos,
     receipt: &'static str,
 }
@@ -25,78 +24,78 @@ impl Connection {
     /// either way, and a receipt tells the owner which happened.
     pub(super) async fn backtrack(
         &mut self,
-        state: State,
-        conversation: &str,
-        source: EventSource,
+        mut state: State,
         key: String,
+        source: EventSource,
+        (conversation, kind): (&str, &transport::ConversationKind),
         reply: Option<String>,
     ) -> Result<Option<String>, ChannelError> {
-        match self.target(&state, conversation, reply.as_deref()).await? {
-            Ok(Target {
-                session,
-                pos,
-                receipt,
-            }) => {
+        let (current, notice) = match self.addressed(&mut state, conversation, kind).await? {
+            Ok(addressed) => addressed,
+            Err(receipt) => return self.receipt(state, key, receipt).await,
+        };
+        match self.target(conversation, current, reply.as_deref()).await? {
+            Ok(Target { pos, receipt }) => {
                 let body = EventBody::Backtrack { to: Some(pos) };
-                let submitted = self.submit(state, session, source, body, key).await?;
-                Ok(conversation::commanded(submitted, None, receipt))
+                let submitted = self.submit(state, current, source, body, key).await?;
+                Ok(conversation::commanded(submitted, notice, receipt))
             }
-            Err(refusal) => self.receipt(state, key, refusal).await,
+            Err(refusal) => {
+                let receipt = conversation::with_notice(notice, &refusal);
+                self.receipt(state, key, receipt).await
+            }
         }
     }
 
-    /// Where the replied-to message was recorded, or why the conversation cannot go back to it.
+    /// The message `reply` names in `conversation`, or why `current`, the Session the conversation
+    /// goes to, cannot go back to it.
     async fn target(
         &self,
-        state: &State,
         conversation: &str,
+        current: SessionId,
         reply: Option<&str>,
     ) -> Result<Result<Target, String>, ChannelError> {
         let Some(reply) = reply else {
             return Ok(Err(NO_REPLY.into()));
         };
-        let Identity {
-            protocol, account, ..
-        } = &self.identity;
+        // Two Sessions may have it, and the conversation goes to one of them.
         let consumed = self
             .kernel
-            .consumed_message(protocol, account, conversation, reply)
-            .await?;
-        let target = match consumed {
+            .consumed_message(&self.account, conversation, reply)
+            .await?
+            .into_iter()
+            .max_by_key(|place| place.session == current);
+        let (session, pos, receipt) = match consumed {
             Some(ConsumedMessage {
                 session,
                 pos,
-                owner,
-            }) => Target {
+                owner: true,
+            }) => (session, pos, TO_OWNER_MESSAGE),
+            Some(ConsumedMessage {
                 session,
                 pos,
-                receipt: if owner {
-                    TO_OWNER_MESSAGE
-                } else {
-                    TO_MEMBER_MESSAGE
-                },
-            },
+                owner: false,
+            }) => (session, pos, TO_MEMBER_MESSAGE),
             None => {
                 let delivered = self
-                    .kernel
-                    .delivered_message(&self.identity.key(), conversation, reply)
+                    .store
+                    .delivered_message(&self.account, conversation, reply)
                     .await?;
                 let Some(Delivery { session, pos, .. }) = delivered else {
                     return Ok(Err(NOT_RECORDED.into()));
                 };
-                Target {
-                    session,
-                    pos,
-                    receipt: TO_AGENT_MESSAGE,
-                }
+                (session, pos, TO_AGENT_MESSAGE)
             }
         };
-        if state.chats.get(conversation) != Some(&target.session) {
-            let name = self.kernel.session(target.session).await?.name;
-            return Ok(Err(format!(
-                "That message is in Session {name}; switch to it first."
-            )));
+        if session == current {
+            return Ok(Ok(Target { pos, receipt }));
         }
-        Ok(Ok(target))
+        let SessionRecord {
+            name, archived_at, ..
+        } = self.kernel.session(session).await?;
+        Ok(Err(match archived_at {
+            Some(_) => format!("That message is in Session {name}, which is archived."),
+            None => format!("That message is in Session {name}; switch to it first."),
+        }))
     }
 }

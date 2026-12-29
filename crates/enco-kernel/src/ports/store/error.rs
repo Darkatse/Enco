@@ -35,6 +35,15 @@ pub enum StoreError {
         "this node has been out of contact with the rest of your Space for too long, so nothing changes in the Sessions it holds until contact is back"
     )]
     OutOfContact,
+    /// This node does not hold the channel account in that hold: another node took it over, or this
+    /// one let go of it. Nothing was written.
+    #[error("channel account {account} is not held here in hold {epoch:?} any more")]
+    AccountNotHeld {
+        /// The account written to.
+        account: ChannelAccount,
+        /// The hold the writer took the account to be in.
+        epoch: Epoch,
+    },
     /// The append would leave a gap or overwrite a fact.
     #[error("session {session}: expected next position {expected:?}, got {got:?}")]
     OutOfOrder {

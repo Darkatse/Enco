@@ -7,7 +7,7 @@
 //!
 //! The copy and the inputs are JSON documents one after another, and the answer is one; the format
 //! is part of what a Space version covers.
-use super::{Kind, SessionExchange, unread, wire::BODY_MAX_BYTES};
+use super::{Kind, SessionExchange, unanswered, unread, wire::BODY_MAX_BYTES};
 use crate::{
     link::Unreached,
     store::{encode, exchange::ObtainError, tree_commits::AcceptedOn},
@@ -63,9 +63,7 @@ impl SessionExchange {
         on: AcceptedOn,
         inputs: impl Iterator<Item = &Event> + Send,
     ) -> Result<InputsAnswer, Unreached> {
-        let (body, handed) = body(on, inputs).map_err(|error| Unreached::Unanswered {
-            reason: error.to_string(),
-        })?;
+        let (body, handed) = body(on, inputs).map_err(unanswered)?;
         let answer = self.ask(member, Kind::Inputs, &body).await?;
         match serde_json::from_slice(&answer) {
             Ok(InputsAnswer::Each(answers)) if answers.len() != handed => Err(unread("hand-over")),
@@ -103,7 +101,7 @@ impl SessionExchange {
     ) -> Result<Option<Vec<Accepted>>, ObtainError> {
         let named = inputs.iter().flat_map(Event::blobs);
         self.exchange.obtain(member, named).await?;
-        Ok(self.trees.accept(member, on, inputs).await?)
+        Ok(self.telling.accept(member, on, inputs).await?)
     }
 }
 

@@ -2,9 +2,11 @@
 //!
 //! What needs attention comes first, then the layers of every unit, then recent
 //! registrations, the control plane, the secrets, the environment, Sessions and channels.
-use super::{cell, code, environment, health, history, home_state, location, member, path, step};
+use super::{
+    cell, channels::channels, code, environment, health, history, home_state, location, member,
+    path, step,
+};
 use crate::{
-    channel::ChannelState,
     clock::local_time,
     development::{InstructionsUnit, PluginUnit},
     link::{LinkState, is_connected},
@@ -12,7 +14,7 @@ use crate::{
 };
 use enco_core::{
     ContentHash, Health, InstructionsFile, IntentPath, NodeId, NodeName, PluginCode,
-    RegistrationId, SessionRecord, Settlement, Tz,
+    RegistrationId, SessionRecord, Tz,
 };
 use enco_kernel::{
     Activation, ActorState, Elsewhere, HolderAbsence, Place, Running, SessionStatus, described,
@@ -197,62 +199,8 @@ fn this_node(out: &mut String, status: &Status, timezone: Tz) {
     };
     member::node(out, &node.member, safe_mode);
     sessions(out, status);
-    let channels: Vec<_> = node
-        .channels
-        .iter()
-        .map(|channel| {
-            let state = match channel.state {
-                ChannelState::Opening { .. } => "opening",
-                ChannelState::Running => "running",
-                ChannelState::Stopped { .. } => "stopped",
-                ChannelState::Duplicate { .. } => "duplicate",
-                ChannelState::AwaitingSecret { .. } => "awaiting a secret",
-            };
-            format!("{} {state}", code(&channel.name))
-        })
-        .collect();
-    if !channels.is_empty() {
-        out.push_str(&format!("Channels: {}\n", channels.join(" · ")));
-    }
-    for channel in &node.channels {
-        let name = code(&channel.name);
-        match &channel.state {
-            ChannelState::Opening {
-                retrying: Some(failure),
-            } => out.push_str(&format!(
-                "- {name} retries opening after: {}\n",
-                failure.reason
-            )),
-            ChannelState::Stopped {
-                failure: Some(failure),
-            } => out.push_str(&format!("- {name} stopped: {}\n", failure.reason)),
-            ChannelState::Duplicate { owner } => out.push_str(&format!(
-                "- {name}: its account is already owned by channel {}\n",
-                code(owner)
-            )),
-            ChannelState::AwaitingSecret { secret } => out.push_str(&format!(
-                "- {name} opens once the secret {} has a value on this node\n",
-                code(secret)
-            )),
-            ChannelState::Opening { retrying: None }
-            | ChannelState::Running
-            | ChannelState::Stopped { failure: None } => {}
-        }
-        for status in &channel.recent_failures {
-            let failure = &status.settlement;
-            let outcome = match &failure.outcome {
-                Settlement::Ok => "ok".into(),
-                Settlement::Failed { failure } => format!("failed: {}", failure.message),
-                Settlement::Unknown { failure } => format!("unknown: {}", failure.message),
-            };
-            out.push_str(&format!(
-                "- {} · Session {} · target {}: {outcome}\n",
-                local_time(failure.at, timezone),
-                code(&status.session.name),
-                code(&failure.delivery.target)
-            ));
-        }
-    }
+    let lost_contact = node.member.space.contact.lost().is_some();
+    channels(out, &node.channels, lost_contact, timezone);
 }
 
 fn sessions(out: &mut String, status: &Status) {

@@ -56,7 +56,7 @@ pub enum SecretUser {
     Plugin(PluginName),
     /// An endpoint in effect on this node, whose `secret` names it.
     Endpoint(String),
-    /// A channel account this node holds, whose `secrets` map a credential to it.
+    /// A channel account that may be on this node, whose `secrets` map a credential to it.
     Channel(String),
     /// A variable registered under `[env]` that names it; the processes Enco starts are given
     /// its value.

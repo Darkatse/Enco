@@ -1,3 +1,4 @@
+use crate::{ChannelAccount, Epoch};
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
@@ -80,17 +81,17 @@ impl CommandId {
 
     /// The identity of the command that creates the root a channel conversation starts.
     ///
-    /// `connection` is the connection's key and `replaces` the Session the conversation went to
-    /// before, if it had one. A connection that crashed after the command was decided derives
-    /// the same identity from the same conversation, and so finds the root it was given.
+    /// The conversation is one on `account`, and `replaces` is the Session it went to before, if it
+    /// had one. A connection that crashed after the command was decided derives the same identity
+    /// from the same conversation, and so finds the root it was given.
     pub fn conversation_root(
-        connection: &str,
+        account: &ChannelAccount,
         conversation: &str,
         replaces: Option<SessionId>,
     ) -> Self {
         let mut hasher = blake3::Hasher::new_derive_key("enco command: root of a conversation");
         // Each text enters as its digest, so where one ends and the next begins is fixed.
-        hasher.update(blake3::hash(connection.as_bytes()).as_bytes());
+        hasher.update(blake3::hash(account.as_str().as_bytes()).as_bytes());
         hasher.update(blake3::hash(conversation.as_bytes()).as_bytes());
         if let Some(replaces) = replaces {
             hasher.update(&replaces.0.to_bytes());
@@ -136,7 +137,7 @@ impl EventId {
 
     /// The identity of the halt that the archive of `top` brings `top`.
     ///
-    /// A Session is archived once, so `top` names one halt.
+    /// A Log ends with that halt, so it has one at most, and `top` names it.
     pub fn archive_halt(top: SessionId) -> Self {
         let mut hasher = blake3::Hasher::new_derive_key("enco event: halt of an archive");
         hasher.update(&top.0.to_bytes());
@@ -160,6 +161,18 @@ impl EventId {
 }
 
 impl EventId {
+    /// The identity of the input that `update`, by its key, of the service brought through
+    /// `account`: one update brings at most one.
+    ///
+    /// Whichever node reads the update, and however often, a Session takes what it brought once.
+    pub fn of_channel_update(account: &ChannelAccount, update: &str) -> Self {
+        let mut hasher = blake3::Hasher::new_derive_key("enco event: brought by a channel update");
+        // Each text enters as its digest, so where one ends and the next begins is fixed.
+        hasher.update(blake3::hash(account.as_str().as_bytes()).as_bytes());
+        hasher.update(blake3::hash(update.as_bytes()).as_bytes());
+        Self(derived(&hasher))
+    }
+
     /// The identity of what `session` is told of a node that is gone in `absence`.
     ///
     /// Every node that tells it derives the same identity, so the Inbox accepts it once.
@@ -252,10 +265,6 @@ impl fmt::Display for RegistrationId {
         self.0.fmt(f)
     }
 }
-
-/// Which hold of a tree: its first is one, and each change of its holder begins the next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Epoch(pub u64);
 
 /// The number of an entry in its Session's Log: they count from one, on through every hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

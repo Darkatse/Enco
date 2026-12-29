@@ -160,6 +160,19 @@ CREATE TABLE root_archives (
   at   TEXT NOT NULL
 ) STRICT;
 
+-- Control plane: who holds each channel account, by its latest hold. A node that lets go of it says
+-- where its commits end, which are in `connection_commits`.
+CREATE TABLE channel_accounts (
+  account    TEXT PRIMARY KEY,           -- <protocol>:<account>
+  node       TEXT NOT NULL REFERENCES members(node), -- The node that holds the account, or let go of it
+  epoch      INTEGER NOT NULL CHECK (epoch > 0), -- Which hold of the account this is
+  released   INTEGER NOT NULL CHECK (released IN (0, 1)), -- Whether the node let go of it
+  end_epoch  INTEGER,                    -- The last commit then; absent when there never was one
+  end_number INTEGER,
+  CHECK ((end_epoch IS NULL) = (end_number IS NULL)),
+  CHECK (released = 1 OR end_epoch IS NULL)
+) STRICT;
+
 -- Materialized: each row folds the Session's creation record, the archive of a child that took it,
 -- and its own Log. Every node has a row for every root it saw unarchived: this node writes it when
 -- it follows the control plane, and a child's with the commit to the tree that records its facts,
@@ -194,12 +207,20 @@ CREATE TABLE log (
   body       TEXT NOT NULL,              -- Serialized EntryBody
   kind       TEXT GENERATED ALWAYS AS (json_extract(body, '$.kind')) VIRTUAL,
   event_id   TEXT GENERATED ALWAYS AS (CASE WHEN json_extract(body, '$.kind') = 'event_consumed' THEN json_extract(body, '$.event.id') END) VIRTUAL,
+  account    TEXT GENERATED ALWAYS AS (CASE WHEN json_extract(body, '$.kind') = 'event_consumed' THEN json_extract(body, '$.event.source.protocol') || ':' || json_extract(body, '$.event.source.account') END) VIRTUAL, -- The channel account that brought the input; absent for any other
   plan       TEXT GENERATED ALWAYS AS (CASE WHEN json_extract(body, '$.kind') = 'attempt_started' THEN json_extract(body, '$.plan') END) VIRTUAL,
   PRIMARY KEY (session_id, epoch, seq),
   FOREIGN KEY (plan) REFERENCES context_plans(hash)
 ) STRICT;
 
-CREATE UNIQUE INDEX log_event_id ON log(event_id) WHERE event_id IS NOT NULL;
+-- A Session takes an input once, and its Log alone says that it did. Nothing keeps two Sessions from
+-- taking the same one: two nodes that are apart may each give a message of a channel to one of
+-- theirs, and every node copies both.
+CREATE UNIQUE INDEX log_event_id ON log(event_id, session_id) WHERE event_id IS NOT NULL;
+
+-- A channel account's connection delivers what the Sessions say that took inputs from it. Their Logs
+-- alone say which those are, for nodes that are apart may each give it to some.
+CREATE INDEX log_account ON log(account, session_id) WHERE account IS NOT NULL;
 
 -- Tree commits: what the holder of each tree committed to it, in the order it did, which every
 -- node's copy of the tree follows. A commit either appended entries to one Session's Log, which the
@@ -242,10 +263,11 @@ CREATE TABLE evidence (
 
 CREATE TABLE inbox (
   order_no       INTEGER PRIMARY KEY AUTOINCREMENT,
-  event_id       TEXT NOT NULL UNIQUE,
+  event_id       TEXT NOT NULL,
   session_id     TEXT NOT NULL REFERENCES sessions(id),
   event          TEXT NOT NULL,          -- Serialized Event, accepted here for a Session on any node
-  came_from      TEXT                    -- The node that gave it to this one, and has it as well; absent when it was accepted here
+  came_from      TEXT,                   -- The node that gave it to this one, and has it as well; absent when it was accepted here
+  UNIQUE (event_id, session_id)
 ) STRICT;
 CREATE INDEX inbox_pending ON inbox(session_id, order_no);
 
@@ -261,30 +283,42 @@ CREATE TABLE schedules (
   CHECK ((last_due IS NULL) = (last_event_id IS NULL))
 ) STRICT;
 
+-- The state of the connection of each channel account, and the commit that led to it. Every node
+-- has a copy, as it has one of every tree. While a copy is behind, it may have commits after this
+-- one, whose state is still to come.
 CREATE TABLE connections (
-  key   TEXT PRIMARY KEY,
-  state TEXT NOT NULL
+  account TEXT PRIMARY KEY,
+  epoch   INTEGER NOT NULL,
+  number  INTEGER NOT NULL,
+  state   TEXT NOT NULL
 ) STRICT;
 
-CREATE TABLE connection_updates (
-  connection TEXT NOT NULL REFERENCES connections(key),
-  update_key TEXT NOT NULL,
-  PRIMARY KEY (connection, update_key)
-) STRICT;
-
--- One final outcome per logical delivery; the body contains no reply text. It stays when the entry it
+-- What the holder of each channel account committed to its connection, in the order it did. Each
+-- commit also led to a state, of which the last alone is kept, in `connections`. What the connection
+-- is still busy with is there, and what it is done with is here.
+--
+-- A delivery has one final outcome, which contains no reply text. It stays when the entry that was
 -- delivered does not: another node that takes the tree over may go on from before that entry.
-CREATE TABLE deliveries (
-  order_no   INTEGER PRIMARY KEY AUTOINCREMENT,
-  connection TEXT NOT NULL REFERENCES connections(key),
-  session_id TEXT NOT NULL,
-  epoch      INTEGER NOT NULL,
-  seq        INTEGER NOT NULL,
-  body       TEXT NOT NULL,
-  outcome    TEXT GENERATED ALWAYS AS (json_extract(body, '$.outcome.kind')) VIRTUAL,
-  UNIQUE (connection, session_id, epoch, seq)
+CREATE TABLE connection_commits (
+  account    TEXT NOT NULL,
+  epoch      INTEGER NOT NULL,           -- The hold of the account it was made in
+  number     INTEGER NOT NULL CHECK (number > 0), -- From one on through every hold, without a gap
+  handled    TEXT,                       -- Serialized Handled; absent when only the state changed
+  update_key TEXT GENERATED ALWAYS AS (json_extract(handled, '$.update')) VIRTUAL,
+  delivered  TEXT GENERATED ALWAYS AS (json_extract(handled, '$.delivery.delivery.session') || ' ' || json_extract(handled, '$.delivery.delivery.pos')) VIRTUAL,
+  outcome    TEXT GENERATED ALWAYS AS (json_extract(handled, '$.delivery.outcome.kind')) VIRTUAL,
+  session    TEXT GENERATED ALWAYS AS (json_extract(handled, '$.session.id')) VIRTUAL,
+  PRIMARY KEY (account, epoch, number)
 ) STRICT;
-CREATE INDEX delivery_failures ON deliveries(connection, order_no)
+CREATE UNIQUE INDEX connection_updates ON connection_commits(account, update_key)
+  WHERE update_key IS NOT NULL;
+CREATE UNIQUE INDEX connection_deliveries ON connection_commits(account, delivered)
+  WHERE delivered IS NOT NULL;
+-- A Session may be here more than once, each time with another end of its Log: a node that did not
+-- have the one before went on with it.
+CREATE INDEX connection_sessions ON connection_commits(account, session)
+  WHERE session IS NOT NULL;
+CREATE INDEX connection_failures ON connection_commits(account, epoch, number)
   WHERE outcome IN ('failed', 'unknown');
 
 -- Control plane: what was registered, the same on every node. Identities derive from

@@ -3,6 +3,7 @@ use crate::{application::Base, paths::Paths};
 use anyhow::{Context, Result};
 use enco_host::{
     Following, FullNodeStore, LIFELINE, Memories, MemoryContextSource, SystemClock,
+    channel::{ChannelDeps, ChannelSupervisor},
     development::{Development, FactorySources, Manual},
     development_tool_specs, development_tools,
     membership::Membership,
@@ -44,7 +45,7 @@ pub(crate) struct FullNode {
     pub development: Arc<Development>,
     /// Keeps unedited Space units in the home in step with accepted registrations.
     pub home_following: Following,
-    pub channels: Arc<enco_host::channel::ChannelSupervisor>,
+    pub channels: Arc<ChannelSupervisor>,
     pub manual: Following,
 }
 
@@ -143,13 +144,13 @@ pub(crate) async fn compose(base: Base, paths: &Paths) -> Result<FullNode> {
     };
     let kernel = Arc::new(Kernel::start(deps).await?);
     let overview = NodeOverview::new(base.host.build.clone(), kernel.clone(), store.clone());
-    let channels = Arc::new(enco_host::channel::ChannelSupervisor::start(
-        kernel.clone(),
-        store.clone(),
-        vault.as_ref(),
+    let channel_deps = ChannelDeps {
+        kernel: kernel.clone(),
+        store: store.clone(),
         clock,
-        overview.clone(),
-    ));
+        node_overview: overview.clone(),
+    };
+    let channels = Arc::new(ChannelSupervisor::start(channel_deps, vault.as_ref()));
     status_binder.bind(&kernel, &channels);
     // The calls of other nodes run on this node's tools, which are all ready now.
     let answering = enco_host::answer_questions(kernel.clone(), &store);

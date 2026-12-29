@@ -13,7 +13,7 @@ async fn status_shows_running_halted_and_safe_mode_without_requesting_the_model(
     })
     .await;
     let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     h.updates
         .send(vec![update(1, Action::Message("work".into()))])
@@ -48,7 +48,7 @@ async fn a_group_status_and_clear_are_limited_to_its_own_session() {
     let mut h = controlled(kernel, store);
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&h.kernel, &h.store, &h.adapter, policy);
+    let channel = start_with(&h.kernel, &h.store, &h.adapter, policy).await;
     receive(&mut h.polling).await;
     let main = h.kernel.open_session("main").await.unwrap();
     let mut entries = h.kernel.subscribe(main.id).await.unwrap();
@@ -124,7 +124,7 @@ async fn a_storage_failure_stops_only_the_session_and_is_visible_in_status() {
     })
     .await
     .unwrap();
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     let (text, _) = command(&mut h, update(1, Action::Status)).await;
     assert!(text.contains("Stopped after a failure:") && text.contains("storage unavailable"));
@@ -152,7 +152,7 @@ async fn status_reports_a_child_waiting_for_its_execution_slot() {
     document["profile"]["worker"] = json!({"reply": ["worker"], "compaction": ["compaction"]});
     let (kernel, store) = kernel_configured(dir.path(), provider, document, vec![], |_| {}).await;
     let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     h.updates
         .send(vec![update(1, Action::Message("delegate".into()))])

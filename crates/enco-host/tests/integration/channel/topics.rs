@@ -38,7 +38,7 @@ async fn private_topics_get_roots_named_by_titles_or_ids_and_keep_their_routes()
         mut naming,
         ..
     } = harness(dir.path(), provider).await;
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     let name = |title: &str| Some(ChannelConversationName::Name(title.into()));
     let plain = update(1, Action::Message("hello".into()));
@@ -107,7 +107,7 @@ async fn private_realms_fetch_names_only_for_new_messages_and_archived_routes() 
     .await;
     let mut policy = settings();
     policy.private_realms.insert("guild".into());
-    let channel = start_with(&kernel, &store, &adapter, policy);
+    let channel = start_with(&kernel, &store, &adapter, policy).await;
     receive(&mut polling).await;
     let private = |offset, action| {
         let mut value = update(offset, action);
@@ -191,7 +191,7 @@ async fn public_forum_conversations_use_group_profiles_without_fetching_names() 
     } = controlled(kernel, store);
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&kernel, &store, &adapter, policy);
+    let channel = start_with(&kernel, &store, &adapter, policy).await;
     receive(&mut polling).await;
     for (offset, target) in [(1, "forum/1"), (2, "forum/2")] {
         let mut value = topic(

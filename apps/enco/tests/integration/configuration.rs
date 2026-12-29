@@ -394,20 +394,20 @@ async fn switch_bot(fail_settlement: bool) {
     let (send, poll) = message(&mut first, poll, 10, "hello").await;
     let sql = rusqlite::Connection::open(daemon.root.path().join(".data/enco.db")).unwrap();
     if fail_settlement {
-        // Reject only the old owner's `ok` settlement; recording an interruption still works.
-        sql.execute_batch("CREATE TRIGGER reject_settlement BEFORE INSERT ON deliveries WHEN json_extract(NEW.body, '$.outcome.kind') = 'ok' BEGIN SELECT RAISE(ABORT, 'injected settlement failure'); END;").unwrap();
+        // Reject only the old connection's `ok` settlement; recording an interruption still works.
+        sql.execute_batch("CREATE TRIGGER reject_settlement BEFORE INSERT ON connection_commits WHEN NEW.outcome = 'ok' BEGIN SELECT RAISE(ABORT, 'injected settlement failure'); END;").unwrap();
     }
     document["channel"]["telegram"]["base_url"] = second.url.clone().into();
     apply(&daemon, &document).await.unwrap();
-    // The cancelled poll proves shutdown has begun; the send still owns its side effect.
+    // The old connection goes on until the reply it is sending has its outcome.
+    send.reply
+        .send(json!({"ok": true, "result": {"message_id": 1}}))
+        .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(15), poll.closed)
         .await
         .unwrap()
         .unwrap();
-    send.reply
-        .send(json!({"ok": true, "result": {"message_id": 1}}))
-        .unwrap();
-    // The next connection polls only after the old owner has joined, and it recovers first.
+    // The next one polls only after the old one has ended, and it recovers first.
     let poll = second.next().await;
     assert_eq!(poll.body["offset"], 11);
     if fail_settlement {
@@ -430,7 +430,7 @@ async fn switch_bot(fail_settlement: bool) {
         assert_eq!(failures[0]["outcome"]["kind"], "unknown");
         assert_eq!(failures[0]["outcome"]["failure"]["code"], code::INTERRUPTED);
     } else {
-        // The old owner settled its own send, so the next connection had nothing to recover.
+        // The old connection settled its own send, so the next one had nothing to recover.
         assert!(failures.is_empty(), "{failures:?}");
     }
     let (send, _poll) = message(&mut second, poll, 11, "hello again").await;

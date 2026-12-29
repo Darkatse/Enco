@@ -1,6 +1,6 @@
 //! Folding [`ControlWrite`] rows into [`Control`]: the sole mutator of the control plane.
 use super::{Control, ControlWrite, Founded, InvalidControlWrite};
-use crate::{HolderChange, MemberRecord, MemberState, Removal, Root, RootRecord};
+use crate::{AccountRecord, HolderChange, MemberRecord, MemberState, Removal, Root, RootRecord};
 use enco_core::{
     Absence, Addresses, DateTime, MemberKind, Memory, MemoryId, NodeId, Registration, Relay,
     Sealed, SecretName, SecretRecord, SessionId, Uptime, Utc,
@@ -25,7 +25,8 @@ impl Control {
     /// member given a vote, only one without a vote removed, only a full node with an uptime, and
     /// only a member with an absence that begins or ends, one at a time;
     /// unique root identities, each archived at most once, whose trees' holds follow one another
-    /// without a gap and are held by nodes with a record; registrations in rising number order;
+    /// without a gap and are held by nodes with a record, as channel accounts are; registrations in
+    /// rising number order;
     /// secret versions above zero; values sealed only to members, and sealed anew only while they
     /// are held; memory revisions above zero, and only a memory with a record forgotten. A row that
     /// breaks one of these fails with [`InvalidControlWrite`]. The Space's other promises are the
@@ -65,6 +66,7 @@ impl Control {
                 space.fold_holder_change(root, change)
             }
             (Some(space), ControlWrite::ArchiveRoot { root, at }) => space.fold_archive(root, at),
+            (Some(space), ControlWrite::Account(record)) => space.fold_account(record),
             (Some(space), ControlWrite::Registration(reg)) => space.fold_registration(reg),
             (Some(space), ControlWrite::Secret(secret)) => space.fold_secret(secret),
             (Some(space), ControlWrite::ResealSecret { name, sealed }) => {
@@ -263,6 +265,18 @@ impl Founded {
             )));
         }
         record.archived_at = Some(at);
+        Ok(())
+    }
+
+    fn fold_account(&mut self, record: AccountRecord) -> Result<(), InvalidControlWrite> {
+        let node = record.hold.node;
+        if !self.members.contains_key(&node) {
+            return Err(InvalidControlWrite::new(format!(
+                "channel account {} is held by unknown node {node}",
+                record.account
+            )));
+        }
+        self.accounts.insert(record.account.clone(), record);
         Ok(())
     }
 

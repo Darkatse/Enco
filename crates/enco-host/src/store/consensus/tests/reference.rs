@@ -305,6 +305,16 @@ impl Run {
             Some(Decision::ChangeHolder(Err(ChangeHolderRejection::HolderBack))) => {
                 self.met.holder_was_back = true;
             }
+            Some(Decision::TakeAccount(Ok(_))) => {
+                self.met.account_taken_from_absent |= matches!(
+                    &command.body,
+                    CommandBody::TakeAccount {
+                        absence: Some(_),
+                        ..
+                    }
+                );
+            }
+            Some(Decision::ReleaseAccount(Ok(()))) => self.met.account_let_go_of = true,
             Some(Decision::Withdrawn) => self.met.withdrawn_command = true,
             Some(_) => {}
         }

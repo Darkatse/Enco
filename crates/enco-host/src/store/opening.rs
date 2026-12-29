@@ -189,7 +189,7 @@ impl Opened {
             Arc::clone(&lease),
         )
         .await?;
-        let (contact, watching) = contact::start(
+        let (in_contact, watching) = contact::start(
             member.node,
             database.clone(),
             published.applied(),
@@ -201,7 +201,7 @@ impl Opened {
             exchange,
             published,
             lease,
-            contact,
+            in_contact,
             watching,
             contents,
             member,

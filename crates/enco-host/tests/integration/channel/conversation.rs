@@ -47,7 +47,7 @@ impl Composer for RequestedComposer {
 async fn main_commands_work_before_routing_and_empty_conversations_do_not_request_compaction() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     // A command never creates a Session, `main` included.
     let (status, _) = command(&mut h, update(0, Action::Status)).await;
@@ -87,7 +87,7 @@ async fn clear_preserves_identity_and_backtrack_to_the_previous_reply_does_not_r
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("first answer"), reply("fresh answer")]);
     let mut h = harness(dir.path(), provider.clone()).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     let (_, reply_id) = command(&mut h, update(1, Action::Message("before clear".into()))).await;
     let before = h.kernel.open_session("main").await.unwrap();
@@ -128,7 +128,7 @@ async fn a_command_after_its_session_is_archived_says_where_the_conversation_goe
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("answer")]);
     let mut h = harness(dir.path(), provider).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     h.kernel.open_session("main").await.unwrap();
     command(&mut h, update(1, Action::SelectSession("work".into()))).await;
@@ -186,7 +186,7 @@ async fn compaction_is_pending_until_the_first_round_of_the_next_run_and_clear_d
     .await;
     std::fs::write(dir.path().join("workspace/note.txt"), "note").unwrap();
     let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     command(&mut h, update(1, Action::Message("first input".into()))).await;
     let (receipt, _) = command(&mut h, update(2, Action::Compact)).await;
@@ -234,7 +234,7 @@ async fn compaction_is_pending_until_the_first_round_of_the_next_run_and_clear_d
 async fn commands_in_unrouted_groups_or_topics_never_create_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     for direct in [true, false] {
         for (offset, action) in [
@@ -261,6 +261,29 @@ async fn commands_in_unrouted_groups_or_topics_never_create_sessions() {
     h.kernel.shutdown().await.unwrap();
 }
 
+/// The conversation goes to `main`, which talked with the owner elsewhere so far.
+#[tokio::test]
+async fn compact_works_where_nothing_was_asked_from_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(vec![reply("elsewhere")]);
+    let mut h = harness(dir.path(), provider).await;
+    let main = h.kernel.open_session("main").await.unwrap();
+    let mut entries = h.kernel.subscribe(main.id).await.unwrap();
+    let said = h
+        .kernel
+        .submit(main.id, EventId::new(), "hello".into(), Vec::new());
+    said.await.unwrap();
+    finish(&mut entries).await;
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    receive(&mut h.polling).await;
+    let (receipt, _) = command(&mut h, update(1, Action::Compact)).await;
+    assert!(receipt.starts_with("The conversation will be compacted"));
+    let (status, _) = command(&mut h, update(2, Action::Status)).await;
+    assert!(status.contains("compaction requested for the next Run"));
+    channel.shutdown().await.unwrap();
+    h.kernel.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn compact_during_a_run_waits_for_the_next_run_without_interrupting_work() {
     let dir = tempfile::tempdir().unwrap();
@@ -281,7 +304,7 @@ async fn compact_during_a_run_waits_for_the_next_run_without_interrupting_work()
     )
     .await;
     let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     h.updates
         .send(vec![update(1, Action::Message("current work".into()))])
@@ -326,7 +349,7 @@ async fn clear_stops_the_run_at_a_boundary_and_supersedes_unanswered_inputs() {
     })
     .await;
     let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     h.updates
         .send(vec![update(1, Action::Message("old work".into()))])
@@ -413,7 +436,7 @@ async fn status_keeps_the_measured_reply_after_compaction_and_names_its_original
     )
     .await;
     let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     command(&mut h, update(1, Action::Message("measure this".into()))).await;
     let session = h.kernel.open_session("main").await.unwrap();
@@ -437,16 +460,23 @@ async fn a_message_that_needs_a_new_root_gets_a_receipt_when_the_control_plane_i
     let mut h = harness(dir.path(), ScriptedProvider::new(vec![])).await;
     let db = rusqlite::Connection::open(store_paths(dir.path()).db).unwrap();
     db.execute_batch("CREATE TRIGGER fail_root BEFORE INSERT ON root_directory BEGIN SELECT RAISE(FAIL, 'root directory unavailable'); END;").unwrap();
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    receive(&mut h.polling).await;
     // Applying the command fails, which stops the replica: it takes no command any more.
     assert!(h.kernel.open_session("main").await.is_err());
-    let channel = start(&h.kernel, &h.store, &h.adapter);
-    receive(&mut h.polling).await;
     // A message whose conversation has no Session needs a new root, which the control plane
-    // does not give now: the owner is answered with a receipt.
-    let (receipt, _) = command(&mut h, update(1, Action::Message("hello".into()))).await;
-    // The connection did not stop for it: a further message is answered the same way.
-    let (again, _) = command(&mut h, update(2, Action::Message("again".into()))).await;
-    assert_eq!(again, receipt);
+    // does not give now: the owner is answered with a receipt. The connection does not stop for it:
+    // a further message is answered the same way.
+    let messages = [(1, "hello"), (2, "again")];
+    let messages = messages.map(|(offset, text)| update(offset, Action::Message(text.into())));
+    h.updates.send(messages.into()).await.unwrap();
+    let mut receipts = Vec::new();
+    for _ in 0..2 {
+        let sent = receive(&mut h.sending).await;
+        receipts.push(sent.text);
+        sent.result.send(Ok(())).unwrap();
+    }
+    assert_eq!(receipts[0], receipts[1]);
     // Nothing waits for any Session.
     assert!(h.kernel.sessions().await.unwrap().is_empty());
     let waiting: u32 = db
@@ -455,5 +485,31 @@ async fn a_message_that_needs_a_new_root_gets_a_receipt_when_the_control_plane_i
     assert_eq!(waiting, 0);
     channel.shutdown().await.unwrap();
     db.execute_batch("DROP TRIGGER fail_root;").unwrap();
+    h.kernel.shutdown().await.unwrap();
+}
+
+/// The protocol said that the conversation was no more, and the owner writes a command there. It
+/// goes to `main` as a message would.
+#[tokio::test]
+async fn a_conversation_that_is_back_goes_to_main_for_commands_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let provider = ScriptedProvider::new(["first", "second"].map(reply).into());
+    let mut h = harness(dir.path(), provider).await;
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    receive(&mut h.polling).await;
+    let message = |offset| update(offset, Action::Message("hello".into()));
+    let (_, first) = command(&mut h, message(1)).await;
+    h.updates.send(vec![message(2)]).await.unwrap();
+    receive(&mut h.polling).await;
+    let second = receive(&mut h.sending).await;
+    second.result.send(Err(outgoing::gone())).unwrap();
+    children::state_where(&h, |state| state["routes"] == json!({})).await;
+    let (listing, _) = command(&mut h, update(3, Action::Sessions)).await;
+    assert_eq!(listing, "- **main** (current)");
+    let mut back = update(4, Action::Backtrack);
+    back.input.reply_to = Some(first);
+    let (receipt, _) = command(&mut h, back).await;
+    assert!(receipt.starts_with("Back at that message."), "{receipt}");
+    channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
 }

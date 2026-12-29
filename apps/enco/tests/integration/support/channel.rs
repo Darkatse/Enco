@@ -1,7 +1,10 @@
-//! Real factory channel fixtures, opened on a node that holds their token as a secret.
+//! Real channel fixtures, on a node that has their token as a secret and may always send.
 use enco_core::PluginSettings;
 use enco_host::FullNodeStore;
-use enco_kernel::{ChannelAdapter, ChannelCallError, ChannelFault, ChannelSettings, Runtime};
+use enco_kernel::{
+    ChannelAdapter, ChannelCallError, ChannelFault, ChannelHold, ChannelSettings,
+    IdentifiedChannel, NotSent, Runtime,
+};
 use serde_json::json;
 use std::sync::Arc;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
@@ -11,12 +14,43 @@ pub const TELEGRAM: &[u8] = include_bytes!(env!("ENCO_FACTORY_TELEGRAM"));
 /// The secret that holds the fixture token, and its value.
 pub const TOKEN: (&str, &str) = ("ENCO_CHANNEL_FIXTURE_TOKEN", "42:test-secret");
 
+/// A hold that never ends, of a node that is always in contact.
+struct Always;
+
+#[async_trait::async_trait]
+impl ChannelHold for Always {
+    async fn may_send(&self) -> Result<(), NotSent> {
+        Ok(())
+    }
+    async fn suspended(&self) {
+        std::future::pending().await
+    }
+}
+
+/// The connection of the `identified` account.
+pub fn connect(identified: &dyn IdentifiedChannel) -> Arc<dyn ChannelAdapter> {
+    identified.connect(Arc::new(Always))
+}
+
+/// The connection of the account that [`telegram_account`] has.
 pub async fn telegram(
     server: &MockServer,
 ) -> (
     tempfile::TempDir,
     Arc<FullNodeStore>,
     Arc<dyn ChannelAdapter>,
+) {
+    let (root, store, identified) = telegram_account(server).await;
+    (root, store, connect(&*identified))
+}
+
+/// The account of a Telegram bot that `server` answers for.
+pub async fn telegram_account(
+    server: &MockServer,
+) -> (
+    tempfile::TempDir,
+    Arc<FullNodeStore>,
+    Arc<dyn IdentifiedChannel>,
 ) {
     Mock::given(path("/bot42:test-secret/getMe"))
         .respond_with(
@@ -25,10 +59,10 @@ pub async fn telegram(
         )
         .mount(server)
         .await;
-    open(TELEGRAM, "token", &server.uri()).await
+    identify(TELEGRAM, "token", &server.uri()).await
 }
 
-/// Open the factory `plugin` at `base`, filling its `secret` with the fixture token.
+/// The connection of the account that `plugin` reaches, as [`identify`] has it.
 pub async fn open(
     plugin: &[u8],
     secret: &str,
@@ -38,16 +72,30 @@ pub async fn open(
     Arc<FullNodeStore>,
     Arc<dyn ChannelAdapter>,
 ) {
+    let (root, store, identified) = identify(plugin, secret, base).await;
+    (root, store, connect(&*identified))
+}
+
+/// The account that `plugin` reaches at `base`, with the fixture token for its `secret`.
+pub async fn identify(
+    plugin: &[u8],
+    secret: &str,
+    base: &str,
+) -> (
+    tempfile::TempDir,
+    Arc<FullNodeStore>,
+    Arc<dyn IdentifiedChannel>,
+) {
     let root = tempfile::tempdir().unwrap();
     let store = Arc::new(super::open_store(root.path(), root.path().join("workspace")).await);
     let loaded = crate::support::runtime(&[TOKEN])
         .load(plugin, &PluginSettings::default())
         .await
         .unwrap();
-    let adapter = loaded
+    let identified = loaded
         .channel
         .unwrap()
-        .open(
+        .identify(
             &ChannelSettings {
                 base_url: base.parse().unwrap(),
                 secrets: [(secret.into(), TOKEN.0.parse().unwrap())].into(),
@@ -57,7 +105,7 @@ pub async fn open(
         )
         .await
         .unwrap();
-    (root, store, adapter)
+    (root, store, identified)
 }
 
 pub fn fault<T>(result: Result<T, ChannelCallError>) -> ChannelFault {

@@ -1,4 +1,7 @@
 //! Executes pure channel mappers, recording response calls before invocation and owning HTTP secrets.
+//!
+//! Asking the service who an account is takes no hold of it. Every other request does: it goes out
+//! through a [`Connection`], which has one, and waits there while this node may not send.
 use crate::{
     bindings::{ChannelPluginPre, channels as wire, enco::plugin::host},
     call_world::CallWorld,
@@ -13,8 +16,9 @@ use async_trait::async_trait;
 use enco_core::{CodeRef, Failure, FileData, MappingOrigin, Outgoing, code};
 use enco_kernel::{
     Channel, ChannelActivity, ChannelActivityUpdate, ChannelAdapter, ChannelCallError,
-    ChannelCommand, ChannelFault, ChannelIdentity, ChannelPacingGap, ChannelQuotedMessage,
-    ChannelReading, ChannelSent, ChannelSettings, Fetched, Store, StoreError,
+    ChannelCommand, ChannelFault, ChannelHold, ChannelIdentity, ChannelPacingGap,
+    ChannelQuotedMessage, ChannelReading, ChannelSent, ChannelSettings, Fetched, IdentifiedChannel,
+    NotSent, Store, StoreError,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -68,19 +72,103 @@ struct Transport {
     store: Arc<dyn Store>,
 }
 
-struct Connection {
+/// An account that the service answered for.
+struct Identified {
     transport: Arc<Transport>,
     identity: ChannelIdentity,
 }
 
+impl IdentifiedChannel for Identified {
+    fn identity(&self) -> ChannelIdentity {
+        self.identity.clone()
+    }
+
+    fn connect(&self, hold: Arc<dyn ChannelHold>) -> Arc<dyn ChannelAdapter> {
+        Arc::new(Connection {
+            transport: Arc::clone(&self.transport),
+            identity: self.identity.clone(),
+            hold,
+        })
+    }
+}
+
+/// What speaks for an account while this node holds it.
+#[derive(Clone)]
+struct Connection {
+    transport: Arc<Transport>,
+    identity: ChannelIdentity,
+    hold: Arc<dyn ChannelHold>,
+}
+
+/// Why a request of a connection got no response.
+enum ExchangeError {
+    /// It was not sent.
+    NotSent(NotSent),
+    /// The exchange failed.
+    Http(host::HttpFailure),
+}
+
+impl From<ExchangeError> for ChannelCallError {
+    fn from(error: ExchangeError) -> Self {
+        match error {
+            ExchangeError::NotSent(not_sent) => not_sent.into(),
+            ExchangeError::Http(failure) => fault(failure).into(),
+        }
+    }
+}
+
+impl Connection {
+    /// Send a request whose destination is already allowed, with these credentials, once this node
+    /// may.
+    async fn exchange(
+        &self,
+        request: wire::HttpRequest,
+        credentials: &[CallCredential],
+    ) -> Result<wire::HttpResponse, ExchangeError> {
+        self.hold.may_send().await.map_err(ExchangeError::NotSent)?;
+        let exchanged = self.transport.exchange(request, credentials).await;
+        exchanged.map_err(ExchangeError::Http)
+    }
+
+    /// Send a request of the mapper's own, with the account's credentials.
+    async fn http(
+        &self,
+        request: wire::HttpRequest,
+    ) -> Result<wire::HttpResponse, ChannelCallError> {
+        let request = self.transport.allowed(request)?;
+        let credentials = &self.transport.credentials;
+        Ok(self.exchange(request, credentials).await?)
+    }
+
+    /// Send a request whose response says no more than whether it was accepted.
+    async fn notice(&self, request: wire::HttpRequest) -> Result<(), ChannelCallError> {
+        let wire::HttpResponse { status, .. } = self.http(request).await?;
+        if (200..300).contains(&status) {
+            return Ok(());
+        }
+        Err(ChannelFault {
+            failure: Failure {
+                code: format!("channel.http.{status}"),
+                message: format!("channel notice returned HTTP {status}"),
+                retryable: false,
+            },
+            unknown: false,
+            fatal: false,
+            retry_after: None,
+            origin: None,
+        }
+        .into())
+    }
+}
+
 #[async_trait]
 impl Channel for WasmChannel {
-    async fn open(
+    async fn identify(
         &self,
         settings: &ChannelSettings,
         code: CodeRef,
         store: Arc<dyn Store>,
-    ) -> Result<Arc<dyn ChannelAdapter>, ChannelCallError> {
+    ) -> Result<Arc<dyn IdentifiedChannel>, ChannelCallError> {
         let credentials = credentials::resolve_channel(
             &self.plugin.credentials,
             &settings.base_url,
@@ -99,7 +187,9 @@ impl Channel for WasmChannel {
             code,
             store,
         };
-        let response = transport.http(request).await?;
+        let request = transport.allowed(request)?;
+        let response = transport.exchange(request, &transport.credentials);
+        let response = response.await.map_err(fault)?;
         let origin = transport
             .record(
                 "identified",
@@ -113,7 +203,7 @@ impl Channel for WasmChannel {
             .map_err(|fault| convert::fault(fault, Some(origin)))?;
         let identity = convert::identified(identity)
             .map_err(|failure| convert::failure(failure, false, Some(origin)))?;
-        Ok(Arc::new(Connection {
+        Ok(Arc::new(Identified {
             transport: Arc::new(transport),
             identity,
         }))
@@ -135,12 +225,10 @@ impl Transport {
         mapping::response(self.store.as_ref(), response).await
     }
 
-    async fn http(&self, request: wire::HttpRequest) -> Result<wire::HttpResponse, ChannelFault> {
-        let request = request_for(&self.destinations, request)
-            .map_err(|failure| convert::failure(failure, false, None))?;
-        self.exchange(request, &self.credentials)
-            .await
-            .map_err(fault)
+    /// A request of the mapper's own, to a destination it may name.
+    fn allowed(&self, request: wire::HttpRequest) -> Result<wire::HttpRequest, ChannelFault> {
+        request_for(&self.destinations, request)
+            .map_err(|failure| convert::failure(failure, false, None))
     }
 
     /// Send a request whose destination is already allowed, with these credentials.
@@ -174,10 +262,6 @@ impl Transport {
 
 #[async_trait]
 impl ChannelAdapter for Connection {
-    fn identity(&self) -> ChannelIdentity {
-        self.identity.clone()
-    }
-
     fn pacing(&self) -> Option<ChannelPacingGap> {
         self.transport.mapper.pacing
     }
@@ -236,9 +320,7 @@ impl ChannelAdapter for Connection {
             .await
             .map_err(|failure| convert::failure(failure, false, None))?
             .map_err(|fault| convert::fault(fault, None))?;
-        self.transport
-            .answered(self.transport.http(request).await?)
-            .await
+        self.transport.answered(self.http(request).await?).await
     }
 
     async fn commands(&self, commands: &[ChannelCommand]) -> Result<(), ChannelCallError> {
@@ -251,9 +333,7 @@ impl ChannelAdapter for Connection {
             .await
             .map_err(|failure| convert::failure(failure, false, None))?;
         for request in requests {
-            self.transport
-                .answered(self.transport.http(request).await?)
-                .await?;
+            self.transport.answered(self.http(request).await?).await?;
         }
         Ok(())
     }
@@ -267,7 +347,7 @@ impl ChannelAdapter for Connection {
             .map_err(|failure| convert::failure(failure, false, None))?
             .map_err(|fault| convert::fault(fault, None))?;
         if let Some(request) = request {
-            self.transport.notice(request).await?;
+            self.notice(request).await?;
         }
         Ok(())
     }
@@ -293,7 +373,7 @@ impl ChannelAdapter for Connection {
         let Some(request) = request else {
             return Ok(None);
         };
-        let response = self.transport.http(request).await?;
+        let response = self.http(request).await?;
         self.transport.answered(response).await.map(Some)
     }
 
@@ -306,9 +386,7 @@ impl ChannelAdapter for Connection {
             .await
             .map_err(|failure| convert::failure(failure, false, None))?;
         if let Some(request) = request {
-            self.transport
-                .answered(self.transport.http(request).await?)
-                .await?;
+            self.transport.answered(self.http(request).await?).await?;
         }
         Ok(())
     }
@@ -327,7 +405,7 @@ impl ChannelAdapter for Connection {
         let Some(request) = request else {
             return Ok(None);
         };
-        let response = self.transport.http(request).await?;
+        let response = self.http(request).await?;
         let origin = self
             .transport
             .record(
@@ -364,31 +442,9 @@ impl ChannelAdapter for Connection {
             .await
             .map_err(|failure| convert::failure(failure, false, None))?;
         if let Some(request) = request {
-            self.transport
-                .answered(self.transport.http(request).await?)
-                .await?;
+            self.transport.answered(self.http(request).await?).await?;
         }
         Ok(())
-    }
-}
-
-impl Transport {
-    async fn notice(&self, request: wire::HttpRequest) -> Result<(), ChannelFault> {
-        let wire::HttpResponse { status, .. } = self.http(request).await?;
-        if (200..300).contains(&status) {
-            return Ok(());
-        }
-        Err(ChannelFault {
-            failure: Failure {
-                code: format!("channel.http.{status}"),
-                message: format!("channel notice returned HTTP {status}"),
-                retryable: false,
-            },
-            unknown: false,
-            fatal: false,
-            retry_after: None,
-            origin: None,
-        })
     }
 }
 

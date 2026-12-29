@@ -48,6 +48,22 @@ pub(super) fn binding(row: &Row<'_>, node: usize, epoch: usize) -> rusqlite::Res
     })
 }
 
+/// Where a commit stands, from the first two columns, which hold its hold and its number.
+pub(super) fn commit_pos(row: &Row<'_>) -> rusqlite::Result<CommitPos> {
+    Ok(CommitPos {
+        epoch: Epoch(unsigned(row, 0)?),
+        number: unsigned(row, 1)?,
+    })
+}
+
+/// Where a commit stands, as what those two columns hold, to compare them with; none stands before
+/// every commit.
+pub(super) fn commit_columns(pos: Option<CommitPos>) -> Result<(i64, i64), StoreError> {
+    pos.map_or(Ok((0, 0)), |pos| {
+        Ok((signed(pos.epoch.0)?, signed(pos.number)?))
+    })
+}
+
 /// A working directory from the two columns that hold its node and its path.
 pub(super) fn working_dir(row: &Row<'_>, node: usize, path: usize) -> rusqlite::Result<WorkingDir> {
     WorkingDir::new(text(row, node)?, row.get::<_, String>(path)?.into()).map_err(|error| {

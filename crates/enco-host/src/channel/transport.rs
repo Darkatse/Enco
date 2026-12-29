@@ -1,7 +1,10 @@
-//! Ordered preparation, authorized attachment reads and bounded sends. The connection alone commits state.
+//! Ordered preparation and authorized attachment reads, and the sends. The connection alone commits
+//! state.
 mod content;
+mod sending;
+pub(super) use sending::{PacingGate, Sent, send};
 
-use super::{Action, Adapter, ChannelCallError, ChannelError, Fault};
+use super::{Action, Adapter, ChannelCallError, ChannelError, Fault, Route, health};
 use crate::limits::CHANNEL_ATTEMPTS;
 use enco_core::*;
 use enco_kernel::{
@@ -9,7 +12,11 @@ use enco_kernel::{
     KernelError,
 };
 use serde_json::Value;
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -17,17 +24,17 @@ use tokio_util::sync::CancellationToken;
 /// back with each commit, so it is the state after the previous one.
 ///
 /// The connection may change routes in between, such as opening a child's conversation, so the
-/// reader uses `chats` only to decide whether to fetch a conversation's name; where a message
+/// reader uses `routes` only to decide whether to fetch a conversation's name; where a message
 /// goes is the connection's decision.
 pub(super) struct Policy {
     pub everyone: BTreeSet<String>,
-    pub chats: std::collections::BTreeMap<String, SessionId>,
+    pub routes: BTreeMap<String, SessionId>,
 }
 impl From<&super::State> for Policy {
     fn from(state: &super::State) -> Self {
         Self {
             everyone: state.everyone.clone(),
-            chats: state.chats.clone(),
+            routes: state.routes.clone(),
         }
     }
 }
@@ -63,7 +70,8 @@ pub(super) enum Disposition {
         conversation: String,
         message: EarlierMessage,
     },
-    /// Accepted once and otherwise dropped, such as a member's command.
+    /// Accepted once and otherwise dropped, such as a member's command, or a message that this node
+    /// has as a Session's input already.
     Ignored,
 }
 pub(super) struct Input {
@@ -97,7 +105,9 @@ impl ConversationKind {
 
 pub(super) struct Reader {
     pub adapter: Arc<dyn Adapter>,
+    pub identity: super::Identity,
     pub kernel: Arc<Kernel>,
+    pub store: Arc<super::FullNodeStore>,
     pub settings: super::ConnectionSettings,
     pub code: CodeRef,
     pub clock: Arc<dyn enco_kernel::Clock>,
@@ -188,8 +198,8 @@ impl Reader {
         message: enco_kernel::ChannelMessage,
     ) -> Result<Prepared, ChannelError> {
         let Reader {
-            adapter,
-            kernel,
+            identity,
+            store,
             settings,
             clock,
             ..
@@ -203,13 +213,17 @@ impl Reader {
                 .as_ref()
                 .is_some_and(|realm| settings.private_realms.contains(realm));
         let addressed = private || input.addressed;
-        let identity = adapter.identity();
         let identities = content::Identities {
             owner: &settings.owner,
             account: &identity.account,
         };
-        let disposition = if kernel.connection_update_seen(&identity.key(), &key).await? {
+        let account = identity.channel_account();
+        let disposition = if store.connection_update_seen(&account, &key).await? {
             Disposition::Duplicate
+        } else if store.connection_update_given(&account, &key).await? {
+            // It is accepted all the same: other nodes hear of that only once they have the input,
+            // and the service keeps the message until then.
+            Disposition::Ignored
         } else {
             let owner = identities.is_owner(input.sender.as_deref());
             // Members of a group open to everyone may ask, but never command.
@@ -295,7 +309,7 @@ impl Reader {
     /// What `input`'s conversation gets without a route.
     ///
     /// A root's name is fetched only when this message may create the Session, that is when the
-    /// conversation has no live route.
+    /// conversation has none.
     async fn conversation_kind(
         &self,
         policy: &Policy,
@@ -313,12 +327,12 @@ impl Reader {
             None => None,
             Some(ChannelConversationName::Name(name)) => Some(name.clone()),
             Some(ChannelConversationName::Fetch(locator)) => {
-                let creates = matches!(input.action, ChannelAction::Message(_))
-                    && !matches!(
-                        super::Route::of(&self.kernel, &policy.chats, &input.conversation).await?,
-                        super::Route::Live(_)
-                    );
-                if creates {
+                let account = self.identity.channel_account();
+                let conversation = &input.conversation;
+                let route = Route::of(&self.kernel, &account, &policy.routes, conversation);
+                if matches!(input.action, ChannelAction::Message(_))
+                    && !matches!(route.await?, Route::Live(_))
+                {
                     // An unavailable name leaves the Session named after the conversation's ID.
                     self.read(|| self.adapter.fetch_conversation_name(locator))
                         .await?
@@ -330,160 +344,5 @@ impl Reader {
             }
         };
         Ok(ConversationKind::Root { name })
-    }
-}
-
-pub(super) struct Sent {
-    pub outcome: Settlement,
-    /// The protocol's IDs for the parts confirmed sent, in order.
-    pub messages: Vec<String>,
-    pub origins: Vec<MappingOrigin>,
-    pub fatal: Option<Fault>,
-}
-
-/// Serializes paced sends across deliveries and command receipts, outside the connection owner.
-pub(super) struct PacingGate {
-    gap: Option<ChannelPacingGap>,
-    finished: tokio::sync::Mutex<Option<tokio::time::Instant>>,
-}
-
-impl PacingGate {
-    pub fn new(gap: Option<ChannelPacingGap>) -> Self {
-        Self {
-            gap,
-            finished: tokio::sync::Mutex::new(None),
-        }
-    }
-
-    /// Run `send` in turn, after the gap since the previous one finished.
-    async fn paced<T>(&self, send: impl Future<Output = T>) -> T {
-        let Some(gap) = self.gap else {
-            return send.await;
-        };
-        let mut finished = self.finished.lock().await;
-        let now = tokio::time::Instant::now();
-        let earliest = finished.map_or(now, |last| {
-            last + Duration::from_millis(u64::from(gap.minimum_ms))
-        });
-        let jitter = Duration::from_millis(u64::from(rand::random_range(0..=gap.jitter_ms)));
-        tokio::time::sleep_until(earliest.max(now) + jitter).await;
-        let result = send.await;
-        *finished = Some(tokio::time::Instant::now());
-        result
-    }
-}
-
-/// Each successful part leaves this loop permanently; unknown effects are never retried.
-pub(super) async fn send(
-    adapter: Arc<dyn Adapter>,
-    kernel: Arc<Kernel>,
-    code: CodeRef,
-    target: String,
-    message: Outgoing<FileData>,
-    stop: CancellationToken,
-    pacing: Arc<PacingGate>,
-) -> Result<Sent, ChannelError> {
-    let parts = match super::health::call(&kernel, &code, adapter.split(message)).await {
-        Ok(parts) => parts,
-        Err(ChannelError::Protocol(ChannelCallError::Protocol(error))) => {
-            return Ok(Sent {
-                outcome: Settlement::Failed {
-                    failure: error.failure.clone(),
-                },
-                messages: Vec::new(),
-                origins: Vec::new(),
-                fatal: error.fatal.then_some(*error),
-            });
-        }
-        Err(error) => return Err(error),
-    };
-    let mut origins = Vec::new();
-    let mut messages = Vec::with_capacity(parts.len());
-    for (part, message) in parts.iter().enumerate() {
-        let mut backoff = ChannelBackoff::default();
-        for attempt in 1..=CHANNEL_ATTEMPTS {
-            // A send future has effects: await it, and its gap, even after cancellation.
-            let sent = super::health::call(&kernel, &code, adapter.send(&target, message));
-            match pacing.paced(sent).await {
-                Ok(sent) => {
-                    if let Some(id) = sent.message {
-                        messages.push(id);
-                    }
-                    origins.push(sent.origin);
-                    break;
-                }
-                Err(ChannelError::Protocol(ChannelCallError::Protocol(mut error))) => {
-                    if let Some(origin) = &error.origin {
-                        origins.push(*origin);
-                    }
-                    if !error.unknown
-                        && !error.fatal
-                        && error.failure.retryable
-                        && attempt < CHANNEL_ATTEMPTS
-                        && !wait(backoff.next(error.retry_after), &stop).await
-                    {
-                        continue;
-                    }
-                    if error.unknown {
-                        error.failure.retryable = false;
-                    }
-                    error.failure.message = format!(
-                        "part {}/{} ({} earlier parts sent): {}",
-                        part + 1,
-                        parts.len(),
-                        part,
-                        error.failure.message
-                    );
-                    let outcome = if error.unknown {
-                        Settlement::Unknown {
-                            failure: error.failure.clone(),
-                        }
-                    } else {
-                        Settlement::Failed {
-                            failure: error.failure.clone(),
-                        }
-                    };
-                    return Ok(Sent {
-                        outcome,
-                        messages,
-                        origins,
-                        fatal: error.fatal.then_some(*error),
-                    });
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if stop.is_cancelled() && part + 1 < parts.len() {
-            return Ok(Sent {
-                outcome: Settlement::Failed {
-                    failure: Failure {
-                        code: code::CANCELLED.into(),
-                        message: format!(
-                            "channel stopped after sending {} of {} parts",
-                            part + 1,
-                            parts.len()
-                        ),
-                        retryable: false,
-                    },
-                },
-                messages,
-                origins,
-                fatal: None,
-            });
-        }
-    }
-    Ok(Sent {
-        outcome: Settlement::Ok,
-        messages,
-        origins,
-        fatal: None,
-    })
-}
-
-async fn wait(delay: Duration, stop: &CancellationToken) -> bool {
-    tokio::select! {
-        biased;
-        _ = stop.cancelled() => true,
-        _ = tokio::time::sleep(delay) => false,
     }
 }

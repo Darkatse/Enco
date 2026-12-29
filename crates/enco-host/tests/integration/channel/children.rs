@@ -39,7 +39,7 @@ fn delegation(to: &str) -> Result<enco_kernel::Completion, Failure> {
     )])
 }
 async fn begin(s: &mut Delegation, settings: ConnectionSettings) -> (Channel, Prompt, Prompt) {
-    let channel = start_with(&s.host.kernel, &s.host.store, &s.host.adapter, settings);
+    let channel = start_with(&s.host.kernel, &s.host.store, &s.host.adapter, settings).await;
     receive(&mut s.host.polling).await;
     s.host
         .updates
@@ -189,7 +189,7 @@ async fn terminal_or_unknown_creation_is_not_repeated_after_restart() {
             .unwrap();
         // A committed protocol checkpoint is a barrier after the in-flight creation is drained.
         channel.shutdown().await.unwrap();
-        let channel = start(&s.host.kernel, &s.host.store, &s.host.adapter);
+        let channel = start(&s.host.kernel, &s.host.store, &s.host.adapter).await;
         receive(&mut s.host.polling).await;
         child.respond(reply("not displayed"));
         let session = s.host.kernel.find_session("main/research").await.unwrap();
@@ -218,15 +218,10 @@ async fn terminal_or_unknown_creation_is_not_repeated_after_restart() {
 
 /// Wait until the connection's committed state satisfies `ready`: a barrier before asserting
 /// that nothing was shown, never itself the assertion.
-async fn state_where(host: &Harness, ready: impl Fn(&Value) -> bool) -> Value {
+pub(super) async fn state_where(host: &Harness, ready: impl Fn(&Value) -> bool) -> Value {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let state = host
-                .kernel
-                .connection("controlled:bot")
-                .await
-                .unwrap()
-                .unwrap();
+            let state = host.store.connection_state(&bot()).await.unwrap().unwrap();
             if ready(&state) {
                 return state;
             }
@@ -255,7 +250,7 @@ async fn completed_child(s: &Delegation, prompt: Prompt) -> (SessionId, LogPos) 
 async fn projected(host: &Harness, session: SessionId, pos: LogPos) {
     state_where(host, |state| {
         serde_json::from_value::<Option<LogPos>>(
-            state["outbound"][session.to_string()]["processed"].clone(),
+            state["followed"][session.to_string()]["processed"].clone(),
         )
         .unwrap()
             >= Some(pos)
@@ -297,7 +292,7 @@ async fn restart_with_children_disabled_keeps_the_existing_card_epilogue_and_rou
     channel.shutdown().await.unwrap();
     let mut policy = settings();
     policy.show_children = false;
-    let channel = start_with(&s.host.kernel, &s.host.store, &s.host.adapter, policy);
+    let channel = start_with(&s.host.kernel, &s.host.store, &s.host.adapter, policy).await;
     receive(&mut s.host.polling).await;
     completed_child(&s, child).await;
     let epilogue = loop {
@@ -349,7 +344,10 @@ async fn a_gone_child_topic_is_neither_shown_nor_opened_again() {
     gone.failure.code = code::CHANNEL_CONVERSATION_GONE.into();
     gone.failure.retryable = false;
     card.result.send(Err(gone)).unwrap();
-    state_where(&s.host, |state| state["chats"].get("child-topic").is_none()).await;
+    state_where(&s.host, |state| {
+        state["routes"].get("child-topic").is_none()
+    })
+    .await;
     let (session, ended) = completed_child(&s, child).await;
     projected(&s.host, session, ended).await;
     channel.shutdown().await.unwrap();
@@ -431,7 +429,7 @@ async fn a_rebound_child_topic_shows_no_more_child_views_and_survives_its_archiv
     s.host.kernel.archive(&session.to_string()).await.unwrap();
     // The connection lets go of an archived child it has nothing left to show for.
     state_where(&s.host, |state| {
-        state["outbound"].get(session.to_string()).is_none()
+        state["followed"].get(session.to_string()).is_none()
     })
     .await;
     channel.shutdown().await.unwrap();
@@ -465,7 +463,10 @@ async fn archival_close_retries_known_refusal_then_forgets_binding_even_when_clo
     refused.failure.retryable = false;
     close.result.send(Err(refused)).unwrap();
     tokio::time::resume();
-    state_where(&s.host, |state| state["chats"].get("child-topic").is_none()).await;
+    state_where(&s.host, |state| {
+        state["routes"].get("child-topic").is_none()
+    })
+    .await;
     let mut input = update(2, Action::Message("new topic".into()));
     input.input.conversation = "child-topic".into();
     input.input.realm = Some("chat".into());
@@ -493,7 +494,7 @@ async fn archival_close_retries_known_refusal_then_forgets_binding_even_when_clo
 async fn cli_destination_does_not_open_child_conversations_on_a_following_connection() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = delegated(dir.path(), 4).await;
-    let channel = start(&s.host.kernel, &s.host.store, &s.host.adapter);
+    let channel = start(&s.host.kernel, &s.host.store, &s.host.adapter).await;
     receive(&mut s.host.polling).await;
     s.host
         .updates
@@ -540,7 +541,7 @@ async fn a_created_child_waiting_for_a_run_slot_does_not_open_a_conversation() {
     let _parent = receive(&mut s.parent).await;
     let queued = s.host.kernel.find_session("main/queued").await.unwrap().id;
     state_where(&s.host, |state| {
-        state["outbound"].get(queued.to_string()).is_some()
+        state["followed"].get(queued.to_string()).is_some()
     })
     .await;
     let sessions = sessions_here(&s.host.kernel).await;

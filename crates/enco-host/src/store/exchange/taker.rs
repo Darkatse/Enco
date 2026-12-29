@@ -82,6 +82,11 @@ impl<Q: Send + 'static> Questions<Q> {
         })
     }
 
+    /// The next question, with whoever asks it; none once another takes them from now on.
+    pub(crate) async fn next(&mut self) -> Option<(Q, Incoming)> {
+        self.0.recv().await
+    }
+
     /// Take no more questions, and turn away those that arrived and were not taken.
     pub(in crate::store) async fn close(mut self) {
         self.0.close();

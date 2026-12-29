@@ -9,7 +9,7 @@ use enco_kernel::{ChannelActivity, ChannelActivityUpdate, ChannelBackoff};
 #[derive(Clone, Serialize, Deserialize)]
 pub(in crate::channel) struct Card {
     pub(super) session: SessionId,
-    pub(super) target: String,
+    pub(in crate::channel) target: String,
     /// Whether the Run's replies go to `target`; otherwise the card is only for display.
     pub(super) replies_here: bool,
     pub(super) creation: Appearance,
@@ -131,7 +131,7 @@ impl Connection {
         match observation.cursor.destination.as_ref()? {
             ReplyDestination::Parent => match self.state.children.get(&session)? {
                 Appearance::Shown(conversation)
-                    if self.state.chats.get(conversation) == Some(&session) =>
+                    if self.state.routes.get(conversation) == Some(&session) =>
                 {
                     Some((conversation, false))
                 }
@@ -139,9 +139,7 @@ impl Connection {
             },
             destination => {
                 let conversation = projection::channel_target(destination, &self.identity)?;
-                self.state
-                    .reachable(conversation)
-                    .then_some((conversation, true))
+                (!self.state.gone.contains(conversation)).then_some((conversation, true))
             }
         }
     }
@@ -153,12 +151,12 @@ impl Connection {
             .iter()
             .filter(|(session, _)| !self.views.conversation_busy.contains(*session))
             .filter_map(|(session, observation)| {
-                if !observation.log_ended {
+                if observation.over.is_none() {
                     return self.open_request(*session);
                 }
                 match self.state.children.get(session)? {
                     Appearance::Shown(target)
-                        if self.state.chats.get(target) == Some(session)
+                        if self.state.routes.get(target) == Some(session)
                             && self.finished(*session) =>
                     {
                         Some(Request {
@@ -179,7 +177,7 @@ impl Connection {
     fn conversation_beside(&self, session: SessionId) -> Option<&str> {
         let observation = self.observations.get(&session)?;
         if !self.settings.show_children
-            || observation.log_ended
+            || observation.over.is_some()
             || self.state.children.contains_key(&session)
             || observation.cursor.destination != Some(ReplyDestination::Parent)
             || observation.runs.is_empty()
@@ -356,13 +354,7 @@ impl Connection {
             }
             return Ok(None);
         };
-        if self
-            .state
-            .outbound
-            .get(&session)
-            .and_then(|cursor| cursor.processed)
-            < Some(pos)
-        {
+        if self.state.delivered_through(session) < Some(pos) {
             return Ok(None);
         }
         let shown = match card.map(|card| card.creation) {

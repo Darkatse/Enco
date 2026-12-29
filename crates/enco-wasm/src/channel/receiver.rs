@@ -1,19 +1,24 @@
 //! Runs one protocol state machine and hands readings to the connection without waiting for preparation.
-use super::{Connection, Transport, convert, wire};
+//!
+//! What it keeps open to the service, a request that waits for news or a socket, it lets go of once
+//! this node may send nothing for now. The next one then waits until it may again.
+use super::{Connection, convert, wire};
 use enco_core::{Failure, MappingOrigin, code};
 use enco_kernel::{
-    CHANNEL_MAX_BACKOFF, ChannelBackoff, ChannelCallError, ChannelFault, ChannelReading,
+    CHANNEL_MAX_BACKOFF, CHANNEL_UNANSWERED_MAX, ChannelBackoff, ChannelCallError, ChannelFault,
+    ChannelReading,
 };
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinSet,
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct Receiver {
-    pub transport: Arc<Transport>,
+    pub connection: Connection,
     identity: wire::Identity,
     state: Option<String>,
     readings: mpsc::UnboundedSender<ChannelReading>,
@@ -34,7 +39,7 @@ pub(super) async fn receive(
     stop: CancellationToken,
 ) -> Result<(), ChannelCallError> {
     let mut receiver = Receiver {
-        transport: Arc::clone(&connection.transport),
+        connection: connection.clone(),
         identity: convert::identity(&connection.identity),
         state: protocol.map(|value| value.to_string()),
         readings,
@@ -54,18 +59,27 @@ impl Receiver {
     ///
     /// Retryable failures, and sockets that end before living as long as the longest backoff, wait
     /// a doubling backoff first, so a peer that keeps closing at once is not reconnected in a tight
-    /// loop.
+    /// loop. When nothing but failures came for [`CHANNEL_UNANSWERED_MAX`], the last of them is the
+    /// outcome, for another node may fare better.
     async fn run(&mut self) -> Result<(), ChannelCallError> {
         let mut backoff = ChannelBackoff::default();
+        let mut failing_since = None;
         while !self.stop.is_cancelled() {
             let delay = match self.read().await {
-                Ok(Some(lived)) if lived < CHANNEL_MAX_BACKOFF => backoff.next(None),
+                Ok(Some(lived)) if lived < CHANNEL_MAX_BACKOFF => {
+                    failing_since = None;
+                    backoff.next(None)
+                }
                 Ok(_) => {
+                    failing_since = None;
                     backoff = ChannelBackoff::default();
                     continue;
                 }
                 Err(ChannelCallError::Protocol(error))
-                    if !error.fatal && error.failure.retryable =>
+                    if !error.fatal
+                        && error.failure.retryable
+                        && failing_since.get_or_insert_with(Instant::now).elapsed()
+                            < CHANNEL_UNANSWERED_MAX =>
                 {
                     tracing::warn!(%error, "channel receive will retry");
                     backoff.next(error.retry_after)
@@ -83,6 +97,7 @@ impl Receiver {
     /// One read; for a socket, how long it stayed open.
     async fn read(&mut self) -> Result<Option<Duration>, ChannelCallError> {
         let next = self
+            .connection
             .transport
             .mapper
             .call(async |guest, store| {
@@ -113,7 +128,7 @@ impl Receiver {
         match next {
             wire::ReadStep::Request(request) => self.request(request).await.map(|()| None),
             wire::ReadStep::Socket(socket) => {
-                let opened = tokio::time::Instant::now();
+                let opened = Instant::now();
                 super::socket::receive(self, socket).await?;
                 Ok(Some(opened.elapsed()))
             }
@@ -123,13 +138,32 @@ impl Receiver {
     async fn request(&mut self, request: wire::HttpRequest) -> Result<(), ChannelCallError> {
         let response = tokio::select! {
             () = self.stop.cancelled() => return Ok(()),
-            result = self.transport.http(request) => result?,
+            response = self.long_poll(request) => match response? {
+                Some(response) => response,
+                None => return Ok(()),
+            },
         };
         let (accepted, committed) = oneshot::channel();
         self.arrived(wire::Arrival::Response(response), Some(accepted))
             .await?;
         // A request protocol may acknowledge its previous batch by making the next request.
         self.accepted(committed).await
+    }
+
+    /// The response to `request`, which the service may hold back until it has something to tell.
+    ///
+    /// None when the request is given up, for this node may send nothing for now.
+    async fn long_poll(
+        &self,
+        request: wire::HttpRequest,
+    ) -> Result<Option<wire::HttpResponse>, ChannelCallError> {
+        let hold = &self.connection.hold;
+        // It counts as suspended for as long as it may not send.
+        hold.may_send().await?;
+        tokio::select! {
+            response = self.connection.http(request) => response.map(Some),
+            () = hold.suspended() => Ok(None),
+        }
     }
 
     async fn accepted(&self, committed: oneshot::Receiver<()>) -> Result<(), ChannelCallError> {
@@ -149,6 +183,7 @@ impl Receiver {
         }
         let origin = self.record(&arrival).await?;
         let reading = self
+            .connection
             .transport
             .mapper
             .call(async |guest, store| {
@@ -198,12 +233,12 @@ impl Receiver {
         if acknowledgments.is_empty() {
             let _ = confirmed.send(());
         } else {
-            let transport = Arc::clone(&self.transport);
+            let connection = self.connection.clone();
             self.acknowledgments.spawn(async move {
                 futures_util::future::join_all(acknowledgments.into_iter().map(|request| {
-                    let transport = &transport;
+                    let connection = &connection;
                     async move {
-                        if let Err(error) = transport.notice(request).await {
+                        if let Err(error) = connection.notice(request).await {
                             tracing::warn!(%error, "channel acknowledgment failed");
                         }
                     }
@@ -233,7 +268,8 @@ impl Receiver {
     ) -> Result<Option<MappingOrigin>, ChannelCallError> {
         let arrival = match arrival {
             wire::Arrival::Response(response) => {
-                json!({"response": self.transport.response_record(response).await?})
+                let transport = &self.connection.transport;
+                json!({"response": transport.response_record(response).await?})
             }
             wire::Arrival::Frame(frame) => json!({"frame": frame}),
             wire::Arrival::Closed(wire::Closure { code, reason }) => {
@@ -241,7 +277,7 @@ impl Receiver {
             }
             wire::Arrival::Timer => return Ok(None),
         };
-        self.transport.record("received", json!({
+        self.connection.transport.record("received", json!({
             "identity": {"protocol": self.identity.protocol, "account": self.identity.account, "facts": self.identity.facts},
             "state": self.state, "arrival": arrival,
         })).await.map(Some).map_err(Into::into)

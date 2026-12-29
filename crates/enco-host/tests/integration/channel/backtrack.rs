@@ -42,7 +42,7 @@ async fn a_reply_with_backtrack_goes_back_to_that_agent_or_owner_message() {
         mut sending,
         ..
     } = harness(dir.path(), provider.clone()).await;
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     let first = exchange(&updates, &mut polling, &mut sending, 1, "one").await;
     exchange(&updates, &mut polling, &mut sending, 2, "two").await;
@@ -92,7 +92,7 @@ async fn a_backtrack_without_a_recorded_message_in_the_current_session_is_refuse
         mut sending,
         ..
     } = harness(dir.path(), provider.clone()).await;
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     let first = exchange(&updates, &mut polling, &mut sending, 1, "one").await;
     updates
@@ -144,6 +144,28 @@ async fn a_backtrack_without_a_recorded_message_in_the_current_session_is_refuse
     assert_eq!(provider.requests.lock().unwrap().len(), 1);
     channel.shutdown().await.unwrap();
     kernel.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_message_of_an_archived_session_is_said_to_be_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path(), ScriptedProvider::new(vec![reply("first")])).await;
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    receive(&mut h.polling).await;
+    h.kernel.open_session("main").await.unwrap();
+    let select = update(1, Action::SelectSession("work".into()));
+    conversation::command(&mut h, select).await;
+    let message = update(2, Action::Message("one".into()));
+    let (_, first) = conversation::command(&mut h, message).await;
+    h.kernel.archive("work").await.unwrap();
+    let (receipt, _) = conversation::command(&mut h, backtrack(3, Some(first))).await;
+    assert_eq!(
+        receipt,
+        "Session work is archived; this conversation now goes to Session main.\nThat \
+         message is in Session work, which is archived."
+    );
+    channel.shutdown().await.unwrap();
+    h.kernel.shutdown().await.unwrap();
 }
 
 fn backtrack(offset: u32, reply: Option<String>) -> Update {

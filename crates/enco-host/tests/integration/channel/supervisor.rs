@@ -23,12 +23,12 @@ struct Mapper {
 }
 #[async_trait]
 impl enco_kernel::Channel for Mapper {
-    async fn open(
+    async fn identify(
         &self,
         settings: &ChannelSettings,
         code: CodeRef,
         _store: Arc<dyn Store>,
-    ) -> Result<Arc<dyn Adapter>, ChannelCallError> {
+    ) -> Result<Arc<dyn IdentifiedChannel>, ChannelCallError> {
         let (result, completed) = oneshot::channel();
         self.attempts
             .send(OpenAttempt {
@@ -38,7 +38,7 @@ impl enco_kernel::Channel for Mapper {
             })
             .unwrap();
         completed.await.unwrap()?;
-        Ok(self.adapter.clone())
+        Ok(Arc::new(Identified(self.adapter.clone())))
     }
 }
 fn loaded(mapper: Arc<Mapper>, provider: Arc<ScriptedProvider>) -> Loaded {
@@ -62,15 +62,20 @@ async fn apply(
         .await
         .unwrap();
 }
-/// The statuses once `count` connections are configured and none is still opening.
+/// The statuses once `count` connections are configured and none is still opening, or about to take
+/// its account.
 async fn statuses(supervisor: &ChannelSupervisor, count: usize) -> Vec<ChannelStatus> {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let statuses = supervisor.status().await.unwrap();
             if statuses.len() == count
-                && statuses
-                    .iter()
-                    .all(|status| !matches!(status.state, ChannelState::Opening { .. }))
+                && statuses.iter().all(|status| {
+                    let state = &status.state;
+                    !matches!(
+                        state,
+                        ChannelState::Opening { .. } | ChannelState::Standby { .. }
+                    )
+                })
             {
                 return statuses;
             }
@@ -88,7 +93,7 @@ fn state<'a>(statuses: &'a [ChannelStatus], name: &str) -> &'a ChannelState {
         .state
 }
 /// What identification reports while the protocol service refuses connections.
-fn refused() -> Fault {
+pub(super) fn refused() -> Fault {
     Fault {
         failure: Failure {
             code: code::CHANNEL_NETWORK.into(),
@@ -140,13 +145,7 @@ async fn supervisor_follows_code_generations_after_settlement_and_has_one_owner_
         .unwrap(),
     );
     let secrets = secrets(&[]);
-    let supervisor = ChannelSupervisor::start(
-        kernel.clone(),
-        store.clone(),
-        secrets.as_ref(),
-        Arc::new(enco_host::SystemClock),
-        node_overview(&kernel, &store),
-    );
+    let supervisor = ChannelSupervisor::start(deps(&kernel, &store), secrets.as_ref());
     let original = receive(&mut openings).await.succeed();
     receive(&mut polling).await;
     updates
@@ -176,11 +175,10 @@ async fn supervisor_follows_code_generations_after_settlement_and_has_one_owner_
     let status = statuses(&supervisor, 2).await;
     assert!(matches!(state(&status, "first"), ChannelState::Running));
     assert!(
-        matches!(state(&status, "second"), ChannelState::Duplicate { owner } if owner == "first")
+        matches!(state(&status, "second"), ChannelState::Duplicate { served_by } if served_by == "first")
     );
     document["channel"].as_object_mut().unwrap().remove("first");
     apply(dir.path(), &development, &registry, &document).await;
-    assert_eq!(receive(&mut openings).await.succeed(), replacement);
     assert_eq!(receive(&mut polling).await, json!(1));
     assert!(matches!(
         statuses(&supervisor, 1).await[0].state,
@@ -228,13 +226,7 @@ async fn a_retrying_opening_holds_up_no_other_connection_and_connects_once_the_s
         .unwrap(),
     );
     let secrets = secrets(&[]);
-    let supervisor = ChannelSupervisor::start(
-        kernel.clone(),
-        store.clone(),
-        secrets.as_ref(),
-        Arc::new(enco_host::SystemClock),
-        node_overview(&kernel, &store),
-    );
+    let supervisor = ChannelSupervisor::start(deps(&kernel, &store), secrets.as_ref());
     let first = receive(&mut openings).await;
     let second = receive(&mut openings).await;
     let (offline, ready) = if first.base_url.url().as_str().contains("offline") {
@@ -303,13 +295,7 @@ async fn a_changed_connection_cancels_its_pending_identification_and_a_rejected_
         .unwrap(),
     );
     let secrets = secrets(&[]);
-    let supervisor = ChannelSupervisor::start(
-        kernel.clone(),
-        store.clone(),
-        secrets.as_ref(),
-        Arc::new(enco_host::SystemClock),
-        node_overview(&kernel, &store),
-    );
+    let supervisor = ChannelSupervisor::start(deps(&kernel, &store), secrets.as_ref());
     let pending = receive(&mut openings).await;
     document["channel"]["only"]["context"] = json!(1);
     apply(dir.path(), &development, &registry, &document).await;
@@ -336,12 +322,12 @@ struct ByHost {
 }
 #[async_trait]
 impl enco_kernel::Channel for ByHost {
-    async fn open(
+    async fn identify(
         &self,
         settings: &ChannelSettings,
         code: CodeRef,
         _store: Arc<dyn Store>,
-    ) -> Result<Arc<dyn Adapter>, ChannelCallError> {
+    ) -> Result<Arc<dyn IdentifiedChannel>, ChannelCallError> {
         let (result, completed) = oneshot::channel();
         let host = settings.base_url.url().host_str().unwrap().to_owned();
         self.attempts
@@ -352,7 +338,7 @@ impl enco_kernel::Channel for ByHost {
             })
             .unwrap();
         completed.await.unwrap()?;
-        Ok(self.adapters[&host].clone())
+        Ok(Arc::new(Identified(self.adapters[&host].clone())))
     }
 }
 
@@ -397,13 +383,7 @@ async fn an_account_waits_for_its_secret_and_reconnects_alone_when_it_changes() 
         .unwrap(),
     );
     let secrets = secrets(&["SECOND_TOKEN"]);
-    let supervisor = ChannelSupervisor::start(
-        kernel.clone(),
-        store.clone(),
-        secrets.as_ref(),
-        Arc::new(enco_host::SystemClock),
-        node_overview(&kernel, &store),
-    );
+    let supervisor = ChannelSupervisor::start(deps(&kernel, &store), secrets.as_ref());
     let opened = |attempt: OpenAttempt, name: &str| {
         let host = format!("{name}.invalid");
         assert_eq!(attempt.base_url.url().host_str(), Some(host.as_str()));

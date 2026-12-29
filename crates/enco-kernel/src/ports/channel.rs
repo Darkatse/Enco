@@ -1,8 +1,8 @@
 use crate::{Store, StoreError};
 use async_trait::async_trait;
 use enco_core::{
-    BaseUrl, CodeRef, DateTime, Failure, FileData, MappingOrigin, NodeName, Outgoing, QuoteKind,
-    RunEnd, SecretName, Unviewable, Utc,
+    BaseUrl, ChannelAccount, CodeRef, DateTime, Failure, FileData, MappingOrigin, NodeName,
+    Outgoing, QuoteKind, RunEnd, SecretName, Unviewable, Utc,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -12,14 +12,43 @@ use tokio_util::sync::CancellationToken;
 /// Opens accounts through one loaded, pure protocol mapper.
 #[async_trait]
 pub trait Channel: Send + Sync {
-    /// Bind transport settings and identify the account, recording this mapper code for all calls.
-    async fn open(
+    /// Ask the service which account `settings` reach, recording this mapper code for all calls.
+    ///
+    /// Any node may ask, whether it holds the account or not, and learns that it can serve it.
+    async fn identify(
         &self,
         settings: &ChannelSettings,
         code: CodeRef,
         store: Arc<dyn Store>,
-    ) -> Result<Arc<dyn ChannelAdapter>, ChannelCallError>;
+    ) -> Result<Arc<dyn IdentifiedChannel>, ChannelCallError>;
 }
+
+/// An account the service answered for, over which nothing is sent yet.
+pub trait IdentifiedChannel: Send + Sync {
+    /// The account.
+    fn identity(&self) -> ChannelIdentity;
+    /// The account's connection in `hold`, by which every request of it goes.
+    fn connect(&self, hold: Arc<dyn ChannelHold>) -> Arc<dyn ChannelAdapter>;
+}
+
+/// This node's hold of a channel account, by which it speaks to the service for the account.
+///
+/// Only the node that has one does, and only while it is in contact with the rest of its Space.
+#[async_trait]
+pub trait ChannelHold: Send + Sync {
+    /// Wait until this node may send the service a request.
+    ///
+    /// It may at once unless it has been out of contact for too long; then it waits until contact
+    /// is back. Fails when the hold ends meanwhile, or the connection is to stop.
+    async fn may_send(&self) -> Result<(), NotSent>;
+    /// Resolve once this node may send nothing for now, so nothing should stay open to the service.
+    async fn suspended(&self);
+}
+
+/// A request that was not sent, for this node may not speak for the account any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("nothing was sent: this node does not serve the channel account any more")]
+pub struct NotSent;
 
 /// The service and secret names chosen for one connection; values remain in transport.
 #[derive(Clone)]
@@ -43,9 +72,9 @@ pub struct ChannelIdentity {
 }
 
 impl ChannelIdentity {
-    /// The connection-state key, `<protocol>:<account>`.
-    pub fn key(&self) -> String {
-        format!("{}:{}", self.protocol, self.account)
+    /// The account, as its state and its hold go by it.
+    pub fn channel_account(&self) -> ChannelAccount {
+        ChannelAccount::new(&self.protocol, &self.account)
     }
 }
 
@@ -260,6 +289,9 @@ pub enum ChannelCallError {
     /// Persistence failed; the operation must stop rather than treating this as a protocol refusal.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// Nothing of the operation reached the service, or no more of it did: the hold ended.
+    #[error(transparent)]
+    NotSent(#[from] NotSent),
 }
 
 impl From<ChannelFault> for ChannelCallError {
@@ -402,11 +434,9 @@ impl ChannelBackoff {
     }
 }
 
-/// One identified account, using the same mapper code until it is stopped.
+/// The connection of one account in one hold, using the same mapper code until it is stopped.
 #[async_trait]
 pub trait ChannelAdapter: Send + Sync {
-    /// The stable account reached by this connection.
-    fn identity(&self) -> ChannelIdentity;
     /// The mapper's declared gap before each send; absent sends each as soon as it is ready.
     fn pacing(&self) -> Option<ChannelPacingGap>;
     /// Receive arrivals without waiting for preparation; drain receipt acknowledgments on stop.

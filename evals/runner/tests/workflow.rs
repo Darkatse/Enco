@@ -120,14 +120,14 @@ api_key_env = "EVAL_JUDGE_KEY"
         }
     }
 
-    /// Give each trial 120 s rather than 30: it starts Enco in a new home, which may take most of
+    /// Give each trial `seconds` rather than 30: it starts Enco in a new home, which may take all of
     /// 30 s under the gate's load.
-    fn allow_slow_start(&self) {
+    fn set_timeout_secs(&self, seconds: u32) {
         let task = self.root.join("evals/tasks/mail/task.toml");
         let source = std::fs::read_to_string(&task).unwrap();
         write(
             &task,
-            &source.replace("timeout_secs = 30", "timeout_secs = 120"),
+            &source.replace("timeout_secs = 30", &format!("timeout_secs = {seconds}")),
         );
     }
 
@@ -415,6 +415,8 @@ async fn trials_past_their_deadline_cancel_the_run_and_fail() {
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     evaluation.model_at(&format!("http://{}", listener.local_addr().unwrap()));
+    // The test waits all of it out, so it is no longer than Enco may take to get to the provider.
+    evaluation.set_timeout_secs(60);
     // This endpoint never responds. Its socket closes when Enco settles cancellation.
     let mut stalled = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -467,7 +469,7 @@ async fn unreachable_providers_remain_execution_failures() {
         .unwrap();
     evaluation.model_at(&format!("http://{address}"));
     // The Run fails only after its last retry, which is to come before the trial's deadline.
-    evaluation.allow_slow_start();
+    evaluation.set_timeout_secs(120);
     let (_, report) = evaluation.run().await;
     let trial = &report["trials"][0];
     assert_eq!(trial["result"], "failure");
@@ -486,6 +488,8 @@ async fn unreachable_providers_remain_execution_failures() {
 #[tokio::test]
 async fn a_trial_whose_processes_could_not_be_ended_is_an_instrument_error() {
     let evaluation = Evaluation::new().await;
+    // What the trial leaves running is still there only when it finished before its deadline.
+    evaluation.set_timeout_secs(120);
     let ps = evaluation.root.join("bin/ps");
     write(&ps, "#!/bin/sh\nexit 1\n");
     std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -535,7 +539,7 @@ async fn source_fixture_is_registered_offline_before_serving() {
     );
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     // The first start builds the fixture as well.
-    evaluation.allow_slow_start();
+    evaluation.set_timeout_secs(120);
     write(
         &evaluation.root.join("variant.toml"),
         &format!("enco = {wrapper:?}\n[[source]]\nplugin = \"fixture\"\ndirectory = {fixture:?}\n"),

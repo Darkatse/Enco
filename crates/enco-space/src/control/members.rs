@@ -202,6 +202,12 @@ impl Founded {
         }
     }
 
+    /// Whether `node` is in `absence` now: whoever goes on in its place goes by that alone, whether
+    /// it is with a tree or with a channel account.
+    pub(super) fn is_away_in(&self, node: NodeId, absence: AbsenceId) -> bool {
+        self.absent(node) == Some(absence)
+    }
+
     /// The absence `node` is in; none while it is there, and when it has no record.
     pub(super) fn absent(&self, node: NodeId) -> Option<AbsenceId> {
         self.members.get(&node)?.absent()

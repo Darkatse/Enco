@@ -45,7 +45,7 @@ max_rounds = 24
 # plugin = "telegram"
 # base_url = "https://api.telegram.org"
 # owner = "123456789"
-# nodes = ["my-node"]  # The node that runs this connection: the first listed. `enco status` names this node.
+# nodes = ["my-node"]  # The nodes that may run this connection, the preferred one first; one does at a time.
 # secrets = { token = "TELEGRAM_BOT_TOKEN" }
 # context = 0
 # show_children = true  # Open child topics when private-chat topics are enabled.

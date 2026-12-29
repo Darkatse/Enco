@@ -128,6 +128,11 @@ impl Script {
                 node: record.binding().node,
                 number: away,
             };
+            let is_open = holder.is_some_and(|holder| holder.absent().is_some());
+            if is_open && self.rng.random_bool(0.25) {
+                let at = self.time();
+                return CommandBody::EndAbsence { absence, at };
+            }
             return CommandBody::ChangeHolder {
                 root: record.root.id(),
                 held: record.binding().epoch,

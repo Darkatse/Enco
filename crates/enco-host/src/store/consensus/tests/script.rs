@@ -1,4 +1,5 @@
 //! The commands of a run, drawn from a seed: a run with the same seed sends the same ones.
+mod accounts;
 mod members;
 mod memories;
 
@@ -116,7 +117,7 @@ impl Script {
             .roots()
             .map(|record| record.root.id())
             .collect();
-        match self.rng.random_range(0..37) {
+        match self.rng.random_range(0..40) {
             0 => self.found(),
             1..=4 => CommandBody::CreateRoot {
                 root: self.root(&listed),
@@ -152,6 +153,7 @@ impl Script {
             31 => self.begin_absence(model),
             32 | 33 => self.end_absence(model),
             34..=36 => self.towards_a_takeover(model),
+            37..=39 => self.account(model),
             _ => CommandBody::Withdraw,
         }
     }

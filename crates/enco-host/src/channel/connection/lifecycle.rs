@@ -52,7 +52,8 @@ impl Connection {
         };
         let root = self.kernel.session(session).await?.reference();
         let name = root.name.clone();
-        let halt = self.event(session, source, EventBody::Halt(Halt { root, by: None }));
+        let halt = EventBody::Halt(Halt { root, by: None });
+        let halt = self.event(session, &key, source, halt);
         if let Err(refusal) = self.give(state, key, halt.clone()).await? {
             return Ok(Some(refusal));
         }
@@ -78,7 +79,7 @@ impl Connection {
             return self.receipt(state, key, GROUP_LIFECYCLE.into()).await;
         }
         let Some(name) = name else {
-            let listing = self.sessions(target).await?;
+            let listing = self.sessions(&state, target, kind).await?;
             return self.receipt(state, key, listing).await;
         };
         self.commit_update(state, key).await?;

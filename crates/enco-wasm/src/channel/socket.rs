@@ -1,4 +1,7 @@
 //! Holds the socket and one timer; only the mapper interprets frames and decides to reconnect.
+//!
+//! The socket is closed once this node may send nothing for now, and another is opened only once it
+//! may again.
 use super::{
     credentials,
     receiver::{Receiver, network_error},
@@ -21,13 +24,17 @@ pub(super) async fn receive(
     receiver: &mut Receiver,
     settings: wire::Socket,
 ) -> Result<(), ChannelCallError> {
-    let url = receiver
-        .transport
+    let transport = &receiver.connection.transport;
+    let url = transport
         .destinations
         .socket(&settings.url)
         .map_err(|failure| super::convert::failure(failure, false, None))?;
-    let request = opening_request(&receiver.transport.credentials, &url)
+    let request = opening_request(&transport.credentials, &url)
         .map_err(|failure| super::convert::failure(failure, false, None))?;
+    tokio::select! {
+        () = receiver.stop.cancelled() => return Ok(()),
+        may = receiver.connection.hold.may_send() => may?,
+    }
     let opened = tokio::select! {
         () = receiver.stop.cancelled() => return Ok(()),
         result = tokio::time::timeout(crate::limits::HTTP_DEFAULT_TIMEOUT, tokio_tungstenite::connect_async(request)) => result,
@@ -36,7 +43,7 @@ pub(super) async fn receive(
         .map_err(|_| network_error("channel socket connection timed out".into()))?
         .map_err(|error| {
             network_error(credentials::redact_text(
-                &receiver.transport.credentials,
+                &transport.credentials,
                 &error.to_string(),
             ))
         })?;
@@ -54,7 +61,8 @@ pub(super) async fn receive(
     {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
-            tracing::debug!(error = %credentials::redact_text(&receiver.transport.credentials, &error.to_string()), "channel socket closed before close frame")
+            let credentials = &receiver.connection.transport.credentials;
+            tracing::debug!(error = %credentials::redact_text(credentials, &error.to_string()), "channel socket closed before close frame")
         }
         Err(_) => tracing::warn!("channel socket close timed out"),
     }
@@ -89,23 +97,26 @@ async fn run(
     socket: &mut Socket,
     url: &reqwest::Url,
 ) -> Result<(), ChannelCallError> {
+    let transport = receiver.connection.transport.clone();
+    let hold = receiver.connection.hold.clone();
     let mut deadline = None;
     loop {
         let arrival = tokio::select! {
             () = receiver.stop.cancelled() => return Ok(()),
+            () = hold.suspended() => return Ok(()),
             () = timer(deadline) => { deadline = None; wire::Arrival::Timer },
             frame = socket.next() => match frame {
-                Some(Ok(Message::Text(text))) => wire::Arrival::Frame(credentials::redact_text(&receiver.transport.credentials, &text)),
+                Some(Ok(Message::Text(text))) => wire::Arrival::Frame(credentials::redact_text(&transport.credentials, &text)),
                 Some(Ok(Message::Close(close))) => wire::Arrival::Closed(wire::Closure {
                     code: close.as_ref().map(|close| close.code.into()),
-                    reason: close.map_or_else(String::new, |close| credentials::redact_text(&receiver.transport.credentials, &close.reason)),
+                    reason: close.map_or_else(String::new, |close| credentials::redact_text(&transport.credentials, &close.reason)),
                 }),
                 Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
                 Some(Ok(Message::Binary(_))) => return Err(super::convert::failure(
                     crate::convert::bad("channel socket returned a binary frame; the channel contract accepts text"), false, None).into()),
                 Some(Err(error)) => wire::Arrival::Closed(wire::Closure {
                     code: None,
-                    reason: credentials::redact_text(&receiver.transport.credentials, &error.to_string()),
+                    reason: credentials::redact_text(&transport.credentials, &error.to_string()),
                 }),
                 None => wire::Arrival::Closed(wire::Closure { code: None, reason: "socket ended".into() }),
             },
@@ -113,10 +124,12 @@ async fn run(
         let closed = matches!(arrival, wire::Arrival::Closed(_));
         let actions = receiver.arrived(arrival, None).await?;
         for frame in actions.frames {
-            let frame = credentials::attach_frame(&receiver.transport.credentials, url, &frame)
+            let frame = credentials::attach_frame(&transport.credentials, url, &frame)
                 .map_err(|failure| super::convert::failure(failure, false, None))?;
             let sent = tokio::select! {
+                biased;
                 () = receiver.stop.cancelled() => return Ok(()),
+                () = hold.suspended() => return Ok(()),
                 result = socket.send(Message::Text(frame.into())) => result,
             };
             if let Err(error) = sent {
@@ -125,7 +138,7 @@ async fn run(
                         wire::Arrival::Closed(wire::Closure {
                             code: None,
                             reason: credentials::redact_text(
-                                &receiver.transport.credentials,
+                                &transport.credentials,
                                 &error.to_string(),
                             ),
                         }),

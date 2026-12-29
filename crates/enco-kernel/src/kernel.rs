@@ -245,16 +245,6 @@ impl From<SubmitError> for KernelError {
     }
 }
 
-/// A delivery failure with the Session name resolved before presentation.
-#[derive(serde::Serialize)]
-pub struct DeliveryStatus {
-    /// Original delivery and settlement facts.
-    #[serde(flatten)]
-    pub settlement: DeliverySettlement,
-    /// The Session that produced the delivery.
-    pub session: SessionRef,
-}
-
 impl Kernel {
     /// Bind capabilities, and start the actor of every Session that needs one here: this node holds
     /// it, and its Log has not ended.
@@ -290,38 +280,6 @@ impl Kernel {
         Ok(kernel)
     }
 
-    /// Check protocol update acceptance before preparing its content or routes.
-    pub async fn connection_update_seen(
-        &self,
-        key: &str,
-        update: &str,
-    ) -> Result<bool, KernelError> {
-        Ok(self.deps.store.connection_update_seen(key, update).await?)
-    }
-
-    /// Read a connection's last accepted state.
-    pub async fn connection(&self, key: &str) -> Result<Option<serde_json::Value>, KernelError> {
-        Ok(self.deps.store.connection(key).await?)
-    }
-
-    /// Read recent final failures, retaining their original Session and Log references.
-    ///
-    /// Those of a Session this node has no more are left out: nothing can be done about them.
-    pub async fn delivery_failures(&self, key: &str) -> Result<Vec<DeliveryStatus>, KernelError> {
-        let failures = self.deps.store.delivery_failures(key).await?;
-        let mut result = Vec::with_capacity(failures.len());
-        for settlement in failures {
-            let session = self.deps.store.session(settlement.delivery.session);
-            if let Some(session) = session.await? {
-                result.push(DeliveryStatus {
-                    settlement,
-                    session: session.reference(),
-                });
-            }
-        }
-        Ok(result)
-    }
-
     /// Where the replies of `session` go after the entry at `through`, by its Log as it is now;
     /// none when no input before that asked for a reply.
     ///
@@ -344,34 +302,20 @@ impl Kernel {
         Ok(latest(&entries).map(|(_, destination)| destination))
     }
 
-    /// Find where a channel message with this protocol ID became a Session's input.
+    /// Find where the message with this protocol ID, from this conversation of `account`, became a
+    /// Session's input.
     ///
-    /// Commands recorded as inputs, such as backtracks, never match.
+    /// It is one place, unless nodes that were apart each gave the message to a Session. Commands
+    /// recorded as inputs, such as backtracks, never match.
     pub async fn consumed_message(
         &self,
-        protocol: &str,
-        account: &str,
+        account: &ChannelAccount,
         conversation: &str,
         message: &str,
-    ) -> Result<Option<ConsumedMessage>, KernelError> {
-        Ok(self
-            .deps
-            .store
-            .consumed_message(protocol, account, conversation, message)
-            .await?)
-    }
-
-    /// Find the connection's delivery to `target` that sent the protocol message `message`.
-    pub async fn delivered_message(
-        &self,
-        key: &str,
-        target: &str,
-        message: &str,
-    ) -> Result<Option<Delivery>, KernelError> {
-        Ok(self
-            .deps
-            .store
-            .delivered_message(key, target, message)
+    ) -> Result<Vec<ConsumedMessage>, KernelError> {
+        let store = &self.deps.store;
+        Ok(store
+            .consumed_message(account, conversation, message)
             .await?)
     }
 

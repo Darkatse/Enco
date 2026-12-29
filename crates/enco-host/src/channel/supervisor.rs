@@ -1,39 +1,47 @@
-//! Connections follow registered settings, usable mapper generations and the secrets they read;
-//! an account has one owner.
+//! Connections follow registered settings, usable mapper generations and the secrets they read.
 //!
-//! Each account is identified in its own task, the way a connection runs its activity requests:
-//! the supervisor starts it, may stop it at any time, and admits what it returns.
-use super::*;
-mod opening;
+//! Each account that may be on this node has a task of its own, which finds out which account it is
+//! and serves it whenever it is this node's turn. The supervisor starts the tasks, replaces one
+//! when what it was started from changes, and lets go of the accounts that the control plane has
+//! this node hold and no task serves.
+use super::{
+    account::{AccountTask, Claims, Shown},
+    *,
+};
+use enco_kernel::{Export, OpenSecrets, SecretVersion, Secrets, View};
+use std::{collections::BTreeSet, time::Duration};
+use tokio::{task::JoinSet, time::Instant};
 
-use enco_kernel::{OpenSecrets, SecretVersion, Secrets, Store, View};
-use opening::{Opened, Opening};
-use std::collections::BTreeSet;
-use tokio::{sync::watch, task::JoinSet};
+/// How long this node goes on holding an account that no connection of it serves.
+///
+/// The account may be one that no longer lists this node, or that does not open here.
+const UNSERVED_MAX: Duration = Duration::from_mins(2);
 
-/// One account's connection, and what it was started from; a change in any of them replaces it.
+/// How often the supervisor looks for such accounts.
+const LOOK_EVERY: Duration = Duration::from_secs(10);
+
+/// One configured account, and what it was started from; a change in any of them replaces it.
 #[derive(Clone)]
 struct Slot {
     settings: ConnectionSettings,
     route: Result<CodeRef, String>,
-    /// What each secret the account reads resolves to here; none for one that is not open.
-    secrets: BTreeMap<SecretName, Option<SecretVersion>>,
+    secrets: ReadSecrets,
     current: Current,
 }
+
+/// What each secret an account reads resolves to here; none for one that is not open.
+type ReadSecrets = BTreeMap<SecretName, Option<SecretVersion>>;
+
 #[derive(Clone)]
 enum Current {
-    Opening(Arc<Opening>),
-    Running(Arc<Channel>),
-    Stopped(Option<ChannelFailure>),
-    Duplicate { key: String, owner: String },
-    AwaitingSecret(SecretName),
+    /// It is not served here, for the reason its state gives.
+    Idle(ChannelState),
+    /// Its task is under way, or has ended and shows why.
+    Task(Arc<AccountTask>),
 }
 
 /// What each secret `settings` reads resolves to in `open`.
-fn resolved(
-    settings: &ConnectionSettings,
-    open: &OpenSecrets,
-) -> BTreeMap<SecretName, Option<SecretVersion>> {
+fn resolved(settings: &ConnectionSettings, open: &OpenSecrets) -> ReadSecrets {
     settings
         .secrets
         .values()
@@ -41,9 +49,22 @@ fn resolved(
         .collect()
 }
 
-/// Maintains the configured connections and joins each old owner before replacing it.
+/// The code `settings` name in `view`; when there is none, why.
+fn route(
+    settings: &ConnectionSettings,
+    view: &View,
+) -> Result<Export<dyn enco_kernel::Channel>, String> {
+    let export = view.exports.channel(&settings.plugin);
+    export.map_err(|error| error.message)
+}
+
+/// Each configured account, by its connection's name in the `channel` table.
+type Slots = Arc<Mutex<BTreeMap<String, Slot>>>;
+
+/// Maintains the configured connections, and waits until one has stopped before it replaces it.
 pub struct ChannelSupervisor {
-    current: Arc<Mutex<BTreeMap<String, Slot>>>,
+    deps: ChannelDeps,
+    slots: Slots,
     stop: CancellationToken,
     task: Mutex<Option<JoinHandle<Result<(), ChannelError>>>>,
 }
@@ -51,25 +72,20 @@ pub struct ChannelSupervisor {
 impl ChannelSupervisor {
     /// Follow the registry's active view and this node's open secrets, opening accounts through
     /// their fixed mapper code.
-    pub fn start(
-        kernel: Arc<Kernel>,
-        store: Arc<dyn Store>,
-        secrets: &dyn Secrets,
-        clock: Arc<dyn Clock>,
-        node_overview: crate::status::NodeOverview,
-    ) -> Self {
-        let views = kernel.registry().subscribe();
+    ///
+    /// From then on the other nodes may ask this one to let go of an account.
+    pub fn start(deps: ChannelDeps, secrets: &dyn Secrets) -> Self {
+        let views = deps.kernel.registry().subscribe();
         let secrets = secrets.subscribe();
-        let current = Arc::new(Mutex::new(BTreeMap::new()));
+        let slots = Slots::default();
         let stop = CancellationToken::new();
         let mut supervision = Supervision {
-            kernel,
-            store,
-            clock,
-            node_overview,
-            current: current.clone(),
+            deps: deps.clone(),
+            claims: Claims::default(),
+            slots: slots.clone(),
             stop: stop.clone(),
-            openings: JoinSet::new(),
+            releases: JoinSet::new(),
+            unserved: BTreeMap::new(),
         };
         let task = tokio::spawn(async move {
             let result = supervision.run(views, secrets).await;
@@ -77,7 +93,8 @@ impl ChannelSupervisor {
             result.and(stopped)
         });
         Self {
-            current,
+            deps,
+            slots,
             stop,
             task: Mutex::new(Some(task)),
         }
@@ -85,30 +102,29 @@ impl ChannelSupervisor {
 
     /// Status for every configured connection, including account and menu failures.
     pub async fn status(&self) -> Result<Vec<ChannelStatus>, KernelError> {
-        let current = lock(&self.current).clone();
+        let slots = lock(&self.slots).clone();
         let mut statuses = Vec::new();
-        for (name, slot) in current {
-            let (key, state) = match slot.current {
-                Current::Running(channel) => {
-                    statuses.push(channel.status().await?);
-                    continue;
-                }
-                Current::Opening(opening) => (
-                    None,
-                    ChannelState::Opening {
-                        retrying: lock(&opening.retrying).clone(),
-                    },
-                ),
-                Current::Stopped(failure) => (None, ChannelState::Stopped { failure }),
-                Current::Duplicate { key, owner } => (Some(key), ChannelState::Duplicate { owner }),
-                Current::AwaitingSecret(secret) => (None, ChannelState::AwaitingSecret { secret }),
+        for (name, slot) in slots {
+            let (state, account) = match slot.current {
+                Current::Idle(state) => (state, None),
+                Current::Task(task) => match task.shown() {
+                    Shown::State(state, account) => (state, account),
+                    Shown::Running(channel) => {
+                        statuses.push(channel.status().await?);
+                        continue;
+                    }
+                },
+            };
+            let recent_failures = match &account {
+                Some(account) => self.deps.recent_failures(account).await?,
+                None => Vec::new(),
             };
             statuses.push(ChannelStatus {
                 name,
-                key,
+                account,
                 state,
                 menu_failure: None,
-                recent_failures: Vec::new(),
+                recent_failures,
             });
         }
         Ok(statuses)
@@ -124,25 +140,28 @@ impl ChannelSupervisor {
         Ok(())
     }
 }
+
 impl Drop for ChannelSupervisor {
     fn drop(&mut self) {
         self.stop.cancel();
     }
 }
 
-/// The supervisor task's state: the slots it shares for status, and the identifications it runs.
+/// The supervisor task's state.
 struct Supervision {
-    kernel: Arc<Kernel>,
-    store: Arc<dyn Store>,
-    clock: Arc<dyn Clock>,
-    node_overview: crate::status::NodeOverview,
-    current: Arc<Mutex<BTreeMap<String, Slot>>>,
+    deps: ChannelDeps,
+    claims: Claims,
+    /// Shared for the status.
+    slots: Slots,
     stop: CancellationToken,
-    openings: JoinSet<Opened>,
+    /// The accounts being let go of.
+    releases: JoinSet<()>,
+    /// The holds of this node that no connection serves, each with since when.
+    unserved: BTreeMap<(ChannelAccount, Epoch), Instant>,
 }
 
 impl Supervision {
-    /// Reconcile with each view and each set of open secrets, and admit identified accounts,
+    /// Reconcile with each view and each set of open secrets, and pass on what other nodes ask,
     /// until stopped or either source ends.
     ///
     /// Each reconciliation reads the latest of both, so a view and a set published together
@@ -153,7 +172,9 @@ impl Supervision {
         mut secrets: watch::Receiver<Arc<OpenSecrets>>,
     ) -> Result<(), ChannelError> {
         // A node keeps its name, so it is read once.
-        let node = self.store.node().name;
+        let node = self.deps.store.member().name.clone();
+        let mut requests = self.deps.store.release_requests();
+        let mut look = tokio::time::interval(LOOK_EVERY);
         loop {
             let view = views.borrow_and_update().clone();
             let open = secrets.borrow_and_update().clone();
@@ -170,9 +191,9 @@ impl Supervision {
                         Ok(()) => break,
                         Err(_) => return Ok(()),
                     },
-                    Some(opened) = self.openings.join_next() => {
-                        self.admit(opened.map_err(ChannelError::Unjoined)?);
-                    }
+                    Some((account, asker)) = requests.next() => self.pass_on(&account, asker),
+                    _ = look.tick() => self.release_unserved(),
+                    Some(_) = self.releases.join_next() => {}
                 }
             }
         }
@@ -186,165 +207,163 @@ impl Supervision {
         open: &OpenSecrets,
         node: &NodeName,
     ) -> Result<(), ChannelError> {
-        let mut settings = settings::read(&view.config.document)
+        let settings = settings::read(&view.config.document)
             .map_err(|error| ChannelError::Config(error.to_string()))?;
-        // An account another node holds has no slot here, and so no status either.
-        settings.retain(|_, setting| setting.held_by(node));
-        let routes: BTreeMap<_, _> = settings
-            .iter()
-            .map(|(name, setting)| {
-                (
-                    name.clone(),
-                    view.exports
-                        .channel(&setting.plugin)
-                        .map(|export| export.code)
-                        .map_err(|error| error.message),
-                )
-            })
-            .collect();
-        let old = lock(&self.current).clone();
+        let old = lock(&self.slots).clone();
         for (name, slot) in old {
-            let unchanged = settings.get(&name).is_some_and(|settings| {
-                *settings == slot.settings && resolved(settings, open) == slot.secrets
-            }) && routes.get(&name) == Some(&slot.route);
-            if !unchanged {
-                stop_slot(&slot).await?;
-                lock(&self.current).remove(&name);
-            }
-        }
-        {
-            let mut current = lock(&self.current);
-            let owned: BTreeSet<_> = current
-                .values()
-                .filter_map(|slot| match &slot.current {
-                    Current::Running(channel) => Some(channel.key.clone()),
-                    _ => None,
-                })
-                .collect();
-            // A duplicate whose owner is gone opens again.
-            current.retain(|_, slot| {
-                !matches!(&slot.current, Current::Duplicate { key, .. } if !owned.contains(key))
+            let configured = settings.get(&name);
+            let unchanged = configured.is_some_and(|settings| {
+                *settings == slot.settings
+                    && resolved(settings, open) == slot.secrets
+                    && route(settings, view).map(|export| export.code) == slot.route
             });
+            if unchanged {
+                continue;
+            }
+            if let Current::Task(task) = &slot.current {
+                let held = self.hold_of(&name);
+                task.finish().await?;
+                // One that is not to be here any more is let go of at once. Otherwise the next
+                // connection takes it anew.
+                let is_listed = configured.is_some_and(|settings| settings.nodes.contains(node));
+                if !is_listed && let Some((account, epoch)) = held {
+                    self.release(account, epoch);
+                }
+            }
+            lock(&self.slots).remove(&name);
         }
         for (name, settings) in settings {
             if self.stop.is_cancelled() {
                 break;
             }
-            if lock(&self.current).contains_key(&name) {
+            if lock(&self.slots).contains_key(&name) {
                 continue;
             }
-            let route = routes[&name].clone();
+            let export = route(&settings, view);
             let secrets = resolved(&settings, open);
-            let awaited = secrets
-                .iter()
-                .find_map(|(secret, version)| version.is_none().then(|| secret.clone()));
-            let current = match (view.exports.channel(&settings.plugin), awaited) {
-                (Err(error), _) => Current::Stopped(Some(ChannelFailure::from(
-                    &ChannelError::Config(error.message),
-                ))),
-                (Ok(_), Some(secret)) => Current::AwaitingSecret(secret),
-                (Ok(export), None) => Current::Opening(Opening::start(
-                    &mut self.openings,
-                    name.clone(),
-                    self.kernel.clone(),
-                    self.store.clone(),
-                    settings.transport(),
-                    export,
-                    self.stop.child_token(),
-                )),
+            let slot = Slot {
+                route: export
+                    .as_ref()
+                    .map(|export| export.code)
+                    .map_err(Clone::clone),
+                current: self.begin(node, &settings, export, &secrets),
+                secrets,
+                settings,
             };
-            lock(&self.current).insert(
-                name,
-                Slot {
-                    settings,
-                    route,
-                    secrets,
-                    current,
-                },
-            );
+            lock(&self.slots).insert(name, slot);
         }
         Ok(())
     }
 
-    /// Start an identified account unless another connection owns it; an opening its slot no
-    /// longer holds was replaced, and its account is dropped.
-    fn admit(&mut self, (name, opening, result): Opened) {
-        let settings = match lock(&self.current).get(&name) {
-            Some(Slot {
-                settings,
-                current: Current::Opening(active),
-                ..
-            }) if Arc::ptr_eq(active, &opening) => settings.clone(),
-            _ => return,
-        };
-        let next = match result {
-            Ok(Some(adapter)) => {
-                let key = adapter.identity().key();
-                match self.owner(&key) {
-                    Some(owner) => Current::Duplicate { key, owner },
-                    None => Current::Running(Arc::new(Channel::start(
-                        self.kernel.clone(),
-                        adapter,
-                        settings,
-                        opening.code,
-                        self.clock.clone(),
-                        self.node_overview.clone(),
-                    ))),
-                }
+    /// Start the task of the account of `settings` with the code of `export`, unless it is not for
+    /// `node`, which is this one, or it cannot be opened here now.
+    fn begin(
+        &self,
+        node: &NodeName,
+        settings: &ConnectionSettings,
+        export: Result<Export<dyn enco_kernel::Channel>, String>,
+        secrets: &ReadSecrets,
+    ) -> Current {
+        if !settings.nodes.contains(node) {
+            return Current::Idle(ChannelState::Elsewhere {
+                nodes: settings.nodes.clone(),
+            });
+        }
+        let export = match export {
+            Ok(export) => export,
+            Err(reason) => {
+                let failure = ChannelFailure::from(&ChannelError::Config(reason));
+                return Current::Idle(ChannelState::Stopped {
+                    failure: Some(failure),
+                });
             }
-            Ok(None) => Current::Stopped(None),
-            Err(error) => Current::Stopped(Some(ChannelFailure::from(&error))),
         };
-        if let Some(slot) = lock(&self.current).get_mut(&name) {
-            slot.current = next;
+        let awaited = secrets.iter().find(|(_, version)| version.is_none());
+        if let Some((secret, _)) = awaited {
+            return Current::Idle(ChannelState::AwaitingSecret {
+                secret: secret.clone(),
+            });
+        }
+        let task = AccountTask::start(
+            self.deps.clone(),
+            self.claims.clone(),
+            settings.clone(),
+            export,
+            &self.stop,
+        );
+        Current::Task(Arc::new(task))
+    }
+
+    /// The account that the connection `name` serves, with the hold it does so in; none when it
+    /// serves none now.
+    fn hold_of(&self, name: &str) -> Option<(ChannelAccount, Epoch)> {
+        let claims = self.claims.borrow();
+        let mut claims = claims.iter();
+        let (account, claim) = claims.find(|(_, claim)| claim.by == name)?;
+        Some((account.clone(), claim.serving.as_ref()?.epoch))
+    }
+
+    /// Tell the connection that serves `account` that the node `asker` asks this one to let go of
+    /// it.
+    ///
+    /// What no connection serves is let go of after a while in any case. A connection that has yet
+    /// to see to another node hears of this one when it asks again.
+    fn pass_on(&self, account: &ChannelAccount, asker: NodeId) {
+        let claims = self.claims.borrow();
+        let serving = claims.get(account).and_then(|claim| claim.serving.as_ref());
+        if let Some(serving) = serving {
+            let _ = serving.askers.try_send(asker);
         }
     }
 
-    /// The running connection that owns `key`.
-    fn owner(&self, key: &str) -> Option<String> {
-        lock(&self.current)
-            .iter()
-            .find_map(|(name, slot)| match &slot.current {
-                Current::Running(channel) if channel.key == key => Some(name.clone()),
-                _ => None,
-            })
+    /// Let go of each account that the control plane has this node hold, and that no connection has
+    /// served for a while.
+    fn release_unserved(&mut self) {
+        let mut held: BTreeSet<_> = self.deps.store.accounts_held_here().into_iter().collect();
+        for (account, claim) in self.claims.borrow().iter() {
+            if let Some(serving) = &claim.serving {
+                held.remove(&(account.clone(), serving.epoch));
+            }
+        }
+        let now = Instant::now();
+        self.unserved.retain(|hold, _| held.contains(hold));
+        for hold in held {
+            let since = *self.unserved.entry(hold.clone()).or_insert(now);
+            if now.duration_since(since) >= UNSERVED_MAX {
+                // Should that fail, it is looked at again after as long.
+                self.unserved.insert(hold.clone(), now);
+                let (account, epoch) = hold;
+                self.release(account, epoch);
+            }
+        }
     }
 
-    /// Stop every connection, then wait for every identification to end.
+    fn release(&mut self, account: ChannelAccount, epoch: Epoch) {
+        let (store, stop) = (self.deps.store.clone(), self.stop.clone());
+        self.releases.spawn(async move {
+            let released = store.release_account(&account, epoch);
+            if let Some(Err(error)) = stop.run_until_cancelled(released).await {
+                tracing::error!(%error, %account, "a channel account was not let go of");
+            }
+        });
+    }
+
+    /// Stop every connection, then wait for what is being let go of.
     async fn shutdown(&mut self) -> Result<(), ChannelError> {
-        let snapshot = lock(&self.current).clone();
+        self.stop.cancel();
+        let slots = lock(&self.slots).clone();
         let mut failure = None;
-        for (name, slot) in snapshot {
-            if let Err(error) = stop_slot(&slot).await {
+        for (name, slot) in slots {
+            if let Current::Task(task) = &slot.current
+                && let Err(error) = task.ended().await
+            {
                 failure.get_or_insert(error);
             }
-            if let Some(slot) = lock(&self.current).get_mut(&name) {
-                slot.current = Current::Stopped(None);
+            if let Some(slot) = lock(&self.slots).get_mut(&name) {
+                slot.current = Current::Idle(ChannelState::Stopped { failure: None });
             }
         }
-        while let Some(opened) = self.openings.join_next().await {
-            if let Err(error) = opened {
-                failure.get_or_insert(ChannelError::Unjoined(error));
-            }
-        }
+        while self.releases.join_next().await.is_some() {}
         failure.map_or(Ok(()), Err)
     }
-}
-
-/// Stop a slot's connection and wait for it; an identification only reads, so it is signalled
-/// and its end drained with the others.
-async fn stop_slot(slot: &Slot) -> Result<(), ChannelError> {
-    match &slot.current {
-        Current::Opening(opening) => opening.stop(),
-        Current::Running(channel) => {
-            if let Err(error) = channel.shutdown().await {
-                if matches!(error, ChannelError::Unjoined(_)) {
-                    return Err(error);
-                }
-                tracing::error!(%error, "previous channel owner stopped with an error");
-            }
-        }
-        Current::Stopped(_) | Current::Duplicate { .. } | Current::AwaitingSecret(_) => {}
-    }
-    Ok(())
 }

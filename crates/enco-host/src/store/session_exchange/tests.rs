@@ -2,7 +2,8 @@
 //! more is let go of, and a call that the host never took is refused. And of the calls it sends: an
 //! outcome counts once all its content is here.
 use super::{
-    HostQuestion, Kind, NextQuestion, Progress, SessionExchange, Trees, calls::CallAnswer, wire,
+    HostQuestion, Kind, NextQuestion, SessionExchange, Telling, TreeProgress, calls::CallAnswer,
+    wire,
 };
 use crate::{
     link::{Incoming, Unreached},
@@ -14,7 +15,7 @@ use crate::{
         database,
         exchange::{Exchange, GetAnswer, encode_get_answer, encoded},
         test_link::TestLink,
-        tree_commits::CopyEnd,
+        tree_commits::TreeEnd,
     },
 };
 use enco_core::{
@@ -44,9 +45,9 @@ fn node(
     let published = Published::read(&mut database.connection).unwrap();
     let (link, _) = TestLink::answering(answers);
     let exchange = Exchange::new(link, database.node, published, Arc::clone(&contents));
-    let changes = database.change_senders.tree.clone();
-    let trees = Trees::new(Ordered::new(database), changes);
-    (dir, SessionExchange::new(exchange, trees), contents)
+    let changes = database.change_senders.clone();
+    let telling = Telling::new(Ordered::new(database), changes);
+    (dir, SessionExchange::new(exchange, telling), contents)
 }
 
 /// A question for trees waits until something follows one. When whoever asked waits no longer, the
@@ -54,13 +55,14 @@ fn node(
 #[tokio::test]
 async fn a_question_no_one_waits_for_is_let_go_of() {
     let (_dir, sessions, _) = node(Vec::new());
-    let copy = CopyEnd {
+    let copy = TreeEnd {
         root: SessionId::new(),
         hold: Epoch(1),
         last: None,
     };
     let question = NextQuestion {
-        copies: vec![Progress { copy, input: None }],
+        trees: vec![TreeProgress { copy, input: None }],
+        connections: Vec::new(),
         waits: true,
     };
     let question = serde_json::to_vec(&question).unwrap();

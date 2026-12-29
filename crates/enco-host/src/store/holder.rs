@@ -88,7 +88,7 @@ pub(super) async fn prepare_takeover(
     let BeforeTakeover::Ready { held, .. } = before else {
         return Ok(before);
     };
-    store.copies.gather(root).await?;
+    store.copies.gather_tree(root).await?;
     Ok(match before_takeover(store, root).await? {
         // Another hold may have begun meanwhile, and that one was not to be ended.
         BeforeTakeover::Ready { holder, until, .. } => BeforeTakeover::Ready {
@@ -210,7 +210,8 @@ async fn complete_copy(
         Ok((tree_commits::last(connection, root)?, input))
     };
     let (end, input) = store.database.read(here).await?;
-    store.sessions.until_copied(to, root, end, input).await;
+    let telling = &store.sessions.telling;
+    telling.until_tree_copied(to, root, end, input).await;
     Ok(())
 }
 

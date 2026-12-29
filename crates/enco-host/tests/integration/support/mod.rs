@@ -232,6 +232,12 @@ pub fn allow(database: &rusqlite::Connection) {
     database.execute_batch("DROP TRIGGER refuse").unwrap();
 }
 
+/// Have the node of `store` take `account`, anew when it has it already; the hold it is in.
+pub async fn hold_account(store: &FullNodeStore, account: &ChannelAccount) -> Epoch {
+    let held = store.take_account(account, None).await.unwrap();
+    held.unwrap().epoch()
+}
+
 /// Close `store` and let go of it: its database can be opened again at once.
 pub async fn close(store: impl std::borrow::Borrow<FullNodeStore>) {
     store.borrow().close().await.unwrap();

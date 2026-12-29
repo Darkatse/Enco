@@ -6,14 +6,17 @@
 What every node of a Space must compute alike.
 
 That is the commands to the control plane, how each is decided, how a node's own Sessions follow
-the decided state, and how its copies of trees follow what other nodes tell of them.
+the decided state, how its copies follow what other nodes tell of trees and channel accounts,
+and whose turn it is to serve such an account.
 
 Each function reads only its arguments: no clock, no new identity, no storage. Agreeing on
 the order of commands, storing them and writing the rows belong to the host.
 
 - struct `Absences` — The absences that have not ended, each with when a node learned of it.
+- struct `AccountRecord` — Who holds a channel account, as the control plane records it: its latest hold alone, for no one asks of an earlier one.
 - enum `ArchiveRootRejection` — Why a request to archive a root was rejected.
 - enum `Archived` — What accepting a request to archive a root did.
+- enum `Attendance` — How a node stands with the rest of its Space, as the one that asks has it.
 - enum `BeginAbsenceRejection` — Why a member was not recorded as absent.
 - enum `ChangeHolderRejection` — Why a change of a tree's holder was rejected.
 - struct `Command` — One request to the control plane, decided once, however often it arrives.
@@ -24,7 +27,7 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `Decided` — How the control plane decided one command, before its rows are folded.
 - enum `Decision` — How the control plane decided a command, recorded once under the command's identity.
 - enum `EndAbsenceRejection` — Why a member was not recorded as back.
-- enum `FollowStep` — What a node does with a commit to a tree that another node tells it of.
+- enum `FollowStep` — What a node does with a commit that another node tells it of.
 - enum `ForgetMemoryRejection` — Why a request to forget a memory was rejected.
 - enum `FoundRejection` — Why a founding command was rejected.
 - struct `HolderChange` — One change of the holder of a tree, which began a new hold of it.
@@ -42,6 +45,8 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `Outcome` — What deciding one command yields before its rows are folded: an acceptance with rows, or a rejection with none.
 - enum `RegisterRejection` — Why a registration offered to the control plane was rejected.
 - enum `RelayChange` — What a declaration does to the relay a member runs.
+- enum `ReleaseAccountRejection` — Why it was not recorded that a node let go of a channel account.
+- struct `Released` — How the hold of a channel account ended, as the node that let go of it said.
 - struct `Removal` — The removal of a member.
 - enum `RemoveMemberRejection` — Why a request to remove a member was rejected.
 - enum `RemoveSecretRejection` — Why a request to remove a Space secret was rejected.
@@ -53,15 +58,19 @@ the order of commands, storing them and writing the rows belong to the host.
 - enum `SetSecretRejection` — Why a request to set a Space secret was rejected.
 - enum `SetVotersRejection` — Why a list of the members that are to vote was rejected.
 - struct `SpaceVersion` — The version of everything the nodes of one Space share: commands, decisions and their effect.
+- enum `TakeAccountRejection` — Why a node was not given a channel account.
 - struct `Term` — How long what a node holds stays with it once it is out of contact.
-- struct `Told` — A commit to a tree as one node tells another of it.
+- struct `Told` — A commit as one node tells another of it.
+- enum `Turn` — What a node that may serve a channel account does to come to hold it.
 - enum `UpdateMemberRejection` — Why a change of what a member declares of itself was rejected.
 - enum `UpdateMemoryRejection` — Why a request to correct a memory was rejected.
 - enum `Violation` — One promise of a Space that the control plane, or a node's Sessions beside it, break.
 - fn `align` — The changes that make `sessions`, those of `node`, follow `control`; none when they already do.
-- fn `follow` — What `node`, whose copy of a tree that is held as `binding` ends at `last`, does as it is `told` of a commit to it.
+- fn `follow` — What `node`, whose copy of something held as `binding` ends at `last`, does as it is `told` of a commit to it.
+- fn `gives_way` — Whether `holder`, which holds an account, lets go of it for `node`, which can serve it, by the nodes `listed` for it in the owner's order.
 - fn `indispensable_voters` — The `voting_members` that nothing can be decided without, though the others are a majority: without it, no full node among the others reaches enough of them.
 - fn `is_majority` — Whether `count` of `voters` are more than half of them.
+- fn `turn` — What `node`, one of the nodes `listed` for an account in the owner's order, does to come to hold it as `record` stands, by how each node stands to `attendance`.
 - fn `violations` — Every promise the control plane and this node's Sessions break.
 - fn `voting_members` — The ones of `members` that are among `voters`, in the order of `members`.
 - const `SPACE_VERSION` — The version this code speaks, which founding a Space records.
@@ -88,6 +97,14 @@ pub fn learn(&mut self, open: impl IntoIterator<Item = AbsenceId>, now: Moment)
 
 Learn at `now` that exactly `open` have not ended.
 
+### `Absences::of`
+
+```rust
+pub fn of(&self, node: NodeId) -> Option<AbsenceId>
+```
+
+The absence `node` is in; none when it is in none, as far as this node knows.
+
 ### `Absences::runs_out`
 
 ```rust
@@ -106,6 +123,51 @@ impl Default for Absences
 impl Eq for Absences
 impl Hash for Absences
 impl PartialEq for Absences
+```
+
+## struct `AccountRecord`
+
+`src/account.rs`
+
+```rust
+pub struct AccountRecord {
+    pub account: enco_core::ChannelAccount,
+    pub hold: enco_core::Binding,
+    pub released: Option<Released>,
+}
+```
+
+Who holds a channel account, as the control plane records it: its latest hold alone, for no one
+asks of an earlier one.
+
+- `account` — The account that is held.
+- `hold` — Its latest hold.
+- `released` — How the node let go of it; none while it holds it.
+
+### `AccountRecord::binding`
+
+```rust
+pub fn binding(&self) -> Option<Binding>
+```
+
+Who holds the account now; none once the last to hold it let go of it.
+
+### `AccountRecord::holder`
+
+```rust
+pub fn holder(&self) -> Option<NodeId>
+```
+
+The node that holds the account now, as `Self::binding` says.
+
+Implements:
+
+```rust
+impl Clone for AccountRecord
+impl Debug for AccountRecord
+impl Eq for AccountRecord
+impl Hash for AccountRecord
+impl PartialEq for AccountRecord
 ```
 
 ## enum `ArchiveRootRejection`
@@ -162,6 +224,40 @@ impl Eq for Archived
 impl Hash for Archived
 impl PartialEq for Archived
 impl Serialize for Archived
+```
+
+## enum `Attendance`
+
+`src/account.rs`
+
+```rust
+pub enum Attendance {
+    There {
+        steady: bool,
+    },
+    Away {
+        absence: enco_core::AbsenceId,
+        gone: bool,
+    },
+}
+```
+
+How a node stands with the rest of its Space, as the one that asks has it.
+
+- `There` — It is in contact with the others.
+  - `steady` — Whether it has been for a while, so that it is not likely to be away again at once.
+- `Away` — The control plane recorded that the others do not hear from it.
+  - `absence` — Which of its absences this is.
+  - `gone` — Whether it is for so long that it serves no account any more.
+
+Implements:
+
+```rust
+impl Clone for Attendance
+impl Copy for Attendance
+impl Debug for Attendance
+impl Eq for Attendance
+impl PartialEq for Attendance
 ```
 
 ## enum `BeginAbsenceRejection`
@@ -320,6 +416,17 @@ pub enum CommandBody {
         to: enco_core::NodeId,
         cause: enco_core::HolderChangeCause,
     },
+    TakeAccount {
+        account: enco_core::ChannelAccount,
+        after: Option<enco_core::Epoch>,
+        node: enco_core::NodeId,
+        absence: Option<enco_core::AbsenceId>,
+    },
+    ReleaseAccount {
+        account: enco_core::ChannelAccount,
+        held: enco_core::Epoch,
+        end: Option<enco_core::CommitPos>,
+    },
     Withdraw,
     Register(enco_core::Registration),
     SetSecret {
@@ -411,6 +518,23 @@ What a command asks the control plane to record.
   - `held` — The hold of the tree that this ends.
   - `to` — The node that is to hold it.
   - `cause` — Why the holder changes.
+- `TakeAccount` — Have a node hold a channel account from now on.
+
+  Accepted for a full node, in the hold the command names, when no other node holds the
+  account or the one that does is in the absence the command goes by. So of several nodes
+  that ask at once only the first gets it, and a command that arrives late does nothing.
+  - `account` — The account to hold.
+  - `after` — The latest hold of the account, which the new one follows; none when no node ever held
+    it.
+  - `node` — The node that is to hold it.
+  - `absence` — The absence of the node that holds it, when the command goes by that.
+- `ReleaseAccount` — Record that the node that holds a channel account let go of it.
+
+  Accepted while the account is in the hold the command names.
+  - `account` — The account that was let go of.
+  - `held` — The hold that ends.
+  - `end` — The last commit to the account, which the node makes none after; none when there never
+    was one.
 - `Withdraw` — Withdraw the command that carries the same identity.
 
   An identity is decided once, so this leaves nothing for that command to do when it arrives
@@ -494,7 +618,8 @@ row; unique node identities, unique names and relay URLs among the members now, 
 member given a vote, only one without a vote removed, only a full node with an uptime, and
 only a member with an absence that begins or ends, one at a time;
 unique root identities, each archived at most once, whose trees' holds follow one another
-without a gap and are held by nodes with a record; registrations in rising number order;
+without a gap and are held by nodes with a record, as channel accounts are; registrations in
+rising number order;
 secret versions above zero; values sealed only to members, and sealed anew only while they
 are held; memory revisions above zero, and only a memory with a record forgotten. A row that
 breaks one of these fails with `InvalidControlWrite`. The Space's other promises are the
@@ -565,6 +690,23 @@ pub fn member_record(&self, node: NodeId) -> Option<&MemberRecord>
 
 The record of `node`; none unless it is or was a member.
 
+### `Control::accounts`
+
+```rust
+pub fn accounts(&self) -> impl Iterator<Item = &AccountRecord>
+```
+
+Who holds each channel account that a node ever held, in the accounts' order; none before
+the Space is founded.
+
+### `Control::account`
+
+```rust
+pub fn account(&self, account: &ChannelAccount) -> Option<&AccountRecord>
+```
+
+Who holds `account`; none when no node ever did.
+
 ### `Control::registrations`
 
 ```rust
@@ -630,15 +772,15 @@ decision adds a row that `Control::fold` refuses, which is a fault of this crate
 ### `Control::founded_writes`
 
 ```rust
-pub fn founded_writes(version: SpaceVersion, members: impl IntoIterator<Item = MemberRecord>, roots: impl IntoIterator<Item = RootRecord>, registrations: impl IntoIterator<Item = Registration>, secrets: impl IntoIterator<Item = SecretRecord>, memories: impl IntoIterator<Item = Memory>) -> Vec<ControlWrite>
+pub fn founded_writes(version: SpaceVersion, members: impl IntoIterator<Item = MemberRecord>, roots: impl IntoIterator<Item = RootRecord>, accounts: impl IntoIterator<Item = AccountRecord>, registrations: impl IntoIterator<Item = Registration>, secrets: impl IntoIterator<Item = SecretRecord>, memories: impl IntoIterator<Item = Memory>) -> Vec<ControlWrite>
 ```
 
 The rows that rebuild a Space founded at `version` with these records, in the order
 `Control::from_writes` takes them.
 
 The version comes first, then the members, each root followed by the changes of its tree's
-holder and its archive, the registrations, the secrets, and the memories, each in the order
-given.
+holder and its archive, who holds the channel accounts, the registrations, the secrets, and
+the memories, each in the order given.
 
 ### `Control::writes`
 
@@ -705,6 +847,7 @@ pub enum ControlWrite {
         root: enco_core::SessionId,
         at: enco_core::DateTime<enco_core::Utc>,
     },
+    Account(crate::AccountRecord),
     Registration(enco_core::Registration),
     Secret(enco_core::SecretRecord),
     ResealSecret {
@@ -750,6 +893,7 @@ One row a decision adds to the control plane; the node writes it and folds it as
 - `ArchiveRoot` — The archive of a listed root.
   - `root` — The archived root.
   - `at` — The time the archive records.
+- `Account` — Who holds a channel account, in place of the account's earlier record.
 - `Registration` — A registration, now the latest.
 - `Secret` — A secret's new value or its removal, in place of the name's earlier record.
 - `ResealSecret` — A secret's value sealed anew, in place of the sealed value its record holds; the record
@@ -807,6 +951,8 @@ pub enum Decided {
     CreateRoot(Outcome<enco_core::SessionId, CreateRootRejection>),
     ArchiveRoot(Outcome<Archived, ArchiveRootRejection>),
     ChangeHolder(Outcome<(), ChangeHolderRejection>),
+    TakeAccount(Outcome<enco_core::Epoch, TakeAccountRejection>),
+    ReleaseAccount(Outcome<(), ReleaseAccountRejection>),
     Withdrawn,
     Register(Outcome<enco_core::RegistrationId, RegisterRejection>),
     Join(Outcome<Joined, JoinRejection>),
@@ -833,6 +979,8 @@ every rejection carry none in their types.
 - `CreateRoot` — Creating a root: the root to use, with the row that lists it when the command listed one.
 - `ArchiveRoot` — Archiving a root, with the row of its archive when that was recorded now.
 - `ChangeHolder` — Changing a tree's holder, with the row that records the change.
+- `TakeAccount` — Giving a node a channel account: the hold it began, with the account's new record.
+- `ReleaseAccount` — A node letting go of a channel account, with the account's new record.
 - `Withdrawn` — Withdrawing a command that was not decided.
 - `Register` — Offering a registration: the number it is recorded under, with the row that records it.
 - `Join` — A node joining the Space, with its member row and every value sealed anew when it joined
@@ -878,6 +1026,8 @@ pub enum Decision {
     CreateRoot(Result<enco_core::SessionId, CreateRootRejection>),
     ArchiveRoot(Result<Archived, ArchiveRootRejection>),
     ChangeHolder(Result<(), ChangeHolderRejection>),
+    TakeAccount(Result<enco_core::Epoch, TakeAccountRejection>),
+    ReleaseAccount(Result<(), ReleaseAccountRejection>),
     Withdrawn,
     Register(Result<enco_core::RegistrationId, RegisterRejection>),
     Join(Result<Joined, JoinRejection>),
@@ -904,6 +1054,8 @@ A command that arrives again changes nothing, and its sender reads the first dec
   a numbered one, or the root that already held the name.
 - `ArchiveRoot` — Archiving a root.
 - `ChangeHolder` — Changing a tree's holder.
+- `TakeAccount` — Giving a node a channel account: the hold it began.
+- `ReleaseAccount` — A node letting go of a channel account.
 - `Withdrawn` — Withdrawing the command that carries the identity, which was not decided and never will be.
 - `Register` — Offering a registration: the number it was recorded under, the one it carried.
 - `Join` — A node joining the Space.
@@ -968,15 +1120,15 @@ impl Serialize for EndAbsenceRejection
 pub enum FollowStep {
     Pass,
     GoOn {
-        kept: Option<enco_core::TreePos>,
+        kept: Option<enco_core::CommitPos>,
         is_next: bool,
     },
 }
 ```
 
-What a node does with a commit to a tree that another node tells it of.
+What a node does with a commit that another node tells it of.
 
-- `Pass` — Nothing: its copy has the commit or has gone past it, or the node holds the tree.
+- `Pass` — Nothing: its copy has the commit or has gone past it, or the node is the holder.
 - `GoOn` — Cut what its copy has after `kept`, if anything, and go on from there.
   - `kept` — The last commit that stays; none when none does. What comes after it in the copy is a
     fork: a takeover left it out of the line.
@@ -1192,16 +1344,26 @@ pub fn renewed(&self) -> Option<Moment>
 
 When it asked for the confirmation it got last; none since it started.
 
+### `Lease::runs_out`
+
+```rust
+pub fn runs_out(&self, absent: Option<AbsenceId>, term: Term) -> Option<Moment>
+```
+
+Until when the node goes on with what stays with it for `term`, unless it is confirmed
+again; none when it goes on with nothing.
+
+That is so while it reads that it is `absent`: the others count from that record, whatever
+it declared since of how long it is there.
+
 ### `Lease::lasts`
 
 ```rust
 pub fn lasts(&self, absent: Option<AbsenceId>, term: Term, now: Moment) -> bool
 ```
 
-Whether the node still goes on at `now` with what stays with it for `term`.
-
-It does not while it reads that it is `absent`: the others count from that record, whatever
-it declared since of how long it is there.
+Whether the node still goes on at `now` with what stays with it for `term`, as
+`Self::runs_out` says.
 
 Implements:
 
@@ -1577,6 +1739,59 @@ impl<R: Eq> Eq for RelayChange<R>
 impl<R: Hash> Hash for RelayChange<R>
 impl<R: PartialEq> PartialEq for RelayChange<R>
 impl<R> Serialize for RelayChange<R> where R: Serialize
+```
+
+## enum `ReleaseAccountRejection`
+
+`src/decision.rs`
+
+```rust
+pub enum ReleaseAccountRejection {
+    NotHeld,
+}
+```
+
+Why it was not recorded that a node let go of a channel account.
+
+- `NotHeld` — The account is not in that hold, which has ended or never was.
+
+Implements:
+
+```rust
+impl Clone for ReleaseAccountRejection
+impl Copy for ReleaseAccountRejection
+impl Debug for ReleaseAccountRejection
+impl<'de> Deserialize<'de> for ReleaseAccountRejection
+impl Eq for ReleaseAccountRejection
+impl Hash for ReleaseAccountRejection
+impl PartialEq for ReleaseAccountRejection
+impl Serialize for ReleaseAccountRejection
+```
+
+## struct `Released`
+
+`src/account.rs`
+
+```rust
+pub struct Released {
+    pub end: Option<enco_core::CommitPos>,
+}
+```
+
+How the hold of a channel account ended, as the node that let go of it said.
+
+- `end` — The last commit to the account; none when there never was one. A node whose copy goes as far
+  has all there is.
+
+Implements:
+
+```rust
+impl Clone for Released
+impl Copy for Released
+impl Debug for Released
+impl Eq for Released
+impl Hash for Released
+impl PartialEq for Released
 ```
 
 ## struct `Removal`
@@ -1987,6 +2202,37 @@ impl PartialEq for SpaceVersion
 impl Serialize for SpaceVersion
 ```
 
+## enum `TakeAccountRejection`
+
+`src/decision.rs`
+
+```rust
+pub enum TakeAccountRejection {
+    AnotherHold,
+    NotFullNode,
+    HeldElsewhere,
+}
+```
+
+Why a node was not given a channel account.
+
+- `AnotherHold` — The hold the command was to follow is not the latest: another began since.
+- `NotFullNode` — The node that was to hold the account is no full node of the Space.
+- `HeldElsewhere` — Another node holds the account, and is not in the absence that the command goes by.
+
+Implements:
+
+```rust
+impl Clone for TakeAccountRejection
+impl Copy for TakeAccountRejection
+impl Debug for TakeAccountRejection
+impl<'de> Deserialize<'de> for TakeAccountRejection
+impl Eq for TakeAccountRejection
+impl Hash for TakeAccountRejection
+impl PartialEq for TakeAccountRejection
+impl Serialize for TakeAccountRejection
+```
+
 ## struct `Term`
 
 `src/lease.rs`
@@ -2025,6 +2271,18 @@ time.
 One that is gets the time to be brought back, by its own Agent if need be. One that is not
 was most likely closed, and its work is to go on soon.
 
+### `Term::of_channels`
+
+```rust
+pub const fn of_channels() -> Self
+```
+
+How long the channel accounts a full node holds stay with it, whichever node it is.
+
+No one knows whether the owner writes while no node reads, so they are not left waiting. It
+is longer than the control plane takes to have another node order its commands, so a node
+that is there keeps its accounts meanwhile.
+
 Implements:
 
 ```rust
@@ -2041,12 +2299,12 @@ impl PartialEq for Term
 
 ```rust
 pub struct Told {
-    pub pos: enco_core::TreePos,
-    pub previous: Option<enco_core::TreePos>,
+    pub pos: enco_core::CommitPos,
+    pub previous: Option<enco_core::CommitPos>,
 }
 ```
 
-A commit to a tree as one node tells another of it.
+A commit as one node tells another of it.
 
 Its number says how many commits come before it, and not which: after a takeover two nodes may
 each have a commit of their own under one number. So whoever tells of a commit says which one is
@@ -2054,7 +2312,7 @@ right before it. Two nodes that have a commit at the same position have the same
 same before it, for a hold has one writer who only adds at the end.
 
 - `pos` — Where the commit stands.
-- `previous` — The commit right before it, as whoever tells of it has the tree; none for the tree's first.
+- `previous` — The commit right before it, where whoever tells of it read it; none for the first.
 
 Implements:
 
@@ -2064,6 +2322,39 @@ impl Copy for Told
 impl Debug for Told
 impl Eq for Told
 impl PartialEq for Told
+```
+
+## enum `Turn`
+
+`src/account.rs`
+
+```rust
+pub enum Turn {
+    Take {
+        after: std::time::Duration,
+        absence: Option<enco_core::AbsenceId>,
+    },
+    Ask(enco_core::NodeId),
+    Wait,
+}
+```
+
+What a node that may serve a channel account does to come to hold it.
+
+- `Take` — It takes the account, unless another has by then.
+  - `after` — How long it lets the others go first, from when it found that no one serves the account.
+  - `absence` — The absence it goes by, when the node that holds the account is gone.
+- `Ask` — It asks this node, which holds the account, to let go of it.
+- `Wait` — It waits. The node that holds the account is there and is to keep it, or may still serve it.
+
+Implements:
+
+```rust
+impl Clone for Turn
+impl Copy for Turn
+impl Debug for Turn
+impl Eq for Turn
+impl PartialEq for Turn
 ```
 
 ## enum `UpdateMemberRejection`
@@ -2245,14 +2536,28 @@ come to hold the tree only now, so who has its halt already is not asked.
 `src/follow.rs`
 
 ```rust
-pub fn follow(node: enco_core::NodeId, binding: enco_core::Binding, last: Option<enco_core::TreePos>, shared: Option<enco_core::TreePos>, told: Told) -> FollowStep
+pub fn follow(node: enco_core::NodeId, binding: enco_core::Binding, last: Option<enco_core::CommitPos>, shared: Option<enco_core::CommitPos>, told: Told) -> FollowStep
 ```
 
-What `node`, whose copy of a tree that is held as `binding` ends at `last`, does as it is `told`
-of a commit to it.
+What `node`, whose copy of something held as `binding` ends at `last`, does as it is `told` of a
+commit to it.
 
 `shared` is the last commit of the copy that does not stand after the one right before the told
 commit.
+
+## fn `gives_way`
+
+`src/account.rs`
+
+```rust
+pub fn gives_way(holder: enco_core::NodeId, node: enco_core::NodeId, listed: &[enco_core::NodeId], attendance: impl Fn(enco_core::NodeId) -> Attendance) -> bool
+```
+
+Whether `holder`, which holds an account, lets go of it for `node`, which can serve it, by the
+nodes `listed` for it in the owner's order.
+
+It does when the other comes first and has been there for a while. Both go by this: the one that
+asks, and the one that is asked, by the list it serves the account under.
 
 ## fn `indispensable_voters`
 
@@ -2279,6 +2584,24 @@ pub fn is_majority(count: usize, voters: &std::collections::BTreeSet<enco_core::
 ```
 
 Whether `count` of `voters` are more than half of them.
+
+## fn `turn`
+
+`src/account.rs`
+
+```rust
+pub fn turn(node: enco_core::NodeId, listed: &[enco_core::NodeId], record: Option<&AccountRecord>, attendance: impl Fn(enco_core::NodeId) -> Attendance, others_first: bool) -> Turn
+```
+
+What `node`, one of the nodes `listed` for an account in the owner's order, does to come to hold
+it as `record` stands, by how each node stands to `attendance`.
+
+An account that the node holds by the record is one it held before it started again. It takes
+that one anew, so whatever it had on its way then comes to nothing.
+
+With `others_first` it goes after every other, wherever it is listed, and asks none to let go.
+The others do not know of that, and those after it still let it go first: so it waits through
+the whole list, its own place included.
 
 ## fn `violations`
 

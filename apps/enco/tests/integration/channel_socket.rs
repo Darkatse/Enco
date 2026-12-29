@@ -4,12 +4,11 @@
     reason = "fixture failures retain their context"
 )]
 use crate::support::channel;
-use enco_core::{MappingRecord, PluginSettings};
-use enco_host::FullNodeStore;
-use enco_kernel::{ChannelAdapter, ChannelReading, ChannelSettings, Runtime, Store};
+use enco_core::MappingRecord;
+use enco_kernel::{ChannelReading, Store};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{path::Path, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -34,11 +33,14 @@ async fn socket_frames_timers_and_resume_continue_while_receipt_acknowledgment_w
         .respond_with(ResponseTemplate::new(200).set_body_bytes(b"image".as_slice()))
         .mount(&cdn)
         .await;
-    let (root, store, adapter) = adapter(&http.url, &socket.url, &cdn.uri()).await;
+    let sources = tempfile::tempdir().unwrap();
+    let plugin = build(sources.path(), &socket.url, &cdn.uri()).await;
+    let (root, store, identified) = channel::identify(&plugin, "token", &http.url).await;
     assert_eq!(
-        adapter.identity().facts["echo"],
+        identified.identity().facts["echo"],
         "[redacted:ENCO_CHANNEL_FIXTURE_TOKEN]"
     );
+    let adapter = channel::connect(&*identified);
     let (send, mut readings) = mpsc::unbounded_channel();
     let stop = CancellationToken::new();
     let receiving = adapter.clone();
@@ -206,39 +208,6 @@ async fn socket_server() -> SocketServer {
     }
 }
 
-async fn adapter(
-    base: &str,
-    socket: &str,
-    cdn: &str,
-) -> (
-    tempfile::TempDir,
-    Arc<FullNodeStore>,
-    Arc<dyn ChannelAdapter>,
-) {
-    let root = tempfile::tempdir().unwrap();
-    let bytes = build(root.path(), socket, cdn).await;
-    let store =
-        Arc::new(crate::support::open_store(root.path(), root.path().join("workspace")).await);
-    let loaded = crate::support::runtime(&[channel::TOKEN])
-        .load(&bytes, &PluginSettings::default())
-        .await
-        .unwrap();
-    let adapter = loaded
-        .channel
-        .unwrap()
-        .open(
-            &ChannelSettings {
-                base_url: base.parse().unwrap(),
-                secrets: [("token".into(), channel::TOKEN.0.parse().unwrap())].into(),
-            },
-            crate::support::registered_code(32),
-            store.clone(),
-        )
-        .await
-        .unwrap();
-    (root, store, adapter)
-}
-
 async fn build(root: &Path, socket: &str, cdn: &str) -> Vec<u8> {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     std::os::unix::fs::symlink(
@@ -345,7 +314,7 @@ async fn assert_records(root: &Path, store: &dyn Store) {
     for bytes in crate::support::evidence(root, store).await {
         assert!(!secret(&bytes));
         if let Ok(record) = serde_json::from_slice::<MappingRecord>(&bytes) {
-            assert_eq!(record.code, crate::support::registered_code(32));
+            assert_eq!(record.code, crate::support::registered_code(31));
             if record.export == "channel.received" {
                 arrivals.push(record.arguments["arrival"].clone());
             }

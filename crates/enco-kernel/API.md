@@ -68,7 +68,7 @@ Session execution through explicit ports.
 - enum `ConfigEntry` — A configuration entry that names a plugin, without copying its invocation parameters.
 - struct `ConfigStatus` — Configuration is one intent document; a rollback changes only its active reference.
 - enum `ConfigTable` — The structural unit owned by one configuration declaration.
-- struct `ConnectionWrite` — State returned to the connection owner for atomic acceptance.
+- struct `ConnectionWrite` — What the connection of a channel account commits, with the input it brings, if any.
 - struct `ConsumedMessage` — Where a channel message became a Session's input.
 - struct `Contact` — How this node stands with its Space's control plane, and which others are away.
 - enum `ContactHere` — Whether this node is in contact with the control plane.
@@ -82,7 +82,6 @@ Session execution through explicit ports.
 - struct `Credential` — A declared credential; transport validates placement and alone reads its value.
 - struct `DeclinedAlignment` — Plugins that keep running another host's factory code because admission declined to align them, and why.
 - struct `DelegableProfile` — A profile a newly delegated child can use on this node.
-- struct `DeliveryStatus` — A delivery failure with the Session name resolved before presentation.
 - enum `Difference` — One way in which what runs for a plugin differs from what is registered for it.
 - struct `Elsewhere` — Where a Session is that another node holds, and how far this node's copy of it goes.
 - struct `Endpoint` — A resolved model service, independent of its caller and code generation.
@@ -102,6 +101,7 @@ Session execution through explicit ports.
 - struct `ForkPart` — One Session's part of a fork, as the node that did it still has it.
 - enum `Given` — What a process started on this node is given for one registered variable.
 - struct `Halted` — A halted subtree, as far as its Sessions could take the halt.
+- enum `Handled` — What a connection is done with once and for all, which its later commits do not change.
 - struct `HeaderPlacement` — A request header carrying a credential.
 - struct `HeldUp` — Inputs that wait on the node that accepted them, for the holder of their tree has not taken them.
 - enum `HeldUpCause` — Why a node has not taken the inputs for a tree it holds.
@@ -141,6 +141,7 @@ Session execution through explicit ports.
 - struct `NodeSettings` — The tables of a node's own configuration, `node/config.toml`: those that concern the node alone.
 - struct `NodeState` — This node's references and observations; another node keeps its own.
 - enum `NotFullNode` — Why a name is no full node's, so that no work can go to a node by it.
+- struct `NotSent` — A request that was not sent, for this node may not speak for the account any more.
 - enum `NotTaken` — Why a member took nothing of a command it was handed to record.
 - struct `OfferedMemories` — The memories offered for one Round, and what could not be offered.
 - struct `OpenSecret` — One secret as a node opened it.
@@ -229,12 +230,14 @@ Session execution through explicit ports.
 - enum `Verdict` — One completed invocation's verdict, before caller-specific result handling.
 - struct `View` — The one published snapshot of routing, registered configuration and standing instructions.
 - trait `Channel` — Opens accounts through one loaded, pure protocol mapper.
-- trait `ChannelAdapter` — One identified account, using the same mapper code until it is stopped.
+- trait `ChannelAdapter` — The connection of one account in one hold, using the same mapper code until it is stopped.
+- trait `ChannelHold` — This node's hold of a channel account, by which it speaks to the service for the account.
 - trait `Clock` — Time boundary used for reminders and observation, never Log ordering.
 - trait `Composer` — Pure policy boundary: identical inputs must produce identical plans.
 - trait `ContextSource` — Supplies the memories offered for a Round; never called in safe mode or without the owner's context.
 - trait `Decision` — Typed judgments consumed by host policies, independently of Session completion.
 - trait `Embedding` — Embedding boundary consumed by host memory, independently of completion.
+- trait `IdentifiedChannel` — An account the service answered for, over which nothing is sent yet.
 - trait `Lifecycle` — Component lifecycle shared by all exported interfaces.
 - trait `Provider` — Completion boundary. Implementations own timeouts and per-invocation state.
 - trait `RemoteNodes` — The Space's other nodes, as the Sessions here work on them from afar.
@@ -254,6 +257,7 @@ Session execution through explicit ports.
 - fn `why_missing` — Why this node cannot count on `missing`, as clauses that go on after a colon.
 - type `ComposerOptions` — A profile's composer options: a JSON object whose shape the composer's schema declares.
 - const `CHANNEL_MAX_BACKOFF` — The longest wait between attempts of a channel operation, and how long a socket must stay open before its reconnect skips the wait.
+- const `CHANNEL_UNANSWERED_MAX` — How long reading from a channel's service may go on failing, attempt after attempt, before this node counts as one that cannot serve the account.
 - const `ENDPOINT_TABLE` — Named endpoint entries: `[endpoint.<name>]`.
 - const `ENV_TABLE` — One entry per variable: `[env]`. `NAME = "text"` sets the text, and `NAME = { secret = "<name>" }` the value of a secret.
 - const `IMAGE_MAX_BYTES` — Maximum original bytes accepted for one image.
@@ -355,7 +359,7 @@ pub enum Accepted {
 How an Event was accepted on this node, whichever node holds its Session.
 
 - `New` — Accepted for the first time.
-- `Duplicate` — The Event ID was already accepted.
+- `Duplicate` — The target Session was given the Event before, by its ID.
 - `Archived` — The target Session is archived and accepts no input.
 - `Inactive` — It names a schedule that is not active in the target Session's effective view.
 
@@ -1180,6 +1184,7 @@ impl Default for ChannelBackoff
 pub enum ChannelCallError {
     Protocol(Box<ChannelFault>),
     Store(crate::StoreError),
+    NotSent(NotSent),
 }
 ```
 
@@ -1187,6 +1192,7 @@ A mapper or protocol failure, distinct from failing to record its evidence.
 
 - `Protocol` — The mapper or remote protocol rejected the operation.
 - `Store` — Persistence failed; the operation must stop rather than treating this as a protocol refusal.
+- `NotSent` — Nothing of the operation reached the service, or no more of it did: the hold ended.
 
 Implements:
 
@@ -1195,6 +1201,7 @@ impl Debug for ChannelCallError
 impl Display for ChannelCallError
 impl Error for ChannelCallError
 impl From<ChannelFault> for ChannelCallError
+impl From<NotSent> for ChannelCallError
 impl From<StoreError> for ChannelCallError
 ```
 
@@ -1350,13 +1357,13 @@ Stable account identity declared by a mapper.
 - `account` — A nonempty, opaque account ID within that protocol; colons are allowed.
 - `facts` — Protocol facts needed by subsequent mapper calls.
 
-### `ChannelIdentity::key`
+### `ChannelIdentity::channel_account`
 
 ```rust
-pub fn key(&self) -> String
+pub fn channel_account(&self) -> ChannelAccount
 ```
 
-The connection-state key, `<protocol>:<account>`.
+The account, as its state and its hold go by it.
 
 Implements:
 
@@ -2185,19 +2192,19 @@ impl Copy for ConfigTable
 
 ```rust
 pub struct ConnectionWrite {
-    pub key: String,
+    pub account: ChannelAccount,
+    pub held: Epoch,
     pub state: serde_json::Value,
-    pub update: Option<String>,
-    pub settlement: Option<DeliverySettlement>,
+    pub handled: Option<Handled>,
 }
 ```
 
-State returned to the connection owner for atomic acceptance.
+What the connection of a channel account commits, with the input it brings, if any.
 
-- `key` — The connection-state key, `<protocol>:<account>`.
-- `state` — Complete state snapshot owned by this connection.
-- `update` — Protocol update accepted with this state, absent for outbound or cursor-only progress.
-- `settlement` — Final settlement of a Log-derived delivery, if any.
+- `account` — The account the connection is for.
+- `held` — The hold of the account in which this node has the connection.
+- `state` — The complete state it has from then on.
+- `handled` — What it is done with from then on; none when only its state changes.
 
 Implements:
 
@@ -2517,7 +2524,7 @@ impl Serialize for ControlPlane
 
 ```rust
 pub struct ConversationRoot {
-    pub connection: String,
+    pub account: ChannelAccount,
     pub conversation: String,
     pub replaces: Option<SessionId>,
     pub name: SessionName,
@@ -2527,7 +2534,7 @@ pub struct ConversationRoot {
 
 A channel conversation that needs a root of its own.
 
-- `connection` — The key of the connection the conversation is on.
+- `account` — The channel account the conversation is with.
 - `conversation` — The conversation's ID in the protocol.
 - `replaces` — The Session the conversation went to before, if it had one.
 - `name` — The name the root gets, or a number after it when another root holds it.
@@ -2620,28 +2627,6 @@ Implements:
 
 ```rust
 impl Clone for DelegableProfile
-```
-
-## struct `DeliveryStatus`
-
-`src/kernel.rs`
-
-```rust
-pub struct DeliveryStatus {
-    pub settlement: DeliverySettlement,
-    pub session: SessionRef,
-}
-```
-
-A delivery failure with the Session name resolved before presentation.
-
-- `settlement` — Original delivery and settlement facts.
-- `session` — The Session that produced the delivery.
-
-Implements:
-
-```rust
-impl Serialize for DeliveryStatus
 ```
 
 ## enum `Difference`
@@ -3328,6 +3313,44 @@ impl Debug for Halted
 impl Serialize for Halted
 ```
 
+## enum `Handled`
+
+`src/ports/store/inbox.rs`
+
+```rust
+pub enum Handled {
+    Update(String),
+    Delivery(DeliverySettlement),
+    Session {
+        id: SessionId,
+        end: LogPos,
+    },
+}
+```
+
+What a connection is done with once and for all, which its later commits do not change.
+
+What it is still busy with is in its state.
+
+- `Update` — The update of the service with this key, which it accepted.
+- `Delivery` — A delivery, with its final outcome.
+- `Session` — A Session through the end of its Log: nothing of it is left to deliver or to show.
+
+  A takeover may leave that end out. The Session goes on then, and its Log ends elsewhere, if
+  it ends again.
+  - `id` — The Session.
+  - `end` — Where the entry stands that ended its Log.
+
+Implements:
+
+```rust
+impl Clone for Handled
+impl Debug for Handled
+impl<'de> Deserialize<'de> for Handled
+impl PartialEq for Handled
+impl Serialize for Handled
+```
+
 ## struct `HeaderPlacement`
 
 `src/ports/runtime.rs`
@@ -3893,6 +3916,19 @@ this node when it is a root's name that no root holds.
 
 One that exists is only read: the control plane is needed to create a root, not to open it.
 
+### `Kernel::find_conversation_root`
+
+`src/kernel/lifecycle.rs`
+
+```rust
+pub async fn find_conversation_root(&self, account: &ChannelAccount, conversation: &str, replaces: Option<SessionId>) -> Result<Option<SessionRecord>, KernelError>
+```
+
+The unarchived root that a channel conversation has already, which
+`Self::conversation_root` would give it; none when that would create one.
+
+`replaces` is the Session the conversation went to before, if it had one.
+
 ### `Kernel::conversation_root`
 
 `src/kernel/lifecycle.rs`
@@ -4055,32 +4091,6 @@ pub async fn start(deps: KernelDeps) -> Result<Self, KernelError>
 Bind capabilities, and start the actor of every Session that needs one here: this node holds
 it, and its Log has not ended.
 
-### `Kernel::connection_update_seen`
-
-```rust
-pub async fn connection_update_seen(&self, key: &str, update: &str) -> Result<bool, KernelError>
-```
-
-Check protocol update acceptance before preparing its content or routes.
-
-### `Kernel::connection`
-
-```rust
-pub async fn connection(&self, key: &str) -> Result<Option<serde_json::Value>, KernelError>
-```
-
-Read a connection's last accepted state.
-
-### `Kernel::delivery_failures`
-
-```rust
-pub async fn delivery_failures(&self, key: &str) -> Result<Vec<DeliveryStatus>, KernelError>
-```
-
-Read recent final failures, retaining their original Session and Log references.
-
-Those of a Session this node has no more are left out: nothing can be done about them.
-
 ### `Kernel::reply_destination`
 
 ```rust
@@ -4096,20 +4106,14 @@ that chose it may have been left out.
 ### `Kernel::consumed_message`
 
 ```rust
-pub async fn consumed_message(&self, protocol: &str, account: &str, conversation: &str, message: &str) -> Result<Option<ConsumedMessage>, KernelError>
+pub async fn consumed_message(&self, account: &ChannelAccount, conversation: &str, message: &str) -> Result<Vec<ConsumedMessage>, KernelError>
 ```
 
-Find where a channel message with this protocol ID became a Session's input.
+Find where the message with this protocol ID, from this conversation of `account`, became a
+Session's input.
 
-Commands recorded as inputs, such as backtracks, never match.
-
-### `Kernel::delivered_message`
-
-```rust
-pub async fn delivered_message(&self, key: &str, target: &str, message: &str) -> Result<Option<Delivery>, KernelError>
-```
-
-Find the connection's delivery to `target` that sent the protocol message `message`.
+It is one place, unless nodes that were apart each gave the message to a Session. Commands
+recorded as inputs, such as backtracks, never match.
 
 ### `Kernel::subscribe`
 
@@ -5110,6 +5114,29 @@ impl Debug for NotFullNode
 impl Eq for NotFullNode
 impl PartialEq for NotFullNode
 impl Serialize for NotFullNode
+```
+
+## struct `NotSent`
+
+`src/ports/channel.rs`
+
+```rust
+pub struct NotSent;
+```
+
+A request that was not sent, for this node may not speak for the account any more.
+
+Implements:
+
+```rust
+impl Clone for NotSent
+impl Copy for NotSent
+impl Debug for NotSent
+impl Display for NotSent
+impl Eq for NotSent
+impl Error for NotSent
+impl From<NotSent> for ChannelCallError
+impl PartialEq for NotSent
 ```
 
 ## enum `NotTaken`
@@ -7630,6 +7657,10 @@ pub enum StoreError {
         epoch: Epoch,
     },
     OutOfContact,
+    AccountNotHeld {
+        account: ChannelAccount,
+        epoch: Epoch,
+    },
     OutOfOrder {
         session: SessionId,
         expected: LogPos,
@@ -7666,6 +7697,10 @@ A failed local storage operation or commit precondition of this node's store.
 
   Nothing was written. Once contact is back, and no other node has the tree, the same write
   goes through.
+- `AccountNotHeld` — This node does not hold the channel account in that hold: another node took it over, or this
+  one let go of it. Nothing was written.
+  - `account` — The account written to.
+  - `epoch` — The hold the writer took the account to be in.
 - `OutOfOrder` — The append would leave a gap or overwrite a fact.
   - `session` — Session being committed.
   - `expected` — Required next Log position.
@@ -8268,13 +8303,15 @@ pub trait Channel: Send + Sync
 
 Opens accounts through one loaded, pure protocol mapper.
 
-### `Channel::open`
+### `Channel::identify`
 
 ```rust
-async fn open(&self, settings: &ChannelSettings, code: CodeRef, store: Arc<dyn Store>) -> Result<Arc<dyn ChannelAdapter>, ChannelCallError>
+async fn identify(&self, settings: &ChannelSettings, code: CodeRef, store: Arc<dyn Store>) -> Result<Arc<dyn IdentifiedChannel>, ChannelCallError>
 ```
 
-Bind transport settings and identify the account, recording this mapper code for all calls.
+Ask the service which account `settings` reach, recording this mapper code for all calls.
+
+Any node may ask, whether it holds the account or not, and learns that it can serve it.
 
 ## trait `ChannelAdapter`
 
@@ -8284,15 +8321,7 @@ Bind transport settings and identify the account, recording this mapper code for
 pub trait ChannelAdapter: Send + Sync
 ```
 
-One identified account, using the same mapper code until it is stopped.
-
-### `ChannelAdapter::identity`
-
-```rust
-fn identity(&self) -> ChannelIdentity
-```
-
-The stable account reached by this connection.
+The connection of one account in one hold, using the same mapper code until it is stopped.
 
 ### `ChannelAdapter::pacing`
 
@@ -8403,6 +8432,37 @@ async fn close_conversation(&self, target: &str) -> Result<(), ChannelCallError>
 
 Put away a conversation opened for a child Session once that Session is archived.
 
+## trait `ChannelHold`
+
+`src/ports/channel.rs`
+
+```rust
+pub trait ChannelHold: Send + Sync
+```
+
+This node's hold of a channel account, by which it speaks to the service for the account.
+
+Only the node that has one does, and only while it is in contact with the rest of its Space.
+
+### `ChannelHold::may_send`
+
+```rust
+async fn may_send(&self) -> Result<(), NotSent>
+```
+
+Wait until this node may send the service a request.
+
+It may at once unless it has been out of contact for too long; then it waits until contact
+is back. Fails when the hold ends meanwhile, or the connection is to stop.
+
+### `ChannelHold::suspended`
+
+```rust
+async fn suspended(&self) -> ()
+```
+
+Resolve once this node may send nothing for now, so nothing should stay open to the service.
+
 ## trait `Clock`
 
 `src/ports/clock.rs`
@@ -8494,6 +8554,32 @@ async fn embed(&self, settings: &ProviderSettings, inputs: Vec<String>) -> Resul
 
 Embed texts in input order; credentials are never persisted with settings.
 Return one nonempty, finite vector per input, all with the same width.
+
+## trait `IdentifiedChannel`
+
+`src/ports/channel.rs`
+
+```rust
+pub trait IdentifiedChannel: Send + Sync
+```
+
+An account the service answered for, over which nothing is sent yet.
+
+### `IdentifiedChannel::identity`
+
+```rust
+fn identity(&self) -> ChannelIdentity
+```
+
+The account.
+
+### `IdentifiedChannel::connect`
+
+```rust
+fn connect(&self, hold: Arc<dyn ChannelHold>) -> Arc<dyn ChannelAdapter>
+```
+
+The account's connection in `hold`, by which every request of it goes.
 
 ## trait `Lifecycle`
 
@@ -8844,6 +8930,15 @@ default working directory, and has its row when this returns.
 `command` identifies the request. Sent again, it changes nothing and reads the root the
 first decision gave. That root may be one another node holds, or archived by now.
 
+### `Store::given_root`
+
+```rust
+async fn given_root(&self, command: CommandId) -> Result<Option<SessionId>, StoreError>
+```
+
+The root that the request `command` to create one was given; none when no such request was
+decided, as far as this node knows.
+
 ### `Store::default_working_dir`
 
 ```rust
@@ -9032,10 +9127,11 @@ Restore a recorded request plan and verify its complete content address.
 ### `Store::consumed_message`
 
 ```rust
-async fn consumed_message(&self, protocol: &str, account: &str, conversation: &str, message: &str) -> Result<Option<ConsumedMessage>, StoreError>
+async fn consumed_message(&self, account: &ChannelAccount, conversation: &str, message: &str) -> Result<Vec<ConsumedMessage>, StoreError>
 ```
 
-Find where a channel message with this protocol ID was consumed.
+Find where the message with this protocol ID, from this conversation of `account`, was
+consumed, in each Session that was given it.
 
 Commands recorded as inputs, such as backtracks, never match.
 
@@ -9045,8 +9141,8 @@ Commands recorded as inputs, such as backtracks, never match.
 async fn accept(&self, events: &[Event], connection: Option<&ConnectionWrite>) -> Result<Vec<Accepted>, StoreError>
 ```
 
-Atomically accept Events with a connection's state, and with it the protocol update and a
-delivery outcome, if any.
+Atomically accept Events with a connection's state, and with what the connection is done
+with, if anything.
 
 A halt given to the Session at the top of a subtree goes to every Session under it in the
 same transaction on the node that holds the tree, so the subtree stops as one.
@@ -9056,40 +9152,8 @@ once this node's copy shows it consumed; one that node refuses leaves too.
 
 Returns how each Event was accepted, in input order. One that is refused is not written, and
 everything else commits all the same. Accepting an update key twice is an error: the
-connection checks it before preparing.
-
-### `Store::connection_update_seen`
-
-```rust
-async fn connection_update_seen(&self, key: &str, update: &str) -> Result<bool, StoreError>
-```
-
-Check durable update acceptance before preparing attachments or creating Sessions.
-
-### `Store::connection`
-
-```rust
-async fn connection(&self, key: &str) -> Result<Option<serde_json::Value>, StoreError>
-```
-
-Read the state owned by one channel connection.
-
-### `Store::delivery_failures`
-
-```rust
-async fn delivery_failures(&self, key: &str) -> Result<Vec<DeliverySettlement>, StoreError>
-```
-
-Read recent failed or uncertain deliveries in reverse commit order.
-
-### `Store::delivered_message`
-
-```rust
-async fn delivered_message(&self, key: &str, target: &str, message: &str) -> Result<Option<Delivery>, StoreError>
-```
-
-Find the connection's delivery to `target` whose confirmed parts include the protocol
-message `message`, if the Log still has the entry it delivered.
+connection checks it before preparing. Fails with `StoreError::AccountNotHeld` when this
+node does not hold the channel account in the hold that the connection names.
 
 ### `Store::pending`
 
@@ -9521,6 +9585,17 @@ pub const CHANNEL_MAX_BACKOFF: std::time::Duration = _;
 
 The longest wait between attempts of a channel operation, and how long a socket must stay open
 before its reconnect skips the wait.
+
+## const `CHANNEL_UNANSWERED_MAX`
+
+`src/limits.rs`
+
+```rust
+pub const CHANNEL_UNANSWERED_MAX: std::time::Duration = _;
+```
+
+How long reading from a channel's service may go on failing, attempt after attempt, before this
+node counts as one that cannot serve the account.
 
 ## const `ENDPOINT_TABLE`
 

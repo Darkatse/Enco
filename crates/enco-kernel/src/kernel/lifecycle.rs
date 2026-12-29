@@ -21,8 +21,8 @@ pub struct Halted {
 /// A channel conversation that needs a root of its own.
 #[derive(Debug, Clone)]
 pub struct ConversationRoot {
-    /// The key of the connection the conversation is on.
-    pub connection: String,
+    /// The channel account the conversation is with.
+    pub account: ChannelAccount,
     /// The conversation's ID in the protocol.
     pub conversation: String,
     /// The Session the conversation went to before, if it had one.
@@ -57,7 +57,7 @@ impl RootRequest {
                 IfTaken::Reuse,
             ),
             Self::Conversation(root) => (
-                CommandId::conversation_root(&root.connection, &root.conversation, root.replaces),
+                CommandId::conversation_root(&root.account, &root.conversation, root.replaces),
                 root.name.clone(),
                 root.profile.clone(),
                 IfTaken::Suffix,
@@ -209,6 +209,30 @@ impl Kernel {
                 Err(SessionLookupError::ChildNotFound(name).into())
             }
             found => found,
+        }
+    }
+
+    /// The unarchived root that a channel conversation has already, which
+    /// [`Self::conversation_root`] would give it; none when that would create one.
+    ///
+    /// `replaces` is the Session the conversation went to before, if it had one.
+    pub async fn find_conversation_root(
+        &self,
+        account: &ChannelAccount,
+        conversation: &str,
+        mut replaces: Option<SessionId>,
+    ) -> Result<Option<SessionRecord>, KernelError> {
+        loop {
+            let request = CommandId::conversation_root(account, conversation, replaces);
+            let Some(given) = self.deps.store.given_root(request).await? else {
+                return Ok(None);
+            };
+            match self.find_unarchived(&given.into()).await {
+                Err(KernelError::Lookup(SessionLookupError::Archived(_))) => {
+                    replaces = Some(given);
+                }
+                found => return found.map(Some),
+            }
         }
     }
 

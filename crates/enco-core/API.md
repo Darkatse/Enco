@@ -19,16 +19,18 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - enum `AttemptPurpose` — Whether the model is replying or summarizing prior rounds.
 - enum `AttemptResult` — The durable settlement of a provider attempt.
 - struct `BaseUrl` — The address of a service: an HTTP(S) origin with an optional base path, which request paths are joined to.
-- struct `Binding` — Who executes a root with every Session under it: the node that holds the tree, and which of the tree's holds this is.
+- struct `Binding` — Who holds a tree or a channel account: the node that alone commits to it, and which hold of it this is.
 - struct `Boundary` — A Log entry at which a Session hands content to its reply destination, or would if it had any.
 - enum `CallAction` — What a call did besides giving a result, committed with its settlement.
 - struct `CallId` — Host-assigned identity of one proposed tool invocation.
+- struct `ChannelAccount` — An account of a messaging service, such as a bot: `<protocol>:<account>`.
 - struct `ChildState` — Child facts computed from committed history followed by accepted, unconsumed inputs.
 - struct `ChildStateFold` — Folds a child's history, newest first, into its `ChildState`.
 - enum `CodeChoice` — The code a registration chooses for a plugin.
 - struct `CodeRef` — A plugin's code, named across plugins: the exact code an invocation used or a plugin runs.
 - struct `CommandId` — Identity of one command to the control plane; every node finds its decision by it.
 - enum `CommandOn` — What a command acts on, which decides when it takes effect.
+- struct `CommitPos` — Where a commit stands among those to its tree or its channel account: they are numbered from one on, without a gap and on through every hold.
 - struct `Configuration` — The content of one configuration file, `config.toml` or a node's `node/config.toml`.
 - enum `ContactChange` — What became of a node's contact with the rest of the Space.
 - struct `ContactNotice` — What a root is told of a node's contact with the rest of the Space.
@@ -48,7 +50,7 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `EndpointId` — The key the other members address a member's end of a connection by, as text.
 - struct `Entry` — One immutable fact at a structurally ordered position.
 - enum `EntryBody` — Facts accepted by the Session owner.
-- struct `Epoch` — Which hold of a tree: its first is one, and each change of its holder begins the next.
+- struct `Epoch` — Which hold of a tree or a channel account: its first is one, and the next begins each time a node comes to hold it.
 - struct `Event` — A deduplicated input delivered through the Inbox.
 - enum `EventBody` — Input to a Session, consumed in Inbox order.
 - struct `EventId` — Input identity used for delivery deduplication.
@@ -186,7 +188,6 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `ToolSpec` — A model-facing tool contract; its name is unique within a Round snapshot.
 - enum `TreeChange` — What one commit did to its tree.
 - struct `TreeCommit` — One commit to a tree: a root with every Session under it.
-- struct `TreePos` — Where a commit stands among those of its tree: they are numbered from one on, without a gap and on through every hold.
 - struct `UnsettledRoam` — A roam that a root is to carry out, or is in the middle of.
 - struct `Unviewable` — Part of a message's content kept only as a description, such as a location or an attachment that could not be fetched.
 - enum `UnviewableReason` — Why part of a message is kept only as a description.
@@ -729,20 +730,20 @@ impl TryFrom<String> for BaseUrl
 
 ## struct `Binding`
 
-`src/session.rs`
+`src/hold.rs`
 
 ```rust
 pub struct Binding {
     pub node: crate::NodeId,
-    pub epoch: crate::Epoch,
+    pub epoch: Epoch,
 }
 ```
 
-Who executes a root with every Session under it: the node that holds the tree, and which of the
-tree's holds this is.
+Who holds a tree or a channel account: the node that alone commits to it, and which hold of it
+this is.
 
-- `node` — The node that holds the tree: it alone appends to the Logs of its Sessions.
-- `epoch` — Which hold of the tree this is, which every Log position the node appends carries.
+- `node` — The node that holds it.
+- `epoch` — Which hold this is, which the position of every commit made in it carries.
 
 ### `Binding::first`
 
@@ -750,8 +751,7 @@ tree's holds this is.
 pub fn first(node: NodeId) -> Self
 ```
 
-The Binding a root starts with: held by `node`, which it was created to run on, at epoch
-one.
+The first hold, by `node`.
 
 ### `Binding::next`
 
@@ -759,7 +759,7 @@ one.
 pub fn next(self, node: NodeId) -> Self
 ```
 
-The Binding that follows this one: held by `node`.
+The hold that follows this one, by `node`.
 
 Implements:
 
@@ -865,6 +865,51 @@ impl Ord for CallId
 impl PartialEq for CallId
 impl PartialOrd for CallId
 impl Serialize for CallId
+```
+
+## struct `ChannelAccount`
+
+`src/channel_account.rs`
+
+```rust
+pub struct ChannelAccount(/* private field */);
+```
+
+An account of a messaging service, such as a bot: `<protocol>:<account>`.
+
+Its state, who holds it and the identities of what it brings go by this, and not by the name
+that configuration gives it: another name or token leaves them as they are, and another account
+has its own.
+
+### `ChannelAccount::new`
+
+```rust
+pub fn new(protocol: &str, account: &str) -> Self
+```
+
+The account that is `account` to `protocol`, whose name has no colon.
+
+### `ChannelAccount::as_str`
+
+```rust
+pub fn as_str(&self) -> &str
+```
+
+The account as text, which names it wherever it is stored.
+
+Implements:
+
+```rust
+impl Clone for ChannelAccount
+impl Debug for ChannelAccount
+impl<'de> Deserialize<'de> for ChannelAccount
+impl Display for ChannelAccount
+impl Eq for ChannelAccount
+impl Hash for ChannelAccount
+impl Ord for ChannelAccount
+impl PartialEq for ChannelAccount
+impl PartialOrd for ChannelAccount
+impl Serialize for ChannelAccount
 ```
 
 ## struct `ChildState`
@@ -1053,14 +1098,14 @@ repeats one command, and the Space is founded once.
 ### `CommandId::conversation_root`
 
 ```rust
-pub fn conversation_root(connection: &str, conversation: &str, replaces: Option<SessionId>) -> Self
+pub fn conversation_root(account: &ChannelAccount, conversation: &str, replaces: Option<SessionId>) -> Self
 ```
 
 The identity of the command that creates the root a channel conversation starts.
 
-`connection` is the connection's key and `replaces` the Session the conversation went to
-before, if it had one. A connection that crashed after the command was decided derives
-the same identity from the same conversation, and so finds the root it was given.
+The conversation is one on `account`, and `replaces` is the Session it went to before, if it
+had one. A connection that crashed after the command was decided derives the same identity
+from the same conversation, and so finds the root it was given.
 
 ### `CommandId::tool_call`
 
@@ -1115,6 +1160,55 @@ impl Copy for CommandOn
 impl Debug for CommandOn
 impl Eq for CommandOn
 impl PartialEq for CommandOn
+```
+
+## struct `CommitPos`
+
+`src/hold.rs`
+
+```rust
+pub struct CommitPos {
+    pub epoch: Epoch,
+    pub number: u64,
+}
+```
+
+Where a commit stands among those to its tree or its channel account: they are numbered from one
+on, without a gap and on through every hold.
+
+- `epoch` — The hold in which the commit was made.
+- `number` — The commit's number.
+
+### `CommitPos::after`
+
+```rust
+pub fn after(last: Option<Self>, epoch: Epoch) -> Self
+```
+
+Where the commit after the one at `last` stands, or the first one, when it is made in the
+hold `epoch`.
+
+### `CommitPos::before`
+
+```rust
+pub fn before(self) -> Self
+```
+
+As far as the commit right before this one may stand; that one may be of an earlier hold.
+
+Implements:
+
+```rust
+impl Clone for CommitPos
+impl Copy for CommitPos
+impl Debug for CommitPos
+impl<'de> Deserialize<'de> for CommitPos
+impl Eq for CommitPos
+impl Hash for CommitPos
+impl Ord for CommitPos
+impl PartialEq for CommitPos
+impl PartialOrd for CommitPos
+impl Serialize for CommitPos
 ```
 
 ## struct `Configuration`
@@ -1302,7 +1396,7 @@ pub struct Creation {
     pub name: crate::SessionName,
     pub parent: Option<SessionRef>,
     pub created_at: crate::DateTime<crate::Utc>,
-    pub binding: Binding,
+    pub binding: crate::Binding,
     pub profile: crate::ProfileName,
     pub working_dir: crate::WorkingDir,
 }
@@ -1992,13 +2086,14 @@ impl Serialize for EntryBody
 
 ## struct `Epoch`
 
-`src/ids.rs`
+`src/hold.rs`
 
 ```rust
 pub struct Epoch(pub u64);
 ```
 
-Which hold of a tree: its first is one, and each change of its holder begins the next.
+Which hold of a tree or a channel account: its first is one, and the next begins each time a
+node comes to hold it.
 
 Implements:
 
@@ -2339,7 +2434,7 @@ pub fn archive_halt(top: SessionId) -> Self
 
 The identity of the halt that the archive of `top` brings `top`.
 
-A Session is archived once, so `top` names one halt.
+A Log ends with that halt, so it has one at most, and `top` names it.
 
 ### `EventId::halt_at`
 
@@ -2352,6 +2447,17 @@ The identity that `halt`, which halts the subtree under `top`, has at `session`:
 
 Whoever gives a Session of the subtree the halt derives the same identity, so the Inbox
 accepts it once however often it is given.
+
+### `EventId::of_channel_update`
+
+```rust
+pub fn of_channel_update(account: &ChannelAccount, update: &str) -> Self
+```
+
+The identity of the input that `update`, by its key, of the service brought through
+`account`: one update brings at most one.
+
+Whichever node reads the update, and however often, a Session takes what it brought once.
 
 ### `EventId::of_absence`
 
@@ -3874,7 +3980,7 @@ impl Error for InvalidWorkingDir
 
 ```rust
 pub struct LogPos {
-    pub epoch: Epoch,
+    pub epoch: crate::Epoch,
     pub seq: Seq,
 }
 ```
@@ -6762,7 +6868,7 @@ pub struct SessionRecord {
     pub created_in: crate::Epoch,
     pub archived_at: Option<crate::DateTime<crate::Utc>>,
     pub log_ended: bool,
-    pub binding: Binding,
+    pub binding: crate::Binding,
     pub profile: crate::ProfileName,
     pub working_dir: crate::WorkingDir,
 }
@@ -7292,7 +7398,7 @@ impl Serialize for TreeChange
 
 ```rust
 pub struct TreeCommit {
-    pub pos: TreePos,
+    pub pos: crate::CommitPos,
     pub change: TreeChange,
 }
 ```
@@ -7313,38 +7419,6 @@ impl Debug for TreeCommit
 impl<'de> Deserialize<'de> for TreeCommit
 impl PartialEq for TreeCommit
 impl Serialize for TreeCommit
-```
-
-## struct `TreePos`
-
-`src/tree_commit.rs`
-
-```rust
-pub struct TreePos {
-    pub epoch: crate::Epoch,
-    pub number: u64,
-}
-```
-
-Where a commit stands among those of its tree: they are numbered from one on, without a gap and
-on through every hold.
-
-- `epoch` — The hold of the tree in which the commit was made.
-- `number` — The commit's number.
-
-Implements:
-
-```rust
-impl Clone for TreePos
-impl Copy for TreePos
-impl Debug for TreePos
-impl<'de> Deserialize<'de> for TreePos
-impl Eq for TreePos
-impl Hash for TreePos
-impl Ord for TreePos
-impl PartialEq for TreePos
-impl PartialOrd for TreePos
-impl Serialize for TreePos
 ```
 
 ## struct `UnsettledRoam`

@@ -22,7 +22,7 @@ fn root_record(session: u32, name: &str, node: u32, archived: Option<i64>) -> Ro
 
 fn control(roots: impl IntoIterator<Item = RootRecord>) -> Control {
     let members = [voting(founder()), following(member(ELSEWHERE, "vps"))];
-    let writes = Control::founded_writes(SPACE_VERSION, members, roots, [], [], []);
+    let writes = Control::founded_writes(SPACE_VERSION, members, roots, [], [], [], []);
     Control::from_writes(writes).unwrap()
 }
 
@@ -228,7 +228,7 @@ fn a_witness_gets_no_rows() {
     const WITNESS: u32 = 102;
     let members = [voting(founder()), following(witness(WITNESS, "witness"))];
     let roots = [root_record(10, "main", HERE, None)];
-    let writes = Control::founded_writes(SPACE_VERSION, members, roots, [], [], []);
+    let writes = Control::founded_writes(SPACE_VERSION, members, roots, [], [], [], []);
     let control = Control::from_writes(writes).unwrap();
     let empty = node_sessions([]);
     assert_eq!(violations(&control, id(WITNESS), &empty), []);

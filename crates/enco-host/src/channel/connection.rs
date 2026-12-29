@@ -13,7 +13,7 @@ mod view_results;
 
 use super::{projection, transport, *};
 use enco_kernel::{
-    ConnectionWrite, Elsewhere, Halted, Place, SessionChange, SessionStatus, StoreError,
+    ConnectionWrite, Elsewhere, Halted, Handled, Place, SessionChange, SessionStatus, StoreError,
 };
 use std::collections::BTreeSet;
 use tokio::{
@@ -23,9 +23,13 @@ use tokio::{
 
 struct Connection {
     kernel: Arc<Kernel>,
+    store: Arc<FullNodeStore>,
     adapter: Arc<dyn Adapter>,
     pacing: Arc<transport::PacingGate>,
     identity: Identity,
+    account: ChannelAccount,
+    /// The hold of the account in which this node has the connection.
+    held: Epoch,
     settings: ConnectionSettings,
     code: CodeRef,
     state: State,
@@ -33,6 +37,8 @@ struct Connection {
     clock: Arc<dyn Clock>,
     node_overview: crate::status::NodeOverview,
     stop: CancellationToken,
+    /// Cancelled once the connection is to stop after the delivery it is sending.
+    finish: CancellationToken,
     /// The tasks that receive from the protocol and prepare what arrives.
     receivers: JoinSet<Result<(), ChannelError>>,
     /// The Sessions whose Log may hold something to deliver.
@@ -41,30 +47,11 @@ struct Connection {
     // interface responses, not Log-derived deliveries.
     receipts: Vec<Receipt>,
     in_flight: Option<InFlight>,
-    replies: JoinSet<Result<(), ChannelError>>,
+    /// The tasks that answer what was read: with receipts, and by letting the service let go of it.
+    responses: JoinSet<Result<(), ChannelError>>,
     observations: BTreeMap<SessionId, observation::Observation>,
     activities: JoinSet<activity::Completed>,
     views: activity::Views,
-}
-
-impl State {
-    /// Whether replies and views may still go to `conversation`, that is whether it has a route.
-    ///
-    /// Every conversation that gave input has one; `/session` moves it to another Session. A
-    /// conversation loses it only when the protocol says it is gone (`forget`), or when the
-    /// conversation opened for an archived child is put away.
-    fn reachable(&self, conversation: &str) -> bool {
-        self.chats.contains_key(conversation)
-    }
-
-    /// Forget a conversation the protocol says no longer exists: its route, its cards, and what
-    /// was kept for it as a group.
-    fn forget(&mut self, conversation: &str) {
-        self.chats.remove(conversation);
-        self.activity.retain(|_, card| card.target != conversation);
-        self.everyone.remove(conversation);
-        self.context.remove(conversation);
-    }
 }
 
 /// What the connection says back about an accepted message.
@@ -80,7 +67,7 @@ enum Receipt {
 
 struct InFlight {
     delivery: Delivery,
-    task: JoinHandle<Result<transport::Sent, ChannelError>>,
+    task: JoinHandle<Result<Option<transport::Sent>, ChannelError>>,
 }
 
 /// Operational failure is observable state; only cleanup failures are returned by shutdown.
@@ -91,28 +78,36 @@ pub(super) struct Exit {
 
 /// Inputs fixed for the lifetime of this connection's actor.
 pub(super) struct Start {
-    pub kernel: Arc<Kernel>,
-    pub adapter: Arc<dyn Adapter>,
+    pub deps: ChannelDeps,
+    pub identified: Arc<dyn IdentifiedChannel>,
+    pub held: HeldAccount,
     pub settings: ConnectionSettings,
     pub code: CodeRef,
-    pub clock: Arc<dyn Clock>,
     pub stop: CancellationToken,
+    pub finish: CancellationToken,
     pub menu_failure: Arc<Mutex<Option<String>>>,
-    pub node_overview: crate::status::NodeOverview,
 }
 
 pub(super) async fn run(start: Start) -> Exit {
     let Start {
-        kernel,
-        adapter,
+        deps:
+            ChannelDeps {
+                kernel,
+                store,
+                clock,
+                node_overview,
+            },
+        identified,
+        held,
         settings,
         code,
-        clock,
         stop,
+        finish,
         menu_failure,
-        node_overview,
     } = start;
-    let mut state = match restore(&kernel, adapter.as_ref()).await {
+    let identity = identified.identity();
+    let (account, epoch) = (held.account().clone(), held.epoch());
+    let mut state = match State::of(&store, &account).await {
         Ok(state) => state,
         Err(error) => {
             return Exit {
@@ -126,10 +121,14 @@ pub(super) async fn run(start: Start) -> Exit {
         messages.drain(..excess);
     }
     state.context.retain(|_, messages| !messages.is_empty());
+    let adapter = identified.connect(held.for_connection(stop.clone()));
     let mut connection = Connection {
-        identity: adapter.identity(),
+        identity,
+        account,
+        held: epoch,
         pacing: Arc::new(transport::PacingGate::new(adapter.pacing())),
         kernel,
+        store,
         adapter,
         settings,
         code,
@@ -137,12 +136,13 @@ pub(super) async fn run(start: Start) -> Exit {
         state,
         clock,
         node_overview,
-        stop: stop.child_token(),
+        stop,
+        finish,
         receivers: JoinSet::new(),
         dirty: BTreeSet::new(),
         receipts: Vec::new(),
         in_flight: None,
-        replies: JoinSet::new(),
+        responses: JoinSet::new(),
         observations: BTreeMap::new(),
         activities: JoinSet::new(),
         views: activity::Views::default(),
@@ -152,34 +152,18 @@ pub(super) async fn run(start: Start) -> Exit {
     connection.quiesce(result).await
 }
 
-/// The committed state, or a fresh one for a connection seen for the first time.
-async fn restore(kernel: &Kernel, adapter: &dyn Adapter) -> Result<State, ChannelError> {
-    Ok(match kernel.connection(&adapter.identity().key()).await? {
-        Some(state) => serde_json::from_value(state)?,
-        None => State {
-            protocol: None,
-            chats: BTreeMap::new(),
-            context: BTreeMap::new(),
-            everyone: BTreeSet::new(),
-            outbound: BTreeMap::new(),
-            sending: None,
-            activity: BTreeMap::new(),
-            children: BTreeMap::new(),
-        },
-    })
-}
-
 impl Connection {
-    /// Run the connection until stopped, handling input, sends and what Sessions commit in order.
+    /// Run the connection until it is to stop, or to finish, handling input, sends and what
+    /// Sessions commit in order.
     ///
-    /// First settle a delivery the last process left in flight and read the Logs of the Sessions
-    /// this connection delivers for.
+    /// First settle a delivery that the hold before this one left in flight, and read the Logs of
+    /// the Sessions this connection delivers for.
     async fn serve(&mut self) -> Result<(), ChannelError> {
         self.recover_delivery().await?;
         self.register_commands().await;
         // Listened to before the Logs are read, so nothing committed after that goes unheard.
         let mut changes = self.kernel.log_changes();
-        self.observe_all().await?;
+        self.logs_changed(SessionChange::Any).await?;
         let mut incoming = self.start_receiving();
         let mut ticks = tokio::time::interval(crate::limits::CHANNEL_ACTIVITY_INTERVAL);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -187,7 +171,9 @@ impl Connection {
             if self.stop.is_cancelled() {
                 return Ok(());
             }
-            self.next_delivery().await?;
+            if !self.finish.is_cancelled() {
+                self.next_delivery().await?;
+            }
             self.retire().await?;
             self.refresh_activity(false).await?;
             tokio::select! {
@@ -202,6 +188,7 @@ impl Connection {
                     let flight = self.in_flight.take().ok_or_else(|| ChannelError::Task("send completed without an in-flight operation".into()))?;
                     if let Some(error) = self.sent(flight, result).await? { return Err(ChannelCallError::from(error).into()); }
                 },
+                () = self.finish.cancelled(), if self.in_flight.is_none() => return Ok(()),
                 Some(result) = self.receivers.join_next() => {
                     result.map_err(|error| ChannelError::Task(error.to_string()))??;
                     return Err(ChannelError::Task("channel receiver stopped unexpectedly".into()));
@@ -215,11 +202,11 @@ impl Connection {
                                 state.protocol = Some(protocol);
                                 self.commit(state, None).await?;
                             }
-                            if let Some(accepted) = accepted { let _ = accepted.send(()); }
+                            if let Some(accepted) = accepted { self.confirm_once_kept(accepted); }
                             self.answer(acknowledged);
                         }
                         transport::Change::Reset(failure) => {
-                            tracing::warn!(connection = %self.identity.key(), code = %failure.code, reason = %failure.message, "channel protocol state reset; reading from initial state");
+                            tracing::warn!(account = %self.account, code = %failure.code, reason = %failure.message, "channel protocol state reset; reading from initial state");
                             let mut state = self.state.clone();
                             state.protocol = None;
                             self.commit(state, None).await?;
@@ -238,15 +225,27 @@ impl Connection {
                         None => std::future::pending().await,
                     }
                 } => self.views.retry_at = None,
-                Some(result) = self.replies.join_next() => {
+                Some(result) = self.responses.join_next() => {
                     result.map_err(|error| ChannelError::Task(error.to_string()))??;
                 }
-                changed = changes.next_among(|session| self.state.outbound.contains_key(&session)) => match changed {
-                    SessionChange::One(session) => self.observe(session).await?,
-                    SessionChange::Any => self.observe_all().await?,
-                },
+                change = changes.next() => self.logs_changed(change).await?,
             }
         }
+    }
+
+    /// Let the reader go on, on which the service lets go of what was read before, once another
+    /// node has that as well or this one is sure to be in contact.
+    fn confirm_once_kept(&mut self, accepted: tokio::sync::oneshot::Sender<()>) {
+        let (store, account) = (self.store.clone(), self.account.clone());
+        let stop = self.stop.clone();
+        self.responses.spawn(async move {
+            let kept = store.until_kept(&account);
+            if let Some(kept) = stop.run_until_cancelled(kept).await {
+                kept?;
+                let _ = accepted.send(());
+            }
+            Ok(())
+        });
     }
 
     fn start_receiving(&mut self) -> mpsc::Receiver<transport::Batch> {
@@ -277,7 +276,9 @@ impl Connection {
         });
         let preparation = transport::Reader {
             adapter: self.adapter.clone(),
+            identity: self.identity.clone(),
             kernel: self.kernel.clone(),
+            store: self.store.clone(),
             settings: self.settings.clone(),
             code: self.code,
             clock: self.clock.clone(),
@@ -310,13 +311,15 @@ impl Connection {
                 Err(error) => exit.shutdown = Err(error),
             }
         }
-        while let Some(result) = self.receivers.join_next().await {
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    exit.stopped.get_or_insert(error);
+        for tasks in [&mut self.receivers, &mut self.responses] {
+            while let Some(result) = tasks.join_next().await {
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        exit.stopped.get_or_insert(error);
+                    }
+                    Err(error) => exit.shutdown = Err(ChannelError::Task(error.to_string())),
                 }
-                Err(error) => exit.shutdown = Err(ChannelError::Task(error.to_string())),
             }
         }
         while let Some(result) = self.activities.join_next().await {
@@ -329,49 +332,34 @@ impl Connection {
                 Err(error) => exit.shutdown = Err(ChannelError::Task(error.to_string())),
             }
         }
-        while let Some(result) = self.replies.join_next().await {
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    exit.stopped.get_or_insert(error);
-                }
-                Err(error) => exit.shutdown = Err(ChannelError::Task(error.to_string())),
-            }
-        }
         exit
     }
 
-    /// Commit progress that accepts no protocol update: protocol state after a reset, cursors, or
-    /// a delivery's final outcome.
-    async fn commit(
-        &mut self,
-        state: State,
-        settlement: Option<DeliverySettlement>,
-    ) -> Result<(), ChannelError> {
-        self.write(state, None, None, settlement).await.map(drop)
+    /// Go on with `state`, done with what was `handled`, if anything was.
+    async fn commit(&mut self, state: State, handled: Option<Handled>) -> Result<(), ChannelError> {
+        self.write(state, handled, None).await.map(drop)
     }
 
-    /// Accept one protocol update that gives no Session anything, with the state it leads to.
+    /// Accept one protocol update that gives no Session anything now, with the state it leads to.
     async fn commit_update(&mut self, state: State, update: String) -> Result<(), ChannelError> {
-        self.write(state, Some(update), None, None).await.map(drop)
+        self.commit(state, Some(Handled::Update(update))).await
     }
 
     async fn write(
         &mut self,
         state: State,
-        update: Option<String>,
+        handled: Option<Handled>,
         event: Option<Event>,
-        settlement: Option<DeliverySettlement>,
     ) -> Result<Vec<Accepted>, ChannelError> {
         let accepted = self
             .kernel
             .accept(
                 event.as_slice(),
                 Some(&ConnectionWrite {
-                    key: self.identity.key(),
+                    account: self.account.clone(),
+                    held: self.held,
                     state: serde_json::to_value(&state)?,
-                    update,
-                    settlement,
+                    handled,
                 }),
             )
             .await?;
@@ -379,16 +367,22 @@ impl Connection {
         Ok(accepted)
     }
 
-    /// The unarchived Sessions, marking the one this conversation is routed to and naming the node
-    /// each is on that is not on this one.
-    async fn sessions(&self, conversation: &str) -> Result<String, ChannelError> {
-        let current = self.state.chats.get(conversation);
+    /// The unarchived Sessions, marking the one this conversation goes to and naming the node each
+    /// is on that is not on this one.
+    async fn sessions(
+        &self,
+        state: &State,
+        conversation: &str,
+        kind: &transport::ConversationKind,
+    ) -> Result<String, ChannelError> {
+        let routed = self.destination(state, conversation, kind).await?;
+        let current = routed.ok().and_then(|routed| routed.destination.session());
         let sessions = self.kernel.sessions().await?;
         let listed: Vec<_> = sessions
             .iter()
             .filter(|status| status.session.archived_at.is_none())
             .map(|SessionStatus { session, place, .. }| {
-                let mut line = if Some(&session.id) == current {
+                let mut line = if Some(session.id) == current {
                     format!("- **{}** (current)", session.name)
                 } else {
                     format!("- {}", session.name)

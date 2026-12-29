@@ -17,9 +17,9 @@ mod promises;
 
 use crate::support::*;
 use enco_core::{
-    ArrivalCause, CommandId, ContentHash, Entry, EntryBody, Epoch, Event, EventBody, EventId,
-    EventSource, ForkNotice, ForkRecord, Halt, HolderChangeCause, IfTaken, LogPos, NodeId, NodeRef,
-    RoamFailure, RoundId, RunId, Seq, SessionRef, TakeoverBy, TreePos, WorkingDir, unsettled_roam,
+    ArrivalCause, CommandId, CommitPos, ContentHash, Entry, EntryBody, Epoch, Event, EventBody,
+    EventId, EventSource, ForkNotice, ForkRecord, Halt, HolderChangeCause, IfTaken, LogPos, NodeId,
+    NodeRef, RoamFailure, RoundId, RunId, Seq, SessionRef, TakeoverBy, WorkingDir, unsettled_roam,
 };
 use enco_space::{
     ChangeHolderRejection, Command, CommandBody, Control, Decision, FollowStep, HolderChange,
@@ -85,13 +85,13 @@ struct World {
     /// The inputs that some node accepted from the owner.
     accepted: BTreeSet<Input>,
     /// Where the owner asked to go back to.
-    back_to: Option<TreePos>,
+    back_to: Option<CommitPos>,
     /// How many roams were started and takeovers asked for, each of which has its number.
     asked: [usize; 2],
     /// What each node told the tree of that it had done and a takeover had left out, by number.
-    forks: Vec<Vec<(TreePos, Commit)>>,
+    forks: Vec<Vec<(CommitPos, Commit)>>,
     /// Everything done in the tree that its Sessions are to know of.
-    done: BTreeSet<(TreePos, usize)>,
+    done: BTreeSet<(CommitPos, usize)>,
     crashes: usize,
 }
 
@@ -463,23 +463,23 @@ impl Node {
     }
 
     /// Where its commits to the tree stand, in order.
-    fn line(&self) -> impl DoubleEndedIterator<Item = (TreePos, Commit)> {
+    fn line(&self) -> impl DoubleEndedIterator<Item = (CommitPos, Commit)> {
         let numbered = self.tree.iter().enumerate();
         numbered.map(|(index, commit)| (pos(index, *commit), *commit))
     }
 
-    fn end(&self) -> Option<TreePos> {
+    fn end(&self) -> Option<CommitPos> {
         self.line().next_back().map(|(pos, _)| pos)
     }
 
     /// Whether it has the commit at `pos`; there is always one before the first.
-    fn goes_through(&self, pos: Option<TreePos>) -> bool {
+    fn goes_through(&self, pos: Option<CommitPos>) -> bool {
         pos.is_none_or(|pos| self.line().any(|(own, _)| own == pos))
     }
 
     /// The commit it tells of to a node that has the tree up to `after` and knows of its holds
     /// through `hold`.
-    fn tells(&self, after: Option<TreePos>, hold: u64) -> Option<(Told, Commit)> {
+    fn tells(&self, after: Option<CommitPos>, hold: u64) -> Option<(Told, Commit)> {
         let mut line = self.line().filter(|(pos, _)| pos.epoch <= Epoch(hold));
         let (pos, commit) = line.find(|(pos, _)| Some(*pos) > after)?;
         let before = self.line().take_while(|(before, _)| *before < pos);
@@ -489,8 +489,8 @@ impl Node {
 }
 
 /// Where the commit that has `index` others before it stands.
-fn pos(index: usize, commit: Commit) -> TreePos {
-    TreePos {
+fn pos(index: usize, commit: Commit) -> CommitPos {
+    CommitPos {
         epoch: Epoch(commit.epoch),
         number: index as u64 + 1,
     }

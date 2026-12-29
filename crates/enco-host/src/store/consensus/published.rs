@@ -1,11 +1,11 @@
 //! What the store tells those that follow the control plane on this node.
 //!
 //! It is how far the store has applied, which nodes the Space has records of and which of them
-//! vote, and that this node was removed from the Space. All are told after each transaction that
-//! applies entries or installs a snapshot, and are read from the database in one transaction. The
-//! position is a hint to look again: what changed is in the database, and a follower reads it
-//! there. The nodes are the records themselves as of that position, for whoever takes them as
-//! given.
+//! vote, who holds each channel account, and that this node was removed from the Space. All are
+//! told after each transaction that applies entries or installs a snapshot, and are read from the
+//! database in one transaction. The position is a hint to look again: what changed is in the
+//! database, and a follower reads it there. The nodes and the accounts are the records themselves
+//! as of that position, for whoever takes them as given.
 //!
 //! The nodes are told twice. What this node does as a member goes by those it has applied: what it
 //! proposes and records, whose content it asks for and whose Sessions it follows. How it stands
@@ -15,9 +15,9 @@
 //! from members it has no record of.
 use super::{machine, quorums::Quorums};
 use crate::store::{BackendResult, FoundedError, control, database};
-use enco_core::{AbsenceId, FullMember, Member, NodeId};
+use enco_core::{AbsenceId, ChannelAccount, FullMember, Member, NodeId};
 use enco_kernel::StoreError;
-use enco_space::{MemberRecord, MemberState};
+use enco_space::{AccountRecord, MemberRecord, MemberState};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -107,8 +107,11 @@ impl KnownNodes {
     }
 }
 
-/// What the database has applied of the Space: how far, and as of that position whose votes count,
-/// and once the Space is founded, which nodes it has records of.
+/// Who holds each channel account that a node ever held, by the account.
+pub(in crate::store) type AccountRecords = Arc<BTreeMap<ChannelAccount, AccountRecord>>;
+
+/// What the database has applied of the Space: how far, and what whoever follows is told as of that
+/// position.
 pub(in crate::store) struct AppliedSpace {
     /// The index of the last log entry applied; none before the first.
     pub(in crate::store) applied: Option<u64>,
@@ -117,6 +120,8 @@ pub(in crate::store) struct AppliedSpace {
     /// The record of every node that is or was a member, in node-identity order; none before the
     /// Space is founded.
     pub(in crate::store) records: Option<Vec<MemberRecord>>,
+    /// Who holds the channel accounts.
+    accounts: AccountRecords,
 }
 
 impl AppliedSpace {
@@ -128,6 +133,7 @@ impl AppliedSpace {
             applied: machine::applied(connection)?.map(|applied| applied.index()),
             quorums: machine::quorums(connection)?,
             records: control::founded_records(connection)?,
+            accounts: Arc::new(control::accounts::read(connection)?),
         })
     }
 
@@ -144,6 +150,7 @@ pub(in crate::store) struct Published {
     applied_nodes: watch::Sender<Arc<KnownNodes>>,
     /// Those of `applied_nodes`, or newer ones that another member gave this node.
     newest_nodes: watch::Sender<Arc<KnownNodes>>,
+    accounts: watch::Sender<AccountRecords>,
     /// Cancelled once this node knows that it was removed from the Space.
     removed: CancellationToken,
 }
@@ -153,9 +160,11 @@ impl Published {
     /// its own removal.
     pub(in crate::store) fn from_space(space: AppliedSpace) -> Self {
         let applied = space.applied;
+        let accounts = Arc::clone(&space.accounts);
         let nodes = space.into_nodes();
         Self {
             applied: watch::Sender::new(applied),
+            accounts: watch::Sender::new(accounts),
             applied_nodes: watch::Sender::new(Arc::clone(&nodes)),
             newest_nodes: watch::Sender::new(nodes),
             removed: CancellationToken::new(),
@@ -174,12 +183,18 @@ impl Published {
     /// Tell the followers what the database behind `connection` holds now.
     ///
     /// The nodes are told before the position, so whoever wakes for the position finds those that
-    /// go with it.
+    /// go with it. The accounts are told before the nodes, so a node that reads that it is back
+    /// knows by then which accounts were taken over from it.
     pub(super) fn publish(&self, connection: &mut Connection) -> Result<(), StoreError> {
         let tx = connection.transaction().backend()?;
         let space = AppliedSpace::read(&tx).map_err(FoundedError::into_store)?;
         let removed = database::is_removed(&tx)?;
         let applied = space.applied;
+        self.accounts.send_if_modified(|accounts| {
+            let changed = *accounts != space.accounts;
+            *accounts = Arc::clone(&space.accounts);
+            changed
+        });
         let nodes = space.into_nodes();
         take_newer(&self.applied_nodes, Arc::clone(&nodes));
         self.offer_nodes(nodes);
@@ -202,6 +217,11 @@ impl Published {
     /// Whoever follows them is woken when more than their position changes.
     pub(in crate::store) fn applied_nodes(&self) -> watch::Receiver<Arc<KnownNodes>> {
         self.applied_nodes.subscribe()
+    }
+
+    /// Who holds each channel account, as this node has applied it.
+    pub(in crate::store) fn accounts(&self) -> watch::Receiver<AccountRecords> {
+        self.accounts.subscribe()
     }
 
     /// Take `nodes`, the records another member gave or this node has applied, as the newest unless

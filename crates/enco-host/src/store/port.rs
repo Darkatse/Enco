@@ -3,9 +3,8 @@
 //! It holds no rule of its own: each call goes to the module that owns the rows or files it is
 //! about.
 use super::{
-    FullNodeStore, TreeProfiles, accept, commit, connections, consensus, content::Content,
-    database, evidence, heard, holder, log, lookup, plans, registry, roots, schedules, sessions,
-    subtree,
+    FullNodeStore, TreeProfiles, accept, commit, consensus, content::Content, database, evidence,
+    heard, holder, log, lookup, plans, registry, roots, schedules, sessions, subtree,
 };
 use async_trait::async_trait;
 use enco_core::*;
@@ -157,6 +156,10 @@ impl Store for FullNodeStore {
         self.space.decide_as(command, body, roots::given).await
     }
 
+    async fn given_root(&self, command: CommandId) -> Result<Option<SessionId>, StoreError> {
+        self.space.decided(command, roots::given).await
+    }
+
     fn default_working_dir(&self) -> WorkingDir {
         self.default_working_dir.clone()
     }
@@ -284,18 +287,16 @@ impl Store for FullNodeStore {
 
     async fn consumed_message(
         &self,
-        protocol: &str,
-        account: &str,
+        account: &ChannelAccount,
         conversation: &str,
         message: &str,
-    ) -> Result<Option<ConsumedMessage>, StoreError> {
-        let [protocol, account, conversation, message] =
-            [protocol, account, conversation, message].map(str::to_owned);
-        self.database
-            .read(move |connection| {
-                log::consumed_message(connection, &protocol, &account, &conversation, &message)
-            })
-            .await
+    ) -> Result<Vec<ConsumedMessage>, StoreError> {
+        let account = account.clone();
+        let [conversation, message] = [conversation, message].map(str::to_owned);
+        let read = move |connection: &_| {
+            log::consumed_message(connection, &account, &conversation, &message)
+        };
+        self.database.read(read).await
     }
 
     async fn accept(
@@ -307,39 +308,6 @@ impl Store for FullNodeStore {
         let write = connection.cloned();
         self.database
             .write(move |database| accept::accept(database, &events, write.as_ref()))
-            .await
-    }
-
-    async fn connection_update_seen(&self, key: &str, update: &str) -> Result<bool, StoreError> {
-        let (key, update) = (key.to_owned(), update.to_owned());
-        self.database
-            .read(move |connection| connections::update_seen(connection, &key, &update))
-            .await
-    }
-
-    async fn connection(&self, key: &str) -> Result<Option<serde_json::Value>, StoreError> {
-        let key = key.to_owned();
-        self.database
-            .read(move |connection| connections::state(connection, &key))
-            .await
-    }
-
-    async fn delivery_failures(&self, key: &str) -> Result<Vec<DeliverySettlement>, StoreError> {
-        let key = key.to_owned();
-        self.database
-            .read(move |connection| connections::recent_failures(connection, &key))
-            .await
-    }
-
-    async fn delivered_message(
-        &self,
-        key: &str,
-        target: &str,
-        message: &str,
-    ) -> Result<Option<Delivery>, StoreError> {
-        let [key, target, message] = [key, target, message].map(str::to_owned);
-        self.database
-            .read(move |connection| connections::delivered(connection, &key, &target, &message))
             .await
     }
 

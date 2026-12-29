@@ -43,7 +43,7 @@ use openraft::{
     type_config::alias::{EntryOf, LogIdOf, StoredMembershipOf, VoteOf},
 };
 pub use published::KnownNodes;
-pub(super) use published::{AppliedSpace, Published};
+pub(super) use published::{AccountRecords, AppliedSpace, Published};
 pub use quorums::Quorums;
 use recorder::{Proposal, Recorder};
 use replica::Replica;

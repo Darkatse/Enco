@@ -1,14 +1,14 @@
 #![expect(clippy::unwrap_used, reason = "fixtures fail the test with context")]
 use crate::support::channel;
 use enco_core::{MappingRecord, Outgoing};
-use enco_kernel::{ChannelCallError, Store};
+use enco_kernel::{CHANNEL_UNANSWERED_MAX, ChannelCallError, Store};
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 #[tokio::test]
 async fn recorded_channel_calls() {
     let server = MockServer::start().await;
-    let (root, store, adapter) = channel::telegram(&server).await;
+    let (root, store, identified) = channel::telegram_account(&server).await;
     let raw = json!({"ok": true, "result": [{"update_id": 12, "message": {
         "message_id": 7, "from": {"id": 9, "is_bot": false, "first_name": "A"},
         "chat": {"id": 9, "type": "private"}, "text": "hello"
@@ -26,7 +26,9 @@ async fn recorded_channel_calls() {
         .mount(&server)
         .await;
     let code = crate::support::registered_code(31);
-    assert_eq!(adapter.identity().key(), "telegram:42");
+    let account = identified.identity().channel_account();
+    assert_eq!(account.as_str(), "telegram:42");
+    let adapter = channel::connect(&*identified);
     let updates = channel::messages(adapter.clone()).await;
     assert_eq!(updates.len(), 1);
     assert_eq!(updates[0].key, "12");
@@ -102,6 +104,24 @@ async fn mapping(store: &dyn Store, hash: enco_core::ContentHash) -> MappingReco
             .any(|part| part == b"42:test-secret")
     );
     serde_json::from_slice(&bytes).unwrap()
+}
+
+/// A service that gives no answer is asked again for a while. Then reading ends with the failure,
+/// by which this node lets another serve the account.
+#[tokio::test]
+async fn reading_ends_once_the_service_has_not_answered_for_long() {
+    let server = MockServer::start().await;
+    let (_root, _store, adapter) = channel::telegram(&server).await;
+    Mock::given(path("/bot42:test-secret/getUpdates"))
+        .respond_with(ResponseTemplate::new(502))
+        .mount(&server)
+        .await;
+    tokio::time::pause();
+    let began = tokio::time::Instant::now();
+    let fault = channel::fault(channel::reading(adapter, None).await);
+    assert!(fault.failure.retryable && !fault.fatal);
+    let lasted = began.elapsed();
+    assert!(lasted >= CHANNEL_UNANSWERED_MAX, "{lasted:?}");
 }
 
 #[tokio::test]

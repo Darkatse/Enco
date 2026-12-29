@@ -11,7 +11,7 @@
 //! counts from when it saw that record, which is later still. Each counts on its own clock, and no
 //! two clocks are compared: they only have to run about equally fast, and the others wait a little
 //! longer for what they differ.
-use enco_core::{AbsenceId, Uptime};
+use enco_core::{AbsenceId, NodeId, Uptime};
 use std::{collections::BTreeMap, time::Duration};
 
 /// A moment by the clock of one node, which goes on while the machine sleeps, as the time since
@@ -60,12 +60,24 @@ impl Term {
                 goes_on: Duration::from_mins(15),
                 waited: Duration::from_secs(15 * 60 + 15),
             },
-            Uptime::OftenOffline => Self {
-                goes_on: Duration::from_secs(28),
-                waited: Duration::from_secs(30),
-            },
+            Uptime::OftenOffline => Self::SHORT,
         }
     }
+
+    /// How long the channel accounts a full node holds stay with it, whichever node it is.
+    ///
+    /// No one knows whether the owner writes while no node reads, so they are not left waiting. It
+    /// is longer than the control plane takes to have another node order its commands, so a node
+    /// that is there keeps its accounts meanwhile.
+    pub const fn of_channels() -> Self {
+        Self::SHORT
+    }
+
+    /// For what is to go on soon.
+    const SHORT: Self = Self {
+        goes_on: Duration::from_secs(28),
+        waited: Duration::from_secs(30),
+    };
 }
 
 /// How long ago the control plane confirmed a node, which goes on with what it holds for as long as
@@ -90,13 +102,21 @@ impl Lease {
         self.renewed
     }
 
-    /// Whether the node still goes on at `now` with what stays with it for `term`.
+    /// Until when the node goes on with what stays with it for `term`, unless it is confirmed
+    /// again; none when it goes on with nothing.
     ///
-    /// It does not while it reads that it is `absent`: the others count from that record, whatever
+    /// That is so while it reads that it is `absent`: the others count from that record, whatever
     /// it declared since of how long it is there.
+    pub fn runs_out(&self, absent: Option<AbsenceId>, term: Term) -> Option<Moment> {
+        let renewed = self.renewed.filter(|_| absent.is_none())?;
+        Some(renewed.plus(term.goes_on))
+    }
+
+    /// Whether the node still goes on at `now` with what stays with it for `term`, as
+    /// [`Self::runs_out`] says.
     pub fn lasts(&self, absent: Option<AbsenceId>, term: Term, now: Moment) -> bool {
-        let confirmed = self.renewed.map(|renewed| renewed.plus(term.goes_on));
-        absent.is_none() && confirmed.is_some_and(|until| now < until)
+        let until = self.runs_out(absent, term);
+        until.is_some_and(|until| now < until)
     }
 }
 
@@ -115,6 +135,12 @@ impl Absences {
         self.learned = open.into_iter().map(learned).collect();
     }
 
+    /// The absence `node` is in; none when it is in none, as far as this node knows.
+    pub fn of(&self, node: NodeId) -> Option<AbsenceId> {
+        let mut open = self.learned.keys();
+        open.find(|absence| absence.node == node).copied()
+    }
+
     /// When what an absent node holds for `term` is no longer its own; none when `absence` has
     /// ended, as far as this node knows.
     pub fn runs_out(&self, absence: AbsenceId, term: Term) -> Option<Moment> {
@@ -131,9 +157,9 @@ mod tests {
     /// not make up for what the others wait longer.
     #[test]
     fn the_others_wait_longer_than_two_clocks_drift_apart() {
-        for uptime in [Uptime::AlwaysOn, Uptime::OftenOffline] {
-            let Term { goes_on, waited } = Term::of_trees(uptime);
-            assert!(waited - goes_on > waited / 500, "{uptime:?}");
+        let of_trees = [Uptime::AlwaysOn, Uptime::OftenOffline].map(Term::of_trees);
+        for Term { goes_on, waited } in of_trees.into_iter().chain([Term::of_channels()]) {
+            assert!(waited - goes_on > waited / 500, "{waited:?}");
         }
     }
 }

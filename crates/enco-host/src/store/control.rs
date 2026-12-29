@@ -1,11 +1,14 @@
-//! The control plane's own tables: the Space's version, its members, secrets, memories and roots,
-//! the registrations, and each command's decision.
+//! The control plane's own tables, which hold what every node of the Space agrees on.
+//!
+//! That is the Space's version, its members, secrets, memories and roots, who holds the channel
+//! accounts, the registrations, and each command's decision.
 //!
 //! A root has its entry in the directory, the changes of its tree's holder, and its archive.
 //!
 //! They change only when commands are applied in log order or a snapshot is installed, inside
 //! the transaction the state machine commits. Every row enters the tables through one writer.
 pub(super) mod absences;
+pub(super) mod accounts;
 pub(super) mod decisions;
 pub(super) mod members;
 pub(super) mod memories;
@@ -14,9 +17,9 @@ pub(super) mod secrets;
 
 pub(super) use decisions::{
     archive_root_decision, change_holder_decision, create_root_decision, decided,
-    forget_memory_decision, is_decided, join_decision, register_decision, remove_member_decision,
-    remove_secret_decision, save_memory_decision, set_secret_decision, set_voters_decision,
-    update_member_decision, update_memory_decision,
+    forget_memory_decision, is_decided, join_decision, register_decision, release_account_decision,
+    remove_member_decision, remove_secret_decision, save_memory_decision, set_secret_decision,
+    set_voters_decision, take_account_decision, update_member_decision, update_memory_decision,
 };
 
 use super::{BackendResult, FoundedError, encode, rows, signed};
@@ -217,6 +220,7 @@ fn write(connection: &Connection, row: &TableWrite) -> Result<(), StoreError> {
             ControlWrite::Root(root) => list_root(connection, root),
             ControlWrite::ChangeHolder { root, change } => change_holder(connection, *root, change),
             ControlWrite::ArchiveRoot { root, at } => archive_root(connection, *root, *at),
+            ControlWrite::Account(record) => accounts::write(connection, record),
             ControlWrite::Registration(registration) => {
                 registrations::write(connection, registration)
             }
@@ -304,6 +308,7 @@ fn state_writes(connection: &Connection) -> Result<Vec<ControlWrite>, StoreError
         SPACE_VERSION,
         members,
         roots(connection)?,
+        accounts::read(connection)?.into_values(),
         registrations::read(connection, Numbers::All)?,
         secrets::read(connection)?,
         memories::read(connection)?,
@@ -341,6 +346,7 @@ pub(super) fn install(connection: &Connection, rows: &[TableWrite]) -> Result<Co
         )
         .backend()?;
     decisions::clear(connection)?;
+    accounts::clear(connection)?;
     absences::clear(connection)?;
     members::clear(connection)?;
     registrations::clear(connection)?;

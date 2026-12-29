@@ -6,7 +6,8 @@ use crate::support;
 use enco_core::*;
 use enco_host::FullNodeStore;
 use enco_kernel::{
-    Accepted, Commit, CommitOutcome, ConnectionWrite, SessionDelivery, Store, StoreError,
+    Accepted, Commit, CommitOutcome, ConnectionWrite, Handled, SessionChange, SessionDelivery,
+    Store, StoreError,
 };
 use std::{path::Path, sync::Arc};
 mod delegation;
@@ -140,6 +141,18 @@ fn consumed(event: &Event) -> Entry {
     }
 }
 
+/// Have the Session of the input that `entry` records take it.
+async fn take(store: &FullNodeStore, entry: Entry) {
+    let session = entry.body.consumed().unwrap().session;
+    let taken = Commit {
+        entries: vec![entry],
+        plan: None,
+        deliveries: Vec::new(),
+    };
+    let taken = store.commit(session, Arc::new(taken)).await.unwrap();
+    assert!(matches!(taken, CommitOutcome::Committed));
+}
+
 #[tokio::test]
 async fn accepting_an_event_again_reports_a_duplicate() {
     let dir = tempfile::tempdir().unwrap();
@@ -160,6 +173,115 @@ async fn accepting_an_event_again_reports_a_duplicate() {
     );
 }
 
+/// Two nodes may have given one message of a channel to a Session each while they were apart. A node
+/// that hears of both takes each as it was given.
+#[tokio::test]
+async fn each_session_takes_an_input_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, event) = main_session(dir.path()).await;
+    let other = support::root_named(&store, "other").await.id;
+    let elsewhere = Event {
+        session: other,
+        ..event.clone()
+    };
+    let given = [event.clone(), elsewhere.clone()];
+    for accepted in [Accepted::New, Accepted::Duplicate] {
+        let both = store.accept(&given, None).await.unwrap();
+        assert_eq!(both, [accepted; 2]);
+    }
+    take(&store, consumed(&elsewhere)).await;
+    assert_eq!(store.pending(other).await.unwrap(), []);
+    assert_eq!(store.pending(event.session).await.unwrap(), [event]);
+}
+
+fn account() -> ChannelAccount {
+    ChannelAccount::new("channel", "account")
+}
+
+/// A connection follows the Sessions that took inputs from its account, by their Logs, whoever gave
+/// them those. It lets go of one only once it is done with it and the Log has ended.
+#[tokio::test]
+async fn a_connection_follows_who_took_its_inputs_until_it_is_done_with_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, event) = main_session(dir.path()).await;
+    let from = |account: &str| EventSource::Channel {
+        protocol: "channel".into(),
+        account: account.into(),
+        conversation: "chat".into(),
+        sender: "owner".into(),
+        sender_name: None,
+        owner: true,
+        origin: MappingOrigin {
+            call: ContentHash::of(b"update"),
+            index: 0,
+        },
+        message: "1".into(),
+    };
+    let other = support::root_named(&store, "other").await.id;
+    let elsewhere = support::root_named(&store, "elsewhere").await.id;
+    let waiting = support::root_named(&store, "waiting").await.id;
+    for (session, account) in [
+        (event.session, "account"),
+        (other, "account"),
+        (elsewhere, "another"),
+        (waiting, "account"),
+    ] {
+        let given = Event {
+            session,
+            source: from(account),
+            ..event.clone()
+        };
+        store
+            .accept(std::slice::from_ref(&given), None)
+            .await
+            .unwrap();
+        if session != waiting {
+            take(&store, consumed(&given)).await;
+        }
+    }
+    let account = account();
+    let to_follow = async |among| {
+        let sessions = store.sessions_to_follow(&account, among);
+        sessions.await.unwrap()
+    };
+    assert_eq!(to_follow(SessionChange::Any).await, [event.session, other]);
+    assert_eq!(to_follow(SessionChange::One(other)).await, [other]);
+    for session in [elsewhere, waiting] {
+        assert!(to_follow(SessionChange::One(session)).await.is_empty());
+    }
+
+    let held = support::hold_account(&store, &account).await;
+    let done_with = async |id, seq| {
+        let end = LogPos {
+            epoch: Epoch(1),
+            seq: Seq(seq),
+        };
+        let write = ConnectionWrite {
+            held,
+            account: account.clone(),
+            state: serde_json::json!({}),
+            handled: Some(Handled::Session { id, end }),
+        };
+        store.accept(&[], Some(&write)).await.unwrap();
+    };
+    // Their Logs had ended, and go on from before that.
+    done_with(event.session, 7).await;
+    done_with(other, 7).await;
+    assert_eq!(to_follow(SessionChange::Any).await, [event.session, other]);
+
+    let archived = store.archive(other, None, Utc::now());
+    archived.await.unwrap().unwrap();
+    let [halt] = &store.pending(other).await.unwrap()[..] else {
+        panic!("the halt of the archive expected")
+    };
+    let mut ends = consumed(halt);
+    ends.pos.seq = Seq(2);
+    take(&store, ends).await;
+    assert_eq!(to_follow(SessionChange::Any).await, [event.session, other]);
+    done_with(other, 2).await;
+    assert_eq!(to_follow(SessionChange::Any).await, [event.session]);
+}
+
 #[tokio::test]
 async fn a_failed_acceptance_discards_its_connection_write() {
     let dir = tempfile::tempdir().unwrap();
@@ -169,10 +291,10 @@ async fn a_failed_acceptance_discards_its_connection_write() {
         .await
         .unwrap();
     let write = ConnectionWrite {
-        key: "channel:account".into(),
+        held: support::hold_account(&store, &account()).await,
+        account: account(),
         state: serde_json::json!({"offset": 1}),
-        settlement: None,
-        update: None,
+        handled: None,
     };
     store.accept(&[], Some(&write)).await.unwrap();
     let uncommitted = Event {
@@ -186,7 +308,7 @@ async fn a_failed_acceptance_discards_its_connection_write() {
     };
     let advance = ConnectionWrite {
         state: serde_json::json!({"offset": 2}),
-        update: Some("update-2".into()),
+        handled: Some(Handled::Update("update-2".into())),
         ..write.clone()
     };
     assert!(
@@ -196,13 +318,13 @@ async fn a_failed_acceptance_discards_its_connection_write() {
             .is_err()
     );
     assert_eq!(
-        store.connection(&write.key).await.unwrap(),
+        store.connection_state(&write.account).await.unwrap(),
         Some(write.state)
     );
     assert_eq!(store.pending(event.session).await.unwrap(), vec![event]);
     assert!(
         !store
-            .connection_update_seen(&write.key, "update-2")
+            .connection_update_seen(&write.account, "update-2")
             .await
             .unwrap()
     );
@@ -224,10 +346,10 @@ async fn a_backtrack_to_nothing_is_refused_and_its_update_accepted() {
         ..event.clone()
     };
     let write = ConnectionWrite {
-        key: "protocol:account".into(),
+        held: support::hold_account(&store, &account()).await,
+        account: account(),
         state: serde_json::json!({"offset": 1}),
-        update: Some("command-1".into()),
-        settlement: None,
+        handled: Some(Handled::Update("command-1".into())),
     };
     let accepted = store.accept(&[back, event.clone()], Some(&write)).await;
     assert_eq!(
@@ -235,7 +357,9 @@ async fn a_backtrack_to_nothing_is_refused_and_its_update_accepted() {
         [Accepted::NothingToGoBackTo, Accepted::New]
     );
     assert_eq!(store.pending(event.session).await.unwrap(), [event]);
-    let seen = store.connection_update_seen(&write.key, "command-1").await;
+    let seen = store
+        .connection_update_seen(&write.account, "command-1")
+        .await;
     assert!(seen.unwrap());
 }
 
@@ -244,17 +368,17 @@ async fn accepted_update_keys_survive_restarts_and_are_never_accepted_twice() {
     let dir = tempfile::tempdir().unwrap();
     let (store, event) = main_session(dir.path()).await;
     let write = ConnectionWrite {
-        key: "protocol:account".into(),
+        held: support::hold_account(&store, &account()).await,
+        account: account(),
         state: serde_json::json!({"everyone": true}),
-        update: Some("command-1".into()),
-        settlement: None,
+        handled: Some(Handled::Update("command-1".into())),
     };
     store.accept(&[], Some(&write)).await.unwrap();
     support::close(store).await;
     let store = support::open_store(dir.path()).await;
     assert!(
         store
-            .connection_update_seen(&write.key, "command-1")
+            .connection_update_seen(&write.account, "command-1")
             .await
             .unwrap()
     );
@@ -270,7 +394,7 @@ async fn accepted_update_keys_survive_restarts_and_are_never_accepted_twice() {
     );
     assert!(store.pending(event.session).await.unwrap().is_empty());
     assert_eq!(
-        store.connection(&write.key).await.unwrap(),
+        store.connection_state(&write.account).await.unwrap(),
         Some(write.state)
     );
 }

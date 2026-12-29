@@ -1,19 +1,9 @@
 //! What the holder of a tree of Sessions commits to it, in the one order every copy follows.
 use crate::{
-    DateTime, Entry, EntryBody, Epoch, Event, EventBody, EventId, EventSource, Halt, SessionId,
+    CommitPos, DateTime, Entry, EntryBody, Event, EventBody, EventId, EventSource, Halt, SessionId,
     SessionRef, Utc,
 };
 use serde::{Deserialize, Serialize};
-
-/// Where a commit stands among those of its tree: they are numbered from one on, without a gap and
-/// on through every hold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct TreePos {
-    /// The hold of the tree in which the commit was made.
-    pub epoch: Epoch,
-    /// The commit's number.
-    pub number: u64,
-}
 
 /// One commit to a tree: a root with every Session under it.
 ///
@@ -22,7 +12,7 @@ pub struct TreePos {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TreeCommit {
     /// Where it stands in the tree.
-    pub pos: TreePos,
+    pub pos: CommitPos,
     /// What it did.
     pub change: TreeChange,
 }

@@ -2,16 +2,17 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::*;
 use enco_core::{
-    Absence, Addresses, Binding, Epoch, HolderChangeCause, IfTaken, Memory, NodeId, Relay,
-    SecretRecord, SessionRef, Uptime,
+    Absence, Addresses, Binding, ChannelAccount, CommitPos, Epoch, HolderChangeCause, IfTaken,
+    Memory, NodeId, Relay, SecretRecord, SessionRef, Uptime,
 };
 use enco_space::{
-    ArchiveRootRejection, Archived, BeginAbsenceRejection, ChangeHolderRejection, Command,
-    CommandBody, Control, ControlWrite, CreateRootRejection, Decided, Decision,
+    AccountRecord, ArchiveRootRejection, Archived, BeginAbsenceRejection, ChangeHolderRejection,
+    Command, CommandBody, Control, ControlWrite, CreateRootRejection, Decided, Decision,
     EndAbsenceRejection, ForgetMemoryRejection, FoundRejection, HolderChange, JoinRejection,
-    Joined, MemberState, Outcome, RegisterRejection, RelayChange, Removal, RemoveMemberRejection,
-    RemoveSecretRejection, ResealRejection, Root, SPACE_VERSION, SaveMemoryRejection,
-    SetSecretRejection, SetVotersRejection, UpdateMemberRejection, UpdateMemoryRejection,
+    Joined, MemberState, Outcome, RegisterRejection, RelayChange, ReleaseAccountRejection,
+    Released, Removal, RemoveMemberRejection, RemoveSecretRejection, ResealRejection, Root,
+    SPACE_VERSION, SaveMemoryRejection, SetSecretRejection, SetVotersRejection,
+    TakeAccountRejection, UpdateMemberRejection, UpdateMemoryRejection,
 };
 use std::collections::BTreeSet;
 
@@ -696,6 +697,83 @@ fn a_tree_is_taken_over_for_the_absence_its_holder_is_in() {
         back_at,
     });
     assert_eq!(record.absences, absences);
+    assert_eq!(Control::from_writes(control.writes()).unwrap(), control);
+}
+
+/// Of several nodes that ask for an account in one hold only the first gets it. From a node that
+/// holds it, another takes it only for the absence that node is in. The node itself begins another
+/// hold whenever it starts again, after which what it had on its way does nothing.
+#[test]
+fn an_account_is_taken_once_from_each_hold_and_only_when_no_other_node_serves_it() {
+    let account = ChannelAccount::new("telegram", "42");
+    let take = |number, after: Option<u64>, node, absence| {
+        let body = CommandBody::TakeAccount {
+            account: account.clone(),
+            after: after.map(Epoch),
+            node: id(node),
+            absence,
+        };
+        command(number, body)
+    };
+    let end = Some(CommitPos {
+        epoch: Epoch(1),
+        number: 7,
+    });
+    let release = |number, held| {
+        let body = CommandBody::ReleaseAccount {
+            account: account.clone(),
+            held: Epoch(held),
+            end,
+        };
+        command(number, body)
+    };
+    let taken = |epoch| Decision::TakeAccount(Ok(Epoch(epoch)));
+    let refused = |reason| Decision::TakeAccount(Err(reason));
+    let not_held = || Decision::ReleaseAccount(Err(ReleaseAccountRejection::NotHeld));
+    let elsewhere = || refused(TakeAccountRejection::HeldElsewhere);
+    let away = absence(101, 1);
+    let mut control = Control::default();
+    for command in [
+        found(1),
+        join(2, member(101, "vps"), &[], &[]),
+        join(3, witness(103, "witness"), &[], &[]),
+    ] {
+        decide_and_fold(&mut control, &command);
+    }
+    for (command, decided) in [
+        (
+            take(4, None, 103, None),
+            refused(TakeAccountRejection::NotFullNode),
+        ),
+        (take(5, None, 100, None), taken(1)),
+        (
+            take(6, None, 101, None),
+            refused(TakeAccountRejection::AnotherHold),
+        ),
+        (take(7, Some(1), 101, None), elsewhere()),
+        (take(8, Some(1), 100, None), taken(2)),
+        (release(9, 1), not_held()),
+        (release(10, 2), Decision::ReleaseAccount(Ok(()))),
+        (release(11, 2), not_held()),
+        (take(12, Some(2), 101, None), taken(3)),
+        (take(13, Some(3), 100, Some(away)), elsewhere()),
+        (begin_absence(14, 101), Decision::BeginAbsence(Ok(away))),
+        (take(15, Some(3), 100, None), elsewhere()),
+        (take(16, Some(3), 100, Some(away)), taken(4)),
+        (release(17, 4), Decision::ReleaseAccount(Ok(()))),
+    ] {
+        let (decision, _) = decide_and_fold(&mut control, &command).into_parts();
+        assert_eq!(decision, decided, "{command:?}");
+    }
+    let record = AccountRecord {
+        account: account.clone(),
+        hold: Binding {
+            node: id(100),
+            epoch: Epoch(4),
+        },
+        released: Some(Released { end }),
+    };
+    assert_eq!(control.account(&account), Some(&record));
     assert_eq!(Control::from_writes(control.writes()).unwrap(), control);
 }
 

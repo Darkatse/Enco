@@ -19,6 +19,12 @@ pub(crate) const CHANNEL_ACTIVITY_BATCH: usize = 2;
 pub(crate) const CHANNEL_ACTIVITY_TOOLS: usize = 5;
 pub(crate) const CHANNEL_ACTIVITY_LINE_CHARS: usize = 60;
 pub(crate) const CHANNEL_ACTIVITY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(4);
+/// For how long a node lets the others go first after it served an account and could not read from
+/// the service.
+///
+/// That the service says which account it is does not tell that it can be read again. To find out,
+/// the node has to take the account, for as long as it goes on trying to read.
+pub(crate) const CHANNEL_OTHERS_FIRST: std::time::Duration = std::time::Duration::from_hours(1);
 pub(crate) const RECENT_DELIVERY_FAILURES: u32 = 10;
 pub(crate) const BUILD_DIAGNOSTICS: usize = 12;
 pub(crate) const PLAN_CHAIN_LIMIT: usize = 32;

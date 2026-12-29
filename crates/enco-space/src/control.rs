@@ -1,19 +1,19 @@
 //! The control plane's records as one value, pure command decisions, and the single fold.
+mod accounts;
 mod fold;
 mod members;
 mod memories;
+mod roots;
 mod secrets;
 
 use crate::{
-    ArchiveRootRejection, Archived, ChangeHolderRejection, Command, CommandBody,
-    CreateRootRejection, Decided, Decision, FoundRejection, HolderChange, MemberRecord,
-    MemberState, Outcome, RegisterRejection, Removal, Root, RootRecord, SPACE_VERSION,
-    SpaceVersion,
+    AccountRecord, Command, CommandBody, Decided, Decision, FoundRejection, HolderChange,
+    MemberRecord, MemberState, Outcome, RegisterRejection, Removal, Root, RootRecord,
+    SPACE_VERSION, SpaceVersion,
 };
 use enco_core::{
-    Addresses, CommandId, DateTime, Epoch, HolderChangeCause, IfTaken, Member, Memory, MemoryId,
-    NodeId, Registration, RegistrationId, Relay, Sealed, SecretName, SecretRecord, SessionId,
-    SessionName, TakeoverBy, Uptime, Utc,
+    Addresses, ChannelAccount, CommandId, DateTime, Member, Memory, MemoryId, NodeId, Registration,
+    RegistrationId, Relay, Sealed, SecretName, SecretRecord, SessionId, Uptime, Utc,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +35,7 @@ struct Founded {
     /// The record of every node that is or was a member, by node.
     members: BTreeMap<NodeId, MemberRecord>,
     roots: BTreeMap<SessionId, RootRecord>,
+    accounts: BTreeMap<ChannelAccount, AccountRecord>,
     registrations: Vec<Registration>,
     secrets: BTreeMap<SecretName, SecretRecord>,
     memories: BTreeMap<MemoryId, Memory>,
@@ -111,6 +112,8 @@ pub enum ControlWrite {
         /// The time the archive records.
         at: DateTime<Utc>,
     },
+    /// Who holds a channel account, in place of the account's earlier record.
+    Account(AccountRecord),
     /// A registration, now the latest.
     Registration(Registration),
     /// A secret's new value or its removal, in place of the name's earlier record.
@@ -184,6 +187,17 @@ impl Control {
     /// The record of `node`; none unless it is or was a member.
     pub fn member_record(&self, node: NodeId) -> Option<&MemberRecord> {
         self.space.as_ref()?.members.get(&node)
+    }
+
+    /// Who holds each channel account that a node ever held, in the accounts' order; none before
+    /// the Space is founded.
+    pub fn accounts(&self) -> impl Iterator<Item = &AccountRecord> {
+        self.space.iter().flat_map(|space| space.accounts.values())
+    }
+
+    /// Who holds `account`; none when no node ever did.
+    pub fn account(&self, account: &ChannelAccount) -> Option<&AccountRecord> {
+        self.space.as_ref()?.accounts.get(account)
     }
 
     /// The accepted registrations, in registration-number order; empty before the first.
@@ -263,12 +277,13 @@ impl Control {
     /// [`Control::from_writes`] takes them.
     ///
     /// The version comes first, then the members, each root followed by the changes of its tree's
-    /// holder and its archive, the registrations, the secrets, and the memories, each in the order
-    /// given.
+    /// holder and its archive, who holds the channel accounts, the registrations, the secrets, and
+    /// the memories, each in the order given.
     pub fn founded_writes(
         version: SpaceVersion,
         members: impl IntoIterator<Item = MemberRecord>,
         roots: impl IntoIterator<Item = RootRecord>,
+        accounts: impl IntoIterator<Item = AccountRecord>,
         registrations: impl IntoIterator<Item = Registration>,
         secrets: impl IntoIterator<Item = SecretRecord>,
         memories: impl IntoIterator<Item = Memory>,
@@ -283,6 +298,7 @@ impl Control {
             rows.extend(changes.map(|change| ControlWrite::ChangeHolder { root, change }));
             rows.extend(archive.map(|at| ControlWrite::ArchiveRoot { root, at }));
         }
+        rows.extend(accounts.into_iter().map(ControlWrite::Account));
         rows.extend(registrations.into_iter().map(ControlWrite::Registration));
         rows.extend(secrets.into_iter().map(ControlWrite::Secret));
         rows.extend(memories.into_iter().map(ControlWrite::Memory));
@@ -300,6 +316,7 @@ impl Control {
                 space.version,
                 space.members.values().cloned(),
                 space.roots.values().cloned(),
+                space.accounts.values().cloned(),
                 space.registrations.iter().cloned(),
                 space.secrets.values().cloned(),
                 space.memories.values().cloned(),
@@ -314,6 +331,7 @@ impl Founded {
             version,
             members: BTreeMap::new(),
             roots: BTreeMap::new(),
+            accounts: BTreeMap::new(),
             registrations: Vec::new(),
             secrets: BTreeMap::new(),
             memories: BTreeMap::new(),
@@ -337,6 +355,15 @@ impl Founded {
                 to,
                 cause,
             } => Decided::ChangeHolder(self.change_holder(*root, *held, *to, cause)),
+            CommandBody::TakeAccount {
+                account,
+                after,
+                node,
+                absence,
+            } => Decided::TakeAccount(self.take_account(account, *after, *node, *absence)),
+            CommandBody::ReleaseAccount { account, held, end } => {
+                Decided::ReleaseAccount(self.release_account(account, *held, *end))
+            }
             CommandBody::Withdraw => Decided::Withdrawn,
             CommandBody::Register(registration) => Decided::Register(self.register(registration)),
             CommandBody::Join { member, secrets } => Decided::Join(self.join(member, secrets)),
@@ -378,101 +405,6 @@ impl Founded {
         }
     }
 
-    fn create_root(
-        &self,
-        root: &Root,
-        if_taken: IfTaken,
-    ) -> Outcome<SessionId, CreateRootRejection> {
-        if self.roots.contains_key(&root.id()) {
-            return Outcome::Rejected(CreateRootRejection::AlreadyExists);
-        }
-        let holders = self.holders();
-        let root = match (holders.get(root.name()), if_taken) {
-            (None, _) => root.clone(),
-            (Some(holder), IfTaken::Reuse) => {
-                return Outcome::Accepted {
-                    value: *holder,
-                    writes: Vec::new(),
-                };
-            }
-            (Some(_), IfTaken::Suffix) => {
-                // The held names are finite, so some number is free.
-                let mut number = 2;
-                while holders.contains_key(&root.name().numbered(number)) {
-                    number += 1;
-                }
-                root.numbered(number)
-            }
-        };
-        let id = root.id();
-        Outcome::Accepted {
-            value: id,
-            writes: vec![ControlWrite::Root(root)],
-        }
-    }
-
-    fn archive_root(
-        &self,
-        root: SessionId,
-        at: DateTime<Utc>,
-    ) -> Outcome<Archived, ArchiveRootRejection> {
-        match self.roots.get(&root) {
-            None => Outcome::Rejected(ArchiveRootRejection::UnknownRoot),
-            Some(RootRecord {
-                archived_at: Some(_),
-                ..
-            }) => Outcome::Accepted {
-                value: Archived::Already,
-                writes: Vec::new(),
-            },
-            Some(_) => Outcome::Accepted {
-                value: Archived::Now,
-                writes: vec![ControlWrite::ArchiveRoot { root, at }],
-            },
-        }
-    }
-
-    fn change_holder(
-        &self,
-        root: SessionId,
-        held: Epoch,
-        to: NodeId,
-        cause: &HolderChangeCause,
-    ) -> Outcome<(), ChangeHolderRejection> {
-        let Some(record) = self.roots.get(&root) else {
-            return Outcome::Rejected(ChangeHolderRejection::UnknownRoot);
-        };
-        let now = record.binding();
-        let refused = if record.archived_at.is_some() {
-            Some(ChangeHolderRejection::Archived)
-        } else if now.epoch != held {
-            Some(ChangeHolderRejection::AnotherHold)
-        } else if !self.full_nodes().contains(&to) {
-            Some(ChangeHolderRejection::NotFullNode)
-        } else if now.node == to {
-            Some(ChangeHolderRejection::HoldsAlready)
-        } else if let HolderChangeCause::Takeover {
-            by: TakeoverBy::Absence { absence },
-        } = cause
-            && self.absent(now.node) != Some(*absence)
-        {
-            Some(ChangeHolderRejection::HolderBack)
-        } else {
-            None
-        };
-        if let Some(refused) = refused {
-            return Outcome::Rejected(refused);
-        }
-        let change = HolderChange {
-            binding: now.next(to),
-            cause: cause.clone(),
-        };
-        Outcome::Accepted {
-            value: (),
-            writes: vec![ControlWrite::ChangeHolder { root, change }],
-        }
-    }
-
     fn register(&self, registration: &Registration) -> Outcome<RegistrationId, RegisterRejection> {
         let latest = self.registrations.last().map(|latest| latest.id);
         if registration.id != RegistrationId::after(latest) {
@@ -482,13 +414,5 @@ impl Founded {
             value: registration.id,
             writes: vec![ControlWrite::Registration(registration.clone())],
         }
-    }
-
-    /// The root that holds each active name.
-    fn holders(&self) -> BTreeMap<&SessionName, SessionId> {
-        self.roots
-            .values()
-            .filter_map(|record| Some((record.active_name()?, record.root.id())))
-            .collect()
     }
 }

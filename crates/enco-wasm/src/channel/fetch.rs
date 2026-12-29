@@ -1,5 +1,5 @@
 //! Runs a mapper's `fetch` steps within the request limit and checks it ends in the kind asked for.
-use super::{Connection, convert, host, wire};
+use super::{Connection, ExchangeError, convert, host, wire};
 use crate::limits::CHANNEL_FETCH_REQUESTS;
 use enco_core::MappingOrigin;
 use enco_kernel::{ChannelCallError, ChannelFault, ChannelQuotedMessage, Fetched};
@@ -102,7 +102,7 @@ impl Connection {
                 wire::FetchStep::Request(request) => {
                     let request = super::request_for(&transport.destinations, request)
                         .map_err(|failure| convert::failure(failure, false, Some(origin)))?;
-                    transport.exchange(request, &transport.credentials).await
+                    self.exchange(request, &transport.credentials).await
                 }
                 wire::FetchStep::Download(url) => {
                     // Content chose this address: outside the mapper's origins it only leaves
@@ -119,7 +119,7 @@ impl Connection {
                         timeout_ms: None,
                         idle_timeout_ms: None,
                     };
-                    transport.exchange(request, &[]).await
+                    self.exchange(request, &[]).await
                 }
                 wire::FetchStep::File(bytes) => return Ok((End::File(bytes), origin)),
                 wire::FetchStep::Messages(messages) => {
@@ -134,11 +134,17 @@ impl Connection {
                 Ok(response) => response,
                 // The same request meets the same limit again, so the content stays unavailable
                 // without a retry.
-                Err(failure) if matches!(failure.kind, host::HttpErrorKind::TooLarge) => {
+                Err(ExchangeError::Http(host::HttpFailure {
+                    kind: host::HttpErrorKind::TooLarge,
+                    ..
+                })) => {
                     let reason = "too large for Enco to download";
                     return Ok((End::Unavailable(reason.into()), origin));
                 }
-                Err(failure) => return Err(located(super::fault(failure)).into()),
+                Err(ExchangeError::Http(failure)) => {
+                    return Err(located(super::fault(failure)).into());
+                }
+                Err(ExchangeError::NotSent(not_sent)) => return Err(not_sent.into()),
             };
             recorded.push(transport.response_record(&response).await?);
             responses.push(response);

@@ -12,7 +12,7 @@ impl Connection {
         let code = self.code;
         let stop = self.stop.clone();
         let pacing = self.pacing.clone();
-        self.replies.spawn(async move {
+        self.responses.spawn(async move {
             if acknowledged.await.is_err() {
                 tracing::warn!("receipt acknowledgment task stopped before answers could be sent");
                 return Ok(());
@@ -28,6 +28,9 @@ impl Connection {
                     }
                     Receipt::Say { target, text } => {
                         let sent = transport::send(adapter.clone(), kernel.clone(), code, target, Outgoing { text, file: None }, stop.clone(), pacing.clone()).await?;
+                        let Some(sent) = sent else {
+                            return Ok(());
+                        };
                         if let Some(error) = sent.fatal { return Err(ChannelCallError::from(error).into()); }
                         if !matches!(sent.outcome, Settlement::Ok) { tracing::warn!(outcome = ?sent.outcome, "command receipt was not delivered"); }
                     }

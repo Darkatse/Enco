@@ -97,7 +97,7 @@ fn taken_once(_: &Space, world: &World) -> bool {
 
 /// Whether `input` waits somewhere, was taken, or was taken in what the tree is told of as a fork.
 fn is_known(world: &World, input: Input) -> bool {
-    let told = |(number, fork): (usize, &Vec<(TreePos, Commit)>)| {
+    let told = |(number, fork): (usize, &Vec<(CommitPos, Commit)>)| {
         let mut took = fork.iter().map(|(_, commit)| commit.fact);
         took.any(|fact| fact == Fact::Took(input)) && is_known(world, Input::Fork(number))
     };
@@ -126,7 +126,7 @@ fn goes_back_within(_: &Space, world: &World) -> bool {
 fn told_once(_: &Space, world: &World) -> bool {
     let mut done = world.done.iter();
     done.all(|(pos, by)| {
-        let is_it = |(at, commit): (TreePos, Commit)| at == *pos && commit.by == *by;
+        let is_it = |(at, commit): (CommitPos, Commit)| at == *pos && commit.by == *by;
         let stands = world.nodes[*by].line().any(is_it);
         let mut forks = world.forks.iter().enumerate();
         let told = forks

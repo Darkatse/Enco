@@ -39,6 +39,10 @@ pub(super) struct Met {
     pub(super) taken_over_from_absent: bool,
     /// The control plane refused that, for the holder was back.
     pub(super) holder_was_back: bool,
+    /// A channel account was taken from a node that was absent.
+    pub(super) account_taken_from_absent: bool,
+    /// A node let go of a channel account.
+    pub(super) account_let_go_of: bool,
     /// A command was withdrawn before it was decided.
     pub(super) withdrawn_command: bool,
     /// A snapshot replaced the registrations under references the node held to them.
@@ -72,6 +76,8 @@ impl Met {
             back_from_absence: true,
             taken_over_from_absent: true,
             holder_was_back: true,
+            account_taken_from_absent: true,
+            account_let_go_of: true,
             withdrawn_command: true,
             snapshot_under_references: true,
             reopened: true,
@@ -102,6 +108,9 @@ impl Met {
             back_from_absence: self.back_from_absence || other.back_from_absence,
             taken_over_from_absent: self.taken_over_from_absent || other.taken_over_from_absent,
             holder_was_back: self.holder_was_back || other.holder_was_back,
+            account_taken_from_absent: self.account_taken_from_absent
+                || other.account_taken_from_absent,
+            account_let_go_of: self.account_let_go_of || other.account_let_go_of,
             withdrawn_command: self.withdrawn_command || other.withdrawn_command,
             snapshot_under_references: self.snapshot_under_references
                 || other.snapshot_under_references,

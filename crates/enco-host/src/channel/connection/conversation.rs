@@ -14,18 +14,29 @@ pub(super) struct Routed {
     pub archived: Option<SessionName>,
 }
 
-/// The Session a conversation goes to.
+/// The Session a conversation goes to, or else the one its next message starts; nothing but a
+/// message starts one.
 pub(super) enum Destination {
-    /// Its live route.
-    Routed(SessionId),
-    /// `main`, which a message creates when it does not exist yet.
+    /// This one, which is not archived.
+    Session(SessionId),
+    /// `main`, which does not exist yet.
     Main,
-    /// A root or group Session of its own, which only a message creates.
+    /// A root or group Session of its own.
     New {
         profile: ProfileName,
         /// The conversation's own name, which names a root Session.
         name: Option<String>,
     },
+}
+
+impl Destination {
+    /// The Session it goes to already, if to any.
+    pub(super) fn session(&self) -> Option<SessionId> {
+        match self {
+            Self::Session(session) => Some(*session),
+            Self::Main | Self::New { .. } => None,
+        }
+    }
 }
 
 impl Connection {
@@ -48,14 +59,18 @@ impl Connection {
                 None => return Ok(Err(input::NO_GROUP_PROFILE.into())),
             },
         };
-        let route = Route::of(&self.kernel, &state.chats, target).await?;
+        let route = Route::of(&self.kernel, &self.account, &state.routes, target).await?;
         let destination = match (&route, profile) {
-            (Route::Live(session), _) => Destination::Routed(*session),
-            (_, None) => Destination::Main,
+            (Route::Live(session), _) => Destination::Session(*session),
+            (_, None) => match self.kernel.find_session(MAIN_SESSION).await {
+                Ok(main) => Destination::Session(main.id),
+                Err(KernelError::Lookup(_)) => Destination::Main,
+                Err(error) => return Err(error.into()),
+            },
             (_, Some(profile)) => Destination::New { profile, name },
         };
         let archived = match route {
-            Route::Archived(name) => Some(name),
+            Route::Archived(session) => Some(session.name),
             Route::Unrouted | Route::Live(_) => None,
         };
         Ok(Ok(Routed {
@@ -96,18 +111,9 @@ impl Connection {
             Ok(routed) => routed,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let session = match destination {
-            Destination::Routed(session) => Some(session),
-            Destination::Main => match self.kernel.find_session(MAIN_SESSION).await {
-                Ok(main) => Some(main.id),
-                Err(KernelError::Lookup(_)) => None,
-                Err(error) => return Err(error.into()),
-            },
-            Destination::New { .. } => None,
-        };
-        Ok(match session {
+        Ok(match destination.session() {
             Some(session) => {
-                state.chats.insert(target.into(), session);
+                state.routes.insert(target.into(), session);
                 Ok((session, self.rerouted(archived, session).await?))
             }
             None => Err(match archived {

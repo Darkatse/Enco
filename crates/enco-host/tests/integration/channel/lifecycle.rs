@@ -1,4 +1,5 @@
 use super::*;
+use crate::support::sides;
 
 #[tokio::test]
 async fn archive_listing_and_invalid_child_selection_are_receipts_not_connection_failures() {
@@ -13,7 +14,7 @@ async fn archive_listing_and_invalid_child_selection_are_receipts_not_connection
         mut sending,
         ..
     } = harness(dir.path(), provider).await;
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("hello".into()))])
@@ -87,7 +88,7 @@ async fn archive_listing_and_invalid_child_selection_are_receipts_not_connection
     ));
     channel.shutdown().await.unwrap();
     // Restoring a connection that followed archived identities must also remain healthy.
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(6, Action::Sessions)])
@@ -116,7 +117,7 @@ async fn named_archive_stops_following_and_halt_without_a_route_only_reports_abs
         mut sending,
         ..
     } = harness(dir.path(), provider).await;
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Halt(None))])
@@ -212,7 +213,7 @@ async fn owner_takes_over_a_child_in_a_conversation_without_waking_its_parent() 
         mut sending,
         ..
     } = controlled(kernel, store);
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("delegate".into()))])
@@ -272,7 +273,7 @@ async fn a_halt_is_accepted_with_the_update_that_brings_it() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("first")]);
     let mut h = harness(dir.path(), provider).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
     receive(&mut h.polling).await;
     let message = Action::Message("hello".into());
     let (text, _) = conversation::command(&mut h, update(1, message)).await;
@@ -280,8 +281,9 @@ async fn a_halt_is_accepted_with_the_update_that_brings_it() {
     // An update without its halt is refused, which would stop the connection.
     let db = rusqlite::Connection::open(store_paths(dir.path()).db).unwrap();
     db.execute_batch(
-        "CREATE TRIGGER refuse_lone_update BEFORE INSERT ON connection_updates
-         WHEN NOT EXISTS(SELECT 1 FROM inbox WHERE json_extract(event,'$.body.kind')='halt')
+        "CREATE TRIGGER refuse_lone_update BEFORE INSERT ON connection_commits
+         WHEN NEW.update_key IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM inbox WHERE json_extract(event,'$.body.kind')='halt')
          BEGIN SELECT RAISE(ABORT, 'an update without its halt'); END;",
     )
     .unwrap();
@@ -322,7 +324,7 @@ async fn halting_and_archiving_a_stopped_session_answer_the_owner_and_keep_the_c
         mut sending,
         ..
     } = controlled(Kernel::start(deps).await.unwrap(), store.clone());
-    let channel = start(&kernel, &store, &adapter);
+    let channel = start(&kernel, &store, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Halt(Some("broken".into())))])
@@ -357,4 +359,56 @@ async fn halting_and_archiving_a_stopped_session_answer_the_owner_and_keep_the_c
     assert_ne!(kernel.open_session("broken").await.unwrap().id, broken.id);
     channel.shutdown().await.unwrap();
     kernel.shutdown().await.unwrap();
+}
+
+/// The channel is stopped while a message waits for a Session that works on something else. The
+/// Session answers it and is archived. The answer is delivered once the channel is back, and the
+/// connection has nothing more to do with the Session then.
+#[tokio::test]
+async fn what_a_session_answered_before_its_archive_is_delivered_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let (provider, [mut prompts, _backup]) = sides::provider();
+    let (kernel, store) = kernel(dir.path(), provider).await;
+    let mut h = controlled(kernel, store);
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    receive(&mut h.polling).await;
+    conversation::command(&mut h, update(1, Action::SelectSession("work".into()))).await;
+    let work = h.kernel.find_session("work").await.unwrap();
+    let errand = Event {
+        id: EventId::new(),
+        session: work.id,
+        source: EventSource::Cli,
+        body: EventBody::UserMessage {
+            text: "take your time".into(),
+            attachments: vec![],
+            unviewable: vec![],
+            earlier: vec![],
+            quote: None,
+        },
+        received_at: Utc::now(),
+    };
+    h.kernel.accept(&[errand], None).await.unwrap();
+    let busy = receive(&mut prompts).await;
+    let question = update(2, Action::Message("how far is it".into()));
+    h.updates.send(vec![question]).await.unwrap();
+    receive(&mut h.polling).await;
+    channel.shutdown().await.unwrap();
+    let mut entries = h.kernel.subscribe(work.id).await.unwrap();
+    busy.respond(reply("done"));
+    receive(&mut prompts).await.respond(reply("two hours"));
+    finish(&mut entries).await;
+    h.kernel.archive("work").await.unwrap();
+
+    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let answer = receive(&mut h.sending).await;
+    assert_eq!(answer.text, "two hours");
+    answer.result.send(Ok(())).unwrap();
+    let let_go = |state: &Value| state["followed"] == json!({});
+    children::state_where(&h, let_go).await;
+    channel.shutdown().await.unwrap();
+    let account = bot();
+    let to_follow = h.store.sessions_to_follow(&account, SessionChange::Any);
+    assert!(to_follow.await.unwrap().is_empty());
+    assert!(h.sending.try_recv().is_err());
+    h.kernel.shutdown().await.unwrap();
 }

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::clock::SteadyClock;
 use chrono::SubsecRound;
-use enco_core::{DateTime, NodeId, Utc};
+use enco_core::{AbsenceId, DateTime, NodeId, Utc};
 use enco_kernel::LostContact;
 use enco_space::{Lease, Moment, Term};
 use rusqlite::Connection;
@@ -98,6 +98,36 @@ impl OwnLease {
         self.wanted.notified().await;
     }
 
+    /// Have the node ask to be confirmed now, and not only the next time it does by itself.
+    pub(in crate::store) fn ask_soon(&self) {
+        self.wanted.notify_one();
+    }
+
+    /// Wait until the control plane has confirmed what this node asked at `since` or later.
+    pub(in crate::store) async fn until_confirmed_since(&self, since: Moment) {
+        let mut confirmed = self.confirmed();
+        let renewed = |confirmed: &Confirmed| confirmed.lease.renewed() >= Some(since);
+        while !renewed(&confirmed.borrow_and_update()) {
+            self.ask_soon();
+            // The sender is this lease's own.
+            let _ = confirmed.changed().await;
+        }
+    }
+
+    /// How much longer this node goes on with what stays with it for `term`, unless it is confirmed
+    /// again; none when it does not now.
+    ///
+    /// It goes by what it reads of itself: that it is `absent`, or is not.
+    pub(in crate::store) fn remains(
+        &self,
+        absent: Option<AbsenceId>,
+        term: Term,
+    ) -> Option<Duration> {
+        let runs_out = self.confirmed.borrow().lease.runs_out(absent, term)?;
+        let remains = runs_out.0.checked_sub(self.now().0)?;
+        (!remains.is_zero()).then_some(remains)
+    }
+
     /// Whether `node`, whose database this is, goes on with the trees it holds now.
     pub(in crate::store) fn goes_on(
         &self,
@@ -169,7 +199,7 @@ impl SpaceStore {
             if self.database.read(goes_on).await? {
                 return Ok(());
             }
-            self.lease.wanted.notify_one();
+            self.lease.ask_soon();
             // Both senders are this store's own.
             tokio::select! {
                 _ = confirmed.changed() => {}
