@@ -181,19 +181,7 @@ impl Receiver {
         while let Some(result) = self.acknowledgments.try_join_next() {
             result.map_err(|error| task_error(format!("channel acknowledgment task: {error}")))?;
         }
-        let origin = self.record(&arrival).await?;
-        let reading = self
-            .connection
-            .transport
-            .mapper
-            .call(async |guest, store| {
-                guest
-                    .call_received(store, &self.identity, self.state.as_ref(), &arrival)
-                    .await
-            })
-            .await
-            .map_err(|failure| convert::failure(failure, false, origin))?
-            .map_err(|fault| convert::fault(fault, origin))?;
+        let (reading, origin) = self.interpreted(&arrival).await?;
         let wire::Reading {
             messages,
             state,
@@ -262,6 +250,42 @@ impl Receiver {
         })
     }
 
+    /// What the mapper asks of the host after `arrival`, and the origin of what it gives.
+    ///
+    /// The call is recorded when it fails or asks for anything. One that asks for nothing, such as
+    /// for a poll that brought no news, leaves nothing that would be traced back to it.
+    async fn interpreted(
+        &self,
+        arrival: &wire::Arrival,
+    ) -> Result<(wire::Reading, Option<MappingOrigin>), ChannelCallError> {
+        let mut interpreted = self
+            .connection
+            .transport
+            .mapper
+            .call(async |guest, store| {
+                guest
+                    .call_received(store, &self.identity, self.state.as_ref(), arrival)
+                    .await
+            })
+            .await
+            .map_err(|failure| convert::failure(failure, false, None))
+            .and_then(|reading| reading.map_err(|fault| convert::fault(fault, None)));
+        if let Ok(reading) = &mut interpreted {
+            // A mapper may give back the state it was given, which changes nothing.
+            let given = self.state.as_ref();
+            reading.state.take_if(|state| given == Some(state));
+        }
+        let origin = match &interpreted {
+            Ok(reading) if asks_nothing(reading) => None,
+            Ok(_) | Err(_) => self.record(arrival).await?,
+        };
+        match interpreted {
+            Ok(reading) => Ok((reading, origin)),
+            Err(fault) => Err(ChannelFault { origin, ..fault }.into()),
+        }
+    }
+
+    /// Record the call that interprets `arrival`; none for a timer, which is no external input.
     async fn record(
         &self,
         arrival: &wire::Arrival,
@@ -282,6 +306,24 @@ impl Receiver {
             "state": self.state, "arrival": arrival,
         })).await.map(Some).map_err(Into::into)
     }
+}
+
+/// Whether the mapper leaves the host nothing to accept, keep or do.
+fn asks_nothing(reading: &wire::Reading) -> bool {
+    let wire::Reading {
+        messages,
+        state,
+        frames,
+        acknowledgments,
+        timer,
+        reconnect,
+    } = reading;
+    messages.is_empty()
+        && state.is_none()
+        && frames.is_empty()
+        && acknowledgments.is_empty()
+        && timer.is_none()
+        && !reconnect
 }
 
 fn task_error(message: impl Into<String>) -> ChannelCallError {

@@ -429,7 +429,7 @@ impl Adapter for Speaking {
         _: &str,
         _: Option<&str>,
         _: &ChannelActivityUpdate,
-    ) -> Result<Option<ChannelSent>, ChannelCallError> {
+    ) -> Result<Option<String>, ChannelCallError> {
         Ok(None)
     }
     async fn presence(&self, _: &str) -> Result<(), ChannelCallError> {

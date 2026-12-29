@@ -8498,10 +8498,11 @@ Answer an accepted message after its receipt acknowledgment completes.
 ### `ChannelAdapter::activity`
 
 ```rust
-async fn activity(&self, target: &str, shown: Option<&str>, update: &ChannelActivityUpdate) -> Result<Option<ChannelSent>, ChannelCallError>
+async fn activity(&self, target: &str, shown: Option<&str>, update: &ChannelActivityUpdate) -> Result<Option<String>, ChannelCallError>
 ```
 
-Create, refresh, rewrite or remove a Run's view; returns the recorded response, if any.
+Create, refresh, rewrite or remove a Run's view; returns the protocol's ID for it, if the
+protocol gives one.
 
 ### `ChannelAdapter::presence`
 

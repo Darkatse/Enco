@@ -1,4 +1,4 @@
-//! Records the external input a pure mapper is about to read, so every output keeps its source.
+//! Records the external input that a pure mapper reads, so what comes of it keeps its source.
 //!
 //! A record holds the mapper code, the export and its complete arguments, with each response body
 //! stored as evidence of its own; channel mappers and Providers share this one form.
@@ -7,8 +7,8 @@ use enco_core::{CodeRef, ContentHash, MappingOrigin, MappingRecord};
 use enco_kernel::{Store, StoreError};
 use serde_json::{Value, json};
 
-/// Store the record of one call to `export` before it runs, and return where its outputs come
-/// from; a call with several outputs indexes them from this origin.
+/// Store the record of one call to `export`, and return where its outputs come from; a call with
+/// several outputs indexes them from this origin.
 pub(crate) async fn record(
     store: &dyn Store,
     code: CodeRef,

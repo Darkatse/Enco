@@ -316,13 +316,14 @@ pub trait ChannelAdapter: Send + Sync {
     async fn commands(&self, commands: &[ChannelCommand]) -> Result<(), ChannelCallError>;
     /// Answer an accepted message after its receipt acknowledgment completes.
     async fn respond(&self, handle: &str, text: Option<&str>) -> Result<(), ChannelCallError>;
-    /// Create, refresh, rewrite or remove a Run's view; returns the recorded response, if any.
+    /// Create, refresh, rewrite or remove a Run's view; returns the protocol's ID for it, if the
+    /// protocol gives one.
     async fn activity(
         &self,
         target: &str,
         shown: Option<&str>,
         update: &ChannelActivityUpdate,
-    ) -> Result<Option<ChannelSent>, ChannelCallError>;
+    ) -> Result<Option<String>, ChannelCallError>;
     /// Show in `target` that the Agent is working, when the protocol can; nothing is kept.
     async fn presence(&self, target: &str) -> Result<(), ChannelCallError>;
     /// Open a child Session's own conversation beside `beside`, returning its ID.

@@ -437,10 +437,11 @@ impl Connection {
                         .close_conversation(&request.target)
                         .await
                         .map(|()| None),
-                    Operation::Activity { shown, update, .. } => adapter
-                        .activity(&request.target, shown.as_deref(), update)
-                        .await
-                        .map(|sent| sent.and_then(|sent| sent.message)),
+                    Operation::Activity { shown, update, .. } => {
+                        adapter
+                            .activity(&request.target, shown.as_deref(), update)
+                            .await
+                    }
                     Operation::Presence { .. } => {
                         adapter.presence(&request.target).await.map(|()| None)
                     }

@@ -1,7 +1,9 @@
 #![expect(clippy::unwrap_used, reason = "fixtures fail the test with context")]
 use crate::support::channel;
 use enco_core::{MappingRecord, Outgoing};
-use enco_kernel::{CHANNEL_UNANSWERED_MAX, ChannelCallError, Store};
+use enco_kernel::{
+    CHANNEL_UNANSWERED_MAX, ChannelActivityUpdate, ChannelCallError, ChannelReading, Store,
+};
 use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
@@ -94,6 +96,48 @@ async fn recorded_channel_calls() {
         channel::reading(adapter.clone(), None).await,
         Err(ChannelCallError::Store(_))
     ));
+}
+
+/// A connection is polled day and night, and shows its views again and again. What leaves nothing
+/// to trace back to it is not kept; a failure is.
+#[tokio::test]
+async fn a_poll_without_news_and_an_answered_view_leave_no_record() {
+    let server = MockServer::start().await;
+    let (root, store, adapter) = channel::telegram(&server).await;
+    let answer = |method: &str, status: u16, body: Value| {
+        Mock::given(path(format!("/bot42:test-secret/{method}")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .mount(&server)
+    };
+    answer("getUpdates", 200, json!({"ok": true, "result": []})).await;
+    answer("deleteMessage", 200, json!({"ok": true, "result": true})).await;
+    let refused = json!({"ok": false, "error_code": 400, "description": "Bad Request"});
+    answer("sendChatAction", 400, refused).await;
+    let recorded = async |export: &str| {
+        let evidence = crate::support::evidence(root.path(), &*store).await;
+        let records = evidence.iter().map(|bytes| serde_json::from_slice(bytes));
+        let records = records.filter_map(Result::<MappingRecord, _>::ok);
+        records.filter(|record| record.export == export).count()
+    };
+    let polled = async |state: Option<Value>| {
+        let reading = channel::reading(adapter.clone(), state).await.unwrap();
+        let ChannelReading::Batch { protocol, .. } = reading else {
+            panic!("unexpected reset")
+        };
+        protocol
+    };
+    let state = polled(None).await;
+    assert!(state.is_some(), "the first poll gives the state");
+    assert_eq!(recorded("channel.received").await, 1);
+    assert_eq!(polled(state).await, None);
+    assert_eq!(recorded("channel.received").await, 1);
+
+    let removed = adapter.activity("9", Some("7"), &ChannelActivityUpdate::Remove);
+    assert_eq!(removed.await.unwrap(), None);
+    assert_eq!(recorded("channel.answered").await, 0);
+    let fault = channel::fault(adapter.presence("9").await);
+    let record = mapping(&*store, fault.origin.unwrap().call).await;
+    assert_eq!(record.export, "channel.answered");
 }
 
 async fn mapping(store: &dyn Store, hash: enco_core::ContentHash) -> MappingRecord {

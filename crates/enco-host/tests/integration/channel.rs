@@ -371,7 +371,7 @@ impl Adapter for ControlledChannel {
         target: &str,
         shown: Option<&str>,
         update: &ChannelActivityUpdate,
-    ) -> Result<Option<ChannelSent>, ChannelCallError> {
+    ) -> Result<Option<String>, ChannelCallError> {
         if !self.activity_enabled.load(Ordering::SeqCst) {
             return Ok(None);
         }
@@ -384,15 +384,7 @@ impl Adapter for ControlledChannel {
                 result,
             })
             .unwrap();
-        done.await
-            .unwrap()
-            .map(|message| {
-                Some(ChannelSent {
-                    message,
-                    origin: origin(),
-                })
-            })
-            .map_err(Into::into)
+        done.await.unwrap().map_err(Into::into)
     }
     async fn presence(&self, target: &str) -> Result<(), ChannelCallError> {
         // Tests that do not watch presence drop its receiver.

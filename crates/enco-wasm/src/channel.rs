@@ -1,4 +1,5 @@
-//! Executes pure channel mappers, recording response calls before invocation and owning HTTP secrets.
+//! Executes pure channel mappers, recording the calls that something comes of and owning HTTP
+//! secrets.
 //!
 //! Asking the service who an account is takes no hold of it. Every other request does: it goes out
 //! through a [`Connection`], which has one, and waits there while this node may not send.
@@ -239,23 +240,36 @@ impl Transport {
         host_imports::http(&self.mapper.plugin.http, credentials, request).await
     }
 
+    /// The ID in `response`, the service's answer to a request, if it gives one.
+    ///
+    /// Only a failure is recorded here. Of a success, only a message the owner was sent refers to
+    /// its answer, so [`send`](ChannelAdapter::send) records that itself.
     async fn answered(
         &self,
-        response: wire::HttpResponse,
-    ) -> Result<ChannelSent, ChannelCallError> {
-        let origin = self
-            .record(
-                "answered",
-                json!({"response": self.response_record(&response).await?}),
-            )
-            .await?;
-        let message = self
+        response: &wire::HttpResponse,
+    ) -> Result<Option<String>, ChannelCallError> {
+        let answered = self
             .mapper
-            .call(async |guest, store| guest.call_answered(store, &response).await)
+            .call(async |guest, store| guest.call_answered(store, response).await)
             .await
-            .map_err(|failure| convert::failure(failure, true, Some(origin)))?
-            .map_err(|fault| convert::fault(fault, Some(origin)))?;
-        Ok(ChannelSent { message, origin })
+            .map_err(|failure| convert::failure(failure, true, None))
+            .and_then(|answered| answered.map_err(|fault| convert::fault(fault, None)));
+        match answered {
+            Ok(id) => Ok(id),
+            Err(fault) => {
+                let origin = Some(self.record_answer(response).await?);
+                Err(ChannelFault { origin, ..fault }.into())
+            }
+        }
+    }
+
+    /// Record the call that reads `response`, the service's answer to a request.
+    async fn record_answer(
+        &self,
+        response: &wire::HttpResponse,
+    ) -> Result<MappingOrigin, StoreError> {
+        let arguments = json!({"response": self.response_record(response).await?});
+        self.record("answered", arguments).await
     }
 }
 
@@ -319,7 +333,10 @@ impl ChannelAdapter for Connection {
             .await
             .map_err(|failure| convert::failure(failure, false, None))?
             .map_err(|fault| convert::fault(fault, None))?;
-        self.transport.answered(self.http(request).await?).await
+        let response = self.http(request).await?;
+        let message = self.transport.answered(&response).await?;
+        let origin = self.transport.record_answer(&response).await?;
+        Ok(ChannelSent { message, origin })
     }
 
     async fn commands(&self, commands: &[ChannelCommand]) -> Result<(), ChannelCallError> {
@@ -332,7 +349,7 @@ impl ChannelAdapter for Connection {
             .await
             .map_err(|failure| convert::failure(failure, false, None))?;
         for request in requests {
-            self.transport.answered(self.http(request).await?).await?;
+            self.transport.answered(&self.http(request).await?).await?;
         }
         Ok(())
     }
@@ -356,7 +373,7 @@ impl ChannelAdapter for Connection {
         target: &str,
         shown: Option<&str>,
         update: &ChannelActivityUpdate,
-    ) -> Result<Option<ChannelSent>, ChannelCallError> {
+    ) -> Result<Option<String>, ChannelCallError> {
         let update = convert::activity_update(update);
         let request = self
             .transport
@@ -368,7 +385,7 @@ impl ChannelAdapter for Connection {
             return Ok(None);
         };
         let response = self.http(request).await?;
-        self.transport.answered(response).await.map(Some)
+        self.transport.answered(&response).await
     }
 
     async fn presence(&self, target: &str) -> Result<(), ChannelCallError> {
@@ -379,7 +396,7 @@ impl ChannelAdapter for Connection {
             .await
             .map_err(|failure| convert::failure(failure, false, None))?;
         if let Some(request) = request {
-            self.transport.answered(self.http(request).await?).await?;
+            self.transport.answered(&self.http(request).await?).await?;
         }
         Ok(())
     }
@@ -435,7 +452,7 @@ impl ChannelAdapter for Connection {
             .await
             .map_err(|failure| convert::failure(failure, false, None))?;
         if let Some(request) = request {
-            self.transport.answered(self.http(request).await?).await?;
+            self.transport.answered(&self.http(request).await?).await?;
         }
         Ok(())
     }
