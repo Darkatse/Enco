@@ -17,6 +17,7 @@ pub mod membership;
 pub mod memory;
 mod process_group;
 mod questions;
+mod removal;
 pub mod secrets;
 mod sqlite;
 pub mod status;

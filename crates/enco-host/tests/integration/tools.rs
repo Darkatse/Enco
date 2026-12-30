@@ -134,6 +134,40 @@ async fn shell_drains_both_pipes_preserves_exit_status_and_reports_timeout() {
 }
 
 #[tokio::test]
+async fn nothing_of_a_command_runs_when_a_removal_in_it_would_take_away_what_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::create_dir(at("home")).unwrap();
+    let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();
+    let tools = native_tools(working_dir.node, home_at(&at("home")), secrets(&[])).unwrap();
+    let shell = find(&tools, "shell_exec");
+    // The command removes nothing even when it does run: its `rm` is a function that leaves a mark.
+    let run = |variable: &str| {
+        let home = at("home");
+        let command = format!(
+            "rm() {{ touch removed; }}; unset NOPE; touch began; rm -rf \"{variable}{}\"",
+            home.display()
+        );
+        let shell = shell.clone();
+        let working_dir = working_dir.clone();
+        async move {
+            let input = serde_json::json!({ "command": command });
+            call(&working_dir, &*shell, input).await
+        }
+    };
+
+    let Outcome::Failed { failure } = run("$NOPE").await else {
+        panic!("the command ran");
+    };
+    assert_eq!(failure.code, code::TOOL_INVALID_ARGUMENTS);
+    assert!(!at("began").exists(), "{}", failure.message);
+
+    // Written as the refusal says, it does run, and stops at the variable.
+    assert!(matches!(run("${NOPE:?}").await, Outcome::Ok { value, .. } if value["exit_code"] != 0));
+    assert!(at("began").exists() && !at("removed").exists());
+}
+
+#[tokio::test]
 async fn a_command_gets_the_registered_variables_and_its_output_hides_the_secrets_among_them() {
     let dir = tempfile::tempdir().unwrap();
     let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();

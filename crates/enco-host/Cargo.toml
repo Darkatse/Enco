@@ -27,12 +27,15 @@ toml = { workspace = true }
 toml_edit = { workspace = true }
 serde_json = { workspace = true }
 ignore = { workspace = true }
+globset = { workspace = true }
 similar = { workspace = true }
 chrono = { workspace = true }
 data-encoding = { workspace = true }
 ulid = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-bash = { workspace = true }
 
 [dev-dependencies]
 tempfile.workspace = true

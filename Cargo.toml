@@ -19,6 +19,11 @@ serde_json = "1.0.151"
 schemars = "1.2.3"
 rustdoc-types = "0.61.0"                 # matches the pinned toolchain's rustdoc JSON format
 ignore = "0.4.33"
+globset = "0.4.20"                       # already brought by `ignore`
+# Reads the commands the Agent gives the shell; only `enco-host` uses it. Its C is built from source,
+# as SQLite's is.
+tree-sitter = "0.27.3"
+tree-sitter-bash = "0.25.1"
 similar = "3.2.0"
 thiserror = "2.0.21"
 anyhow = "1.0.104"

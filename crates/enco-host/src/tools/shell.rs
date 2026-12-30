@@ -1,6 +1,11 @@
 //! The shell tool: running a command in the working directory with a time limit and bounded output.
 use super::{LocalPaths, failure::*};
-use crate::{environment::ChildEnvironment, limits::*, process_group::ProcessGroup};
+use crate::{
+    environment::ChildEnvironment,
+    limits::*,
+    process_group::ProcessGroup,
+    removal::{self, ProtectedDirectories},
+};
 use async_trait::async_trait;
 use enco_core::*;
 use enco_kernel::{CallContext, Secrets, Tool};
@@ -48,7 +53,9 @@ impl Shell {
                     "Execute a command with sh -c. Nonzero exit codes are returned as results. \
                      At its time limit or when cancelled, the command is killed with its whole \
                      process group. To leave something running after the command ends, start it in \
-                     the background with its output in a file: cmd > out.log 2>&1 &. Output is \
+                     the background with its output in a file: cmd > out.log 2>&1 &. In a path a \
+                     command removes, write a variable as \"${{DIR:?}}\": the command then stops when \
+                     the variable is empty. Output is \
                      collected for up to {} ms after the end. The command gets ENCO_HOME, which is the \
                      Enco home, and the variables registered under [env] in config.toml; where the \
                      output holds a secret's value as one of them gave it, [redacted:<secret>] \
@@ -94,6 +101,8 @@ impl Shell {
             None => self.paths.working_dir(&ctx.working_dir).await?.to_owned(),
             Some(cwd) => self.paths.resolve(&ctx.working_dir, cwd).await?,
         };
+        self.check_removals(&arguments.command, &ctx.working_dir)
+            .await?;
         // The variables are those the Round pinned; a secret's value is the one open now.
         let environment = ChildEnvironment::new(
             self.paths.home.clone(),
@@ -106,6 +115,24 @@ impl Shell {
         let started = ProcessGroup::start(command)
             .map_err(|e| failure(code::TOOL_FAILED, format!("{}: {e}", cwd.display())))?;
         Ok(run(started, &environment, arguments.timeout_ms, &ctx.cancel).await)
+    }
+
+    /// Refuse `command` when a removal in it leads where it should not.
+    async fn check_removals(&self, command: &str, working_dir: &WorkingDir) -> Result<(), Failure> {
+        let (command, home) = (command.to_owned(), self.paths.home.clone());
+        let working_dir = working_dir.path().to_owned();
+        let checked = tokio::task::spawn_blocking(move || {
+            let user_home = std::env::home_dir();
+            let protected = ProtectedDirectories::new(user_home, &home, &working_dir);
+            removal::check(&command, &protected)
+        });
+        match checked.await {
+            Ok(checked) => checked.map_err(|refusal| {
+                invalid(format!("nothing in the command was executed: {refusal}"))
+            }),
+            // A blocking task that started is never cancelled, so it panicked.
+            Err(error) => std::panic::resume_unwind(error.into_panic()),
+        }
     }
 }
 
