@@ -10,54 +10,14 @@ use enco_core::{Addresses, EventId, Home, MemberKind};
 use enco_host::{Entrant, JoinAs, SpaceStore, secrets::ensure_key_pair};
 use enco_link::Keys;
 use std::{
-    io::ErrorKind,
-    net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket},
+    net::SocketAddr,
     path::Path,
     process::{Output, Stdio},
-    sync::atomic::{AtomicU16, Ordering},
     time::Duration,
 };
 use support::*;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
-
-/// A loopback address for a node to declare, at a UDP port that is free and stays free until
-/// the node binds it.
-fn free_address() -> SocketAddr {
-    let ask = |port| {
-        let asks = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let patience = Duration::from_millis(100);
-        asks.set_read_timeout(Some(patience)).unwrap();
-        asks.connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-        asks.send(&[0]).and_then(|_| asks.recv(&mut [0]))
-    };
-    (Ipv4Addr::LOCALHOST, free_port(ask)).into()
-}
-
-/// A TCP port for a relay to listen at, free and staying free until the relay binds it.
-fn free_tcp_port() -> u16 {
-    free_port(|port| TcpStream::connect((Ipv4Addr::LOCALHOST, port)))
-}
-
-/// A port at which nothing listens, for it refuses what `ask` asks of it. It stays free until
-/// whoever wants it binds it.
-///
-/// It is asked and not bound to find out: a process that a test starts at that moment may inherit
-/// the socket, and would keep the port for as long as it runs.
-///
-/// The ports lie below the range the system assigns from, and each is handed out once. So no
-/// socket that asks the system for a port, in this process or another, takes one in between.
-fn free_port<T>(ask: impl Fn(u16) -> std::io::Result<T>) -> u16 {
-    static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
-    // Processes that run at once start apart.
-    let start = u16::try_from(std::process::id() % 100).unwrap() * 100;
-    loop {
-        let port = 20_000 + (start + HANDED_OUT.fetch_add(1, Ordering::Relaxed)) % 10_000;
-        if ask(port).is_err_and(|error| error.kind() == ErrorKind::ConnectionRefused) {
-            return port;
-        }
-    }
-}
 
 /// What the node named `name` brings to a Space, over the key files of the home at `paths` as
 /// `enco` lays them out, declaring `addresses`.

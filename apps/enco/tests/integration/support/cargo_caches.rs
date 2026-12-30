@@ -64,6 +64,16 @@ pub fn link_cargo_caches(root: &Path, scenario: &str) {
     }
 }
 
+/// Compile the plugin `name` of the home at `root`, which is linked to its caches.
+///
+/// When Enco builds it next, it is compiled already. So a test that waits for a Run which builds it
+/// waits for the Run, and not for however long the machine takes to compile.
+pub fn compile_plugin(root: &Path, name: &str) {
+    // Cargo tells packages apart by their paths, and Enco gives it the one that no link is in.
+    let package = root.join("plugins").join(name).canonicalize().unwrap();
+    compile(&package, &root.join(".data"));
+}
+
 /// A set in a new directory of `sets`, in which the dependencies of all plugins are compiled.
 fn compile_dependencies(repository: &Path, sets: &Path) -> TempDir {
     let set = TempDir::new_in(sets).unwrap();
@@ -77,14 +87,14 @@ fn compile_dependencies(repository: &Path, sets: &Path) -> TempDir {
         fs::copy(repository.join(file), set.path().join(file)).unwrap();
     }
     for plugin in PLUGINS {
-        compile(set.path(), plugin);
+        compile(&set.path().join(plugin), set.path());
     }
     set
 }
 
-/// Compile `plugin` in the caches of `set` as Enco compiles a plugin. Cargo takes a dependency
-/// from a cache only if it was compiled with the same options.
-fn compile(set: &Path, plugin: &str) {
+/// Compile the plugin at `package` in the caches in `set` as Enco compiles it. Cargo takes from a
+/// cache only what was compiled with the same options.
+fn compile(package: &Path, set: &Path) {
     let [components, manuals] = CACHES;
     for (stage, option, cache) in [
         ("clippy", "--release", components),
@@ -92,7 +102,7 @@ fn compile(set: &Path, plugin: &str) {
         ("doc", "--no-deps", manuals),
     ] {
         let output = Command::new("cargo")
-            .current_dir(set.join(plugin))
+            .current_dir(package)
             .args([stage, "--lib", option, "--target", "wasm32-wasip2"])
             .arg("--target-dir")
             .arg(set.join(cache))

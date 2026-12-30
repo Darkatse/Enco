@@ -8,11 +8,15 @@
 pub mod bot;
 mod cargo_caches;
 pub mod channel;
+// The fixture of `enco-link`, whose links these nodes listen with.
+#[path = "../../../../../crates/enco-link/tests/integration/support/ports.rs"]
+mod ports;
 
 use crate::{client, protocol::ServerMessage};
-pub use cargo_caches::link_cargo_caches;
+pub use cargo_caches::{compile_plugin, link_cargo_caches};
 use enco_core::*;
 use enco_host::{FullNodeStore, MachineClock, SpaceStore, StorePaths};
+pub use ports::{free_address, free_tcp_port};
 use serde_json::json;
 use std::{
     path::{Path, PathBuf},

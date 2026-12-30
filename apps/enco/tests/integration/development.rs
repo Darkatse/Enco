@@ -302,6 +302,7 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
     document["plugin"] = json!({"alpha": {"config": {"label": "value"}}});
     write_config(&daemon, &document);
     let config_bytes = write_owner_files(&home);
+    support::compile_plugin(&home, "alpha");
     let first = acceptance::register_with_agent(&daemon).await;
     let (first_code, first_alpha) = running_alpha(&daemon, &first).await;
     let registration = serde_json::from_value(first["id"].clone()).unwrap();

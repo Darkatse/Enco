@@ -15,14 +15,14 @@ use enco_space::SpaceVersion;
 use iroh::{Endpoint, endpoint::Builder};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs};
 use std::{
-    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
-    sync::{
-        Arc,
-        atomic::{AtomicU16, Ordering},
-    },
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    sync::Arc,
     time::Duration,
 };
 use tokio::sync::watch;
+
+mod ports;
+pub use ports::{free_address, free_tcp_port};
 
 /// The protocol the link's endpoint speaks, as a peer that is not a link names it.
 pub const ALPN: &[u8] = b"enco/link";
@@ -138,34 +138,6 @@ pub fn without(removed: &[&Member], members: &[&Member]) -> Arc<KnownNodes> {
         removed: records(removed),
         ..KnownNodes::default()
     })
-}
-
-/// A loopback address for a node to declare, at a UDP port that is free and stays free until
-/// the node binds it.
-pub fn free_address() -> SocketAddr {
-    let free = |port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok();
-    (Ipv4Addr::LOCALHOST, free_port(free)).into()
-}
-
-/// A TCP port for a relay to listen at, free and staying free until the relay binds it.
-pub fn free_tcp_port() -> u16 {
-    free_port(|port| TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok())
-}
-
-/// A port that `free` finds free, which stays free until whoever asked binds it.
-///
-/// The ports lie below the range the system assigns from, and each is handed out once. So no
-/// socket that asks the system for a port, in this process or another, takes one in between.
-fn free_port(free: impl Fn(u16) -> bool) -> u16 {
-    static HANDED_OUT: AtomicU16 = AtomicU16::new(0);
-    // Processes that run at once start apart.
-    let start = u16::try_from(std::process::id() % 100).unwrap() * 100;
-    loop {
-        let port = 20_000 + (start + HANDED_OUT.fetch_add(1, Ordering::Relaxed)) % 10_000;
-        if free(port) {
-            return port;
-        }
-    }
 }
 
 /// Wait until the port of `address`, which a link dropped in this process listened at, is
