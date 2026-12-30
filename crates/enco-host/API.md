@@ -12,6 +12,7 @@ Native storage, tools and context policies.
 - module `membership` — Changing who the Space's members are, and what this node declares of itself.
 - module `memory` — The owner's memories: the control plane decides them, the store holds them, and a derived index finds them.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
+- module `stand_in` — The `rm` that a command finds before the real one, and that only gives way to it when nothing protected would be lost.
 - module `status` — Enco's state as `self_status` and `enco status` report it, what in it needs attention, what to do next, and the operational documents rendered from those facts.
 - enum `CreatedTo` — What a store's database was created to do, recorded once by the first command that founds or joins a Space with it.
 - struct `Entrant` — What a node brings to a Space besides its identity, whether it founds the Space or joins it.
@@ -7491,6 +7492,69 @@ pub const REPORT_WAIT: std::time::Duration = _;
 ```
 
 How long a status waits for another node's report.
+
+# module `enco_host::stand_in`
+
+`src/removal/stand_in.rs`
+
+The `rm` that a command finds before the real one, and that only gives way to it when nothing
+protected would be lost.
+
+It is Enco's own program, called by the name `rm` through a link. This module holds what the
+daemon and that program agree on; giving way to the real `rm` is left to the program.
+
+- fn `stand_in::check` — Refuse to remove what `arguments` name, as they are given to `rm`, when that loses something protected.
+- fn `stand_in::place` — Put the stand-in in `home`: a link to `program`, which is Enco's.
+- const `stand_in::NAME` — The name the program is called by when it is the stand-in.
+- const `stand_in::VARIABLE` — The environment variable that tells the stand-in which directories are protected.
+
+## fn `stand_in::check`
+
+`src/removal/stand_in.rs`
+
+```rust
+pub fn check(arguments: &[std::ffi::OsString], protected: &std::ffi::OsStr) -> Result<(), impl Error + Send + Sync + 'static>
+```
+
+Refuse to remove what `arguments` name, as they are given to `rm`, when that loses something
+protected.
+
+`protected` is the value of `VARIABLE`. The error says why, in words for the Agent.
+
+## fn `stand_in::place`
+
+`src/removal/stand_in.rs`
+
+```rust
+pub async fn place(home: &enco_core::Home, program: &std::path::Path) -> io::Result<()>
+```
+
+Put the stand-in in `home`: a link to `program`, which is Enco's.
+
+A link that is there already is replaced, for the program may have moved.
+
+## const `stand_in::NAME`
+
+`src/removal/stand_in.rs`
+
+```rust
+pub const NAME: &str = "rm";
+```
+
+The name the program is called by when it is the stand-in.
+
+## const `stand_in::VARIABLE`
+
+`src/removal/stand_in.rs`
+
+```rust
+pub const VARIABLE: &str = "ENCO_PROTECTED_DIRECTORIES";
+```
+
+The environment variable that tells the stand-in which directories are protected.
+
+The stand-in does not go by `HOME` and `ENCO_HOME`: a command may well change them, to try
+something in another home and then remove that.
 
 # module `enco_host::development::tree`
 

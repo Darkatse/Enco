@@ -28,6 +28,7 @@ mod provider_records;
 mod quotes;
 mod reminder;
 mod secrets;
+mod stand_in;
 mod support;
 mod telegram_images;
 mod telegram_outgoing;

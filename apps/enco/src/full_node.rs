@@ -9,7 +9,7 @@ use enco_host::{
     membership::Membership,
     memory_tool_specs, memory_tools, native_tools,
     secrets::Vault,
-    self_status_spec,
+    self_status_spec, stand_in,
     status::{NodeOverview, StatusTool, give_reports},
 };
 use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, RegistryDeps, Store, Tool};
@@ -99,6 +99,10 @@ pub(crate) async fn compose(base: Base, paths: &Paths) -> Result<FullNode> {
         clock.clone(),
     ));
     let membership_following = membership.clone().follow();
+    let program = std::env::current_exe().context("find the program of this process")?;
+    stand_in::place(&paths.home, &program)
+        .await
+        .context("put the `rm` for the commands of `shell_exec` in the home")?;
     let mut tools = native_tools(store.node().id, paths.home.clone(), vault.clone())?;
     let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
     let development =

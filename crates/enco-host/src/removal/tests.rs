@@ -3,13 +3,10 @@
 use super::{
     LeadsTo, ProtectedDirectories, Refusal, check,
     protected::{Loss, ProtectedDirectory},
+    stand_in,
 };
 use enco_core::Home;
-use std::{
-    fs,
-    os::unix::fs::symlink,
-    path::{Path, PathBuf},
-};
+use std::{ffi::OsString, fs, os::unix::fs::symlink, path::PathBuf};
 
 /// The working directory, whose name a pattern would read otherwise.
 const WORKING_DIR: &str = "srv/notes [old]";
@@ -38,8 +35,11 @@ impl Machine {
         ] {
             fs::create_dir_all(at(path)).unwrap();
         }
-        let home = Home::new(at("home/owner/.enco")).unwrap();
-        let protected = ProtectedDirectories::new(Some(at("home/owner")), &home, &at(WORKING_DIR));
+        let protected = ProtectedDirectories {
+            user_home: Some(at("home/owner")),
+            enco_home: Home::new(at("home/owner/.enco")).unwrap(),
+            working_dir: at(WORKING_DIR),
+        };
         Self {
             directory,
             protected,
@@ -56,6 +56,11 @@ impl Machine {
         // space in it, so it stands in quotes.
         let directory = self.directory.path().to_str().unwrap();
         check(&command.replace('@', directory), &self.protected).err()
+    }
+
+    /// What removing `paths` would lose.
+    fn loss(&self, paths: &[PathBuf]) -> Option<Loss> {
+        self.protected.on_disk().loss(paths)
     }
 
     fn user_home(&self) -> ProtectedDirectory {
@@ -229,7 +234,7 @@ fn a_path_written_out_is_refused_only_when_it_loses_something_protected() {
     ] {
         let refusal = machine.refusal(command).expect(command);
         assert!(
-            matches!(&refusal, Refusal::WrittenOut { loss: lost, .. } if *lost == loss),
+            matches!(&refusal, Refusal::Alone { loss: lost, .. } if *lost == loss),
             "{command}: {refusal:?}"
         );
     }
@@ -245,6 +250,8 @@ fn what_one_call_removes_counts_together() {
         ("find ~/docs ~/photos -delete", "find"),
         // The variable has no part in it.
         ("rm -rf ~/docs ~/photos ~/report-$DATE", "rm"),
+        // What one of them loses alone is not all that is lost.
+        ("rm -rf /usr ~/docs ~/photos", "rm"),
     ] {
         assert_eq!(
             machine.refusal(command),
@@ -291,7 +298,7 @@ fn a_slash_behind_a_wildcard_counts_as_the_shell_counts_it() {
         assert!(
             matches!(
                 machine.refusal(followed),
-                Some(Refusal::WrittenOut { loss: Loss::Directory(lost), .. }) if lost == machine.user_home()
+                Some(Refusal::Alone { loss: Loss::Directory(lost), .. }) if lost == machine.user_home()
             ),
             "{followed}"
         );
@@ -354,16 +361,16 @@ fn a_link_goes_itself_unless_a_slash_follows_it() {
     let machine = Machine::new();
     let link = machine.at("link");
     symlink(machine.at("home/owner"), &link).unwrap();
-    assert_eq!(machine.protected.loss(std::slice::from_ref(&link)), None);
+    assert_eq!(machine.loss(std::slice::from_ref(&link)), None);
     let followed = PathBuf::from(format!("{}/", link.display()));
     assert_eq!(
-        machine.protected.loss(&[followed]),
+        machine.loss(&[followed]),
         Some(Loss::Directory(machine.user_home()))
     );
     // What is in it is reached through the link as well.
     let inside = ["docs", "photos"].map(|name| link.join(name));
     assert_eq!(
-        machine.protected.loss(&inside),
+        machine.loss(&inside),
         Some(Loss::Contents(machine.user_home()))
     );
 }
@@ -378,24 +385,54 @@ fn a_directory_is_emptied_only_when_all_there_is_is_named() {
             .collect()
     };
     let everything = Some(Loss::Contents(machine.working_dir()));
-    assert_eq!(machine.protected.loss(&named(&["a", "b"])), None);
-    assert_eq!(
-        machine.protected.loss(&named(&["a", "c", "b", "gone"])),
-        everything
-    );
+    assert_eq!(machine.loss(&named(&["a", "b"])), None);
+    assert_eq!(machine.loss(&named(&["a", "c", "b", "gone"])), everything);
     for name in ["b", "c"] {
         fs::remove_dir(machine.at(WORKING_DIR).join(name)).unwrap();
     }
     // The only thing there may well be what is meant.
-    assert_eq!(machine.protected.loss(&named(&["a", "gone"])), None);
+    assert_eq!(machine.loss(&named(&["a", "gone"])), None);
 }
 
 #[test]
 fn a_directory_that_is_not_there_is_not_protected() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::new(directory.path().join("no-home")).unwrap();
-    let protected = ProtectedDirectories::new(None, &home, Path::new("/nowhere/at/all"));
     let paths = [home.to_path_buf(), directory.path().to_owned()];
-    assert_eq!(protected.loss(&paths), None);
+    let protected = ProtectedDirectories {
+        user_home: None,
+        enco_home: home,
+        working_dir: "/nowhere/at/all".into(),
+    };
+    assert_eq!(protected.on_disk().loss(&paths), None);
     assert_eq!(check("rm -rf ~", &protected), Ok(()));
+}
+
+/// The same paths get the same answer, in the text of a command and given to the `rm` it starts.
+#[test]
+fn a_command_and_the_rm_it_starts_are_refused_alike() {
+    let machine = Machine::new();
+    let told = OsString::from(serde_json::to_string(&machine.protected).unwrap());
+    let directory = machine.directory.path().display();
+    for (paths, refused) in [
+        (&["home/owner"][..], true),
+        (&["srv/"], true),
+        (&["home/owner/docs", "home/owner/photos"], true),
+        (&["srv/notes [old]/a", "srv/../home"], true),
+        (&["srv/notes [old]/a", "srv/notes [old]/b"], false),
+        (&["home/owner/docs", "gone"], false),
+    ] {
+        let paths: Vec<_> = paths.iter().map(|at| format!("{directory}/{at}")).collect();
+        let command = format!("rm -rf '{}'", paths.join("' '"));
+        // A refusal quotes the path as it is written, which here is in quotes.
+        let before = machine.refusal(&command).map(|refusal| {
+            let said = refusal.to_string();
+            said.replace("`'", "`").replace("'`", "`")
+        });
+        let given = [&["-rf".to_owned()], &*paths].concat();
+        let given: Vec<OsString> = given.into_iter().map(OsString::from).collect();
+        let during = stand_in::check(&given, &told).err();
+        assert_eq!(before.is_some(), refused, "{command}");
+        assert_eq!(before, during.map(|refusal| refusal.to_string()));
+    }
 }

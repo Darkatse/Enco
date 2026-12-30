@@ -14,6 +14,7 @@ mod protocol;
 mod roam;
 mod secret;
 mod send;
+mod stand_in;
 mod witness;
 
 use anyhow::{Context, Result};
@@ -22,7 +23,7 @@ use enco_core::{AttemptId, EventId, MemoryId, Reason, RegistrationRef, ScheduleI
 use output::show_note;
 use paths::Paths;
 use protocol::{Command, FullNodeCommand, Output};
-use std::path::PathBuf;
+use std::{path::PathBuf, process::ExitCode};
 
 #[derive(Parser)]
 #[command(
@@ -271,13 +272,21 @@ fn return_freed_memory() -> std::io::Result<()> {
         .map(drop)
 }
 
+fn main() -> Result<ExitCode> {
+    if let Some(arguments) = stand_in::arguments() {
+        return Ok(stand_in::run(&arguments));
+    }
+    run_command_line().map(|()| ExitCode::SUCCESS)
+}
+
+/// Do what the command line asks for.
 #[tokio::main]
 #[expect(clippy::too_many_lines, reason = "one dispatch arm per CLI command")]
 #[expect(
     clippy::print_stdout,
     reason = "printing the result is this command's interface"
 )]
-async fn main() -> Result<()> {
+async fn run_command_line() -> Result<()> {
     // The process's one default TLS implementation, before anything builds a TLS configuration.
     enco_link::install_crypto_provider();
     let paths = Paths::from_env()?;

@@ -31,6 +31,7 @@ pub use memory::{
     Memories, MemoryContextSource, MemoryError, MemoryList, Recall, memory_tool_specs, memory_tools,
 };
 pub use questions::answer_questions;
+pub use removal::stand_in;
 pub use status::self_status_spec;
 pub use store::{
     CONTENT_MAX_BYTES, CreatedTo, Entrant, FullNodeStore, InvalidManifest, InvalidSourcePath, Join,

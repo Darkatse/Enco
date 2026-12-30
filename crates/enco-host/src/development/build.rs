@@ -27,8 +27,9 @@ use tokio_util::sync::CancellationToken;
 /// The target every plugin component is compiled for.
 pub(crate) const TARGET: &str = "wasm32-wasip2";
 
-/// Cargo's build directory for home plugins; build logs live under it and go when it is cleaned.
-const TARGET_DIR: &str = ".data/target";
+/// Cargo's build directory for home plugins, in the home's data directory; build logs live under it
+/// and go when it is cleaned.
+const TARGET_DIR: &str = "target";
 
 /// What happened to one plugin source during an apply.
 #[derive(Serialize)]
@@ -259,7 +260,7 @@ impl Development {
                         "--message-format=json-render-diagnostics",
                         "--target-dir",
                     ])
-                    .arg(self.home.join(TARGET_DIR));
+                    .arg(self.home.data().join(TARGET_DIR));
                 if stage == "clippy" {
                     command.args(["--", "-D", "warnings"]);
                 }
@@ -352,7 +353,7 @@ impl Development {
     }
 
     async fn build_log(&self, name: &PluginName, bytes: &[u8]) -> Result<PathBuf, EntryError> {
-        let directory = self.home.join(TARGET_DIR).join("logs");
+        let directory = self.home.data().join(TARGET_DIR).join("logs");
         tokio::fs::create_dir_all(&directory)
             .await
             .map_err(|error| io(&directory, &error))?;

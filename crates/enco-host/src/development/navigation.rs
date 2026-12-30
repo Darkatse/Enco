@@ -17,11 +17,11 @@ use std::{collections::BTreeMap, path::Path};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-/// Where rustdoc builds, apart from `.data/target`.
+/// Where rustdoc builds, in the home's data directory: apart from Cargo's `target`.
 ///
 /// rustdoc's JSON is unstable, so `RUSTC_BOOTSTRAP` unlocks it on the pinned toolchain; builds with
 /// and without that variable would recompile each other's dependencies in a shared directory.
-const TARGET_DIR: &str = ".data/target-doc";
+const TARGET_DIR: &str = "target-doc";
 
 impl Development {
     /// Render the navigation manual of the source now in `plugins/<name>`.
@@ -39,7 +39,7 @@ impl Development {
             .await
             .map_err(|error| io(&location, &error))?;
         let manifest = directory.join("Cargo.toml");
-        let target = self.home.join(TARGET_DIR);
+        let target = self.home.data().join(TARGET_DIR);
         let configure = |command: &mut Command| {
             command
                 .current_dir(&directory)

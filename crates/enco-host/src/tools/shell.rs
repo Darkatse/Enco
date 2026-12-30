@@ -4,7 +4,7 @@ use crate::{
     environment::ChildEnvironment,
     limits::*,
     process_group::ProcessGroup,
-    removal::{self, ProtectedDirectories},
+    removal::{self, ProtectedDirectories, stand_in},
 };
 use async_trait::async_trait;
 use enco_core::*;
@@ -101,38 +101,36 @@ impl Shell {
             None => self.paths.working_dir(&ctx.working_dir).await?.to_owned(),
             Some(cwd) => self.paths.resolve(&ctx.working_dir, cwd).await?,
         };
-        self.check_removals(&arguments.command, &ctx.working_dir)
-            .await?;
+        let protected = ProtectedDirectories {
+            user_home: std::env::home_dir(),
+            enco_home: self.paths.home.clone(),
+            working_dir: ctx.working_dir.path().to_owned(),
+        };
+        check_removals(&arguments.command, protected.clone()).await?;
         // The variables are those the Round pinned; a secret's value is the one open now.
         let environment = ChildEnvironment::new(
             self.paths.home.clone(),
             ctx.environment,
             self.secrets.current(),
         );
-        // By its path, so that a registered `PATH` without it leaves the shell to repair with.
-        let mut command = environment.command("/bin/sh");
-        command.args(["-c", &arguments.command]).current_dir(&cwd);
+        let mut command = stand_in::shell_with_it(&environment, &arguments.command, &protected)
+            .map_err(|error| failure(code::TOOL_FAILED, error.to_string()))?;
+        command.current_dir(&cwd);
         let started = ProcessGroup::start(command)
             .map_err(|e| failure(code::TOOL_FAILED, format!("{}: {e}", cwd.display())))?;
         Ok(run(started, &environment, arguments.timeout_ms, &ctx.cancel).await)
     }
+}
 
-    /// Refuse `command` when a removal in it leads where it should not.
-    async fn check_removals(&self, command: &str, working_dir: &WorkingDir) -> Result<(), Failure> {
-        let (command, home) = (command.to_owned(), self.paths.home.clone());
-        let working_dir = working_dir.path().to_owned();
-        let checked = tokio::task::spawn_blocking(move || {
-            let user_home = std::env::home_dir();
-            let protected = ProtectedDirectories::new(user_home, &home, &working_dir);
-            removal::check(&command, &protected)
-        });
-        match checked.await {
-            Ok(checked) => checked.map_err(|refusal| {
-                invalid(format!("nothing in the command was executed: {refusal}"))
-            }),
-            // A blocking task that started is never cancelled, so it panicked.
-            Err(error) => std::panic::resume_unwind(error.into_panic()),
-        }
+/// Refuse `command` when a removal in it leads where it should not.
+async fn check_removals(command: &str, protected: ProtectedDirectories) -> Result<(), Failure> {
+    let command = command.to_owned();
+    let checked = tokio::task::spawn_blocking(move || removal::check(&command, &protected));
+    match checked.await {
+        Ok(checked) => checked
+            .map_err(|refusal| invalid(format!("nothing in the command was executed: {refusal}"))),
+        // A blocking task that started is never cancelled, so it panicked.
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
 }
 

@@ -167,6 +167,69 @@ async fn nothing_of_a_command_runs_when_a_removal_in_it_would_take_away_what_sta
     assert!(at("began").exists() && !at("removed").exists());
 }
 
+/// The program itself is Enco's, tested there; here one takes its place that says what it is told.
+#[tokio::test]
+async fn a_command_finds_the_stand_in_for_rm_first_and_it_is_told_what_is_protected() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let program = at("program");
+    let says = "#!/bin/sh\nprintf '%s\\n' \"$1\" \"$ENCO_PROTECTED_DIRECTORIES\"\n";
+    std::fs::write(&program, says).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let home = home_at(&at("home"));
+    // It is put there again at every start.
+    for _ in 0..2 {
+        enco_host::stand_in::place(&home, &program).await.unwrap();
+    }
+    let working_dir = WorkingDir::new(NodeId::new(), dir.path().to_owned()).unwrap();
+    let tools = native_tools(working_dir.node, home, secrets(&[])).unwrap();
+    // Neither what is registered nor what the command sets changes it.
+    let environment = Environment::from_document(
+        &serde_json::json!({ "env": { "PATH": "/usr/bin:/bin", "ENCO_PROTECTED_DIRECTORIES": "none" } }),
+        Scope::Space,
+    )
+    .unwrap();
+    let command = "export HOME=/elsewhere ENCO_HOME=/elsewhere; rm a-file; echo \"$PATH\"";
+    let input = serde_json::json!({ "command": command });
+    let shell = find(&tools, "shell_exec");
+    let Outcome::Ok { value, .. } =
+        call_in(&working_dir, Arc::new(environment), &*shell, input).await
+    else {
+        panic!("the command ran");
+    };
+    let said: Vec<_> = value["stdout"].as_str().unwrap().lines().collect();
+    let [given, told, path] = said[..] else {
+        panic!("{value}");
+    };
+    assert_eq!(given, "a-file");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(told).unwrap(),
+        serde_json::json!({
+            "user_home": std::env::home_dir(),
+            "enco_home": at("home"),
+            "working_dir": dir.path(),
+        })
+    );
+    let first = at("home/.data/bin");
+    assert_eq!(path, format!("{}:/usr/bin:/bin", first.display()));
+
+    // Without a `PATH` the shell has one of its own.
+    let environment = Environment::from_document(
+        &serde_json::json!({ "env": { "PATH": { "secret": "absent" } } }),
+        Scope::Space,
+    )
+    .unwrap();
+    let input = serde_json::json!({ "command": "command -v rm; ls -d /" });
+    let Outcome::Ok { value, .. } =
+        call_in(&working_dir, Arc::new(environment), &*shell, input).await
+    else {
+        panic!("the command ran");
+    };
+    let found = format!("{}/rm\n/\n", first.display());
+    assert_eq!(value["stdout"], found, "{value}");
+}
+
 #[tokio::test]
 async fn a_command_gets_the_registered_variables_and_its_output_hides_the_secrets_among_them() {
     let dir = tempfile::tempdir().unwrap();

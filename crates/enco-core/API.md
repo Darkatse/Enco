@@ -3144,6 +3144,14 @@ pub fn as_str(&self) -> &str
 
 The absolute path of the home on its node.
 
+### `Home::data`
+
+```rust
+pub fn data(&self) -> PathBuf
+```
+
+The directory in the home that Enco keeps for itself: its store, its keys and what it builds.
+
 ### `Home::portable`
 
 ```rust

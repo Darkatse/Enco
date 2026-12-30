@@ -3,6 +3,7 @@
 //! The list is short on purpose. Hardly any ordinary removal leads to one of them, so there is no
 //! need for a way to approve one that does.
 use enco_core::Home;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
@@ -13,9 +14,23 @@ use std::{
 
 /// The directories of this node that a removal must leave in place.
 ///
+/// They are the three here, Enco's store, `/` and each directory in it, and every directory that
+/// holds one of them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ProtectedDirectories {
+    /// The home directory of the user Enco runs as, which is what `~` stands for.
+    pub user_home: Option<PathBuf>,
+    /// The Enco home, which has the store in it.
+    pub enco_home: Home,
+    /// The Session's working directory.
+    pub working_dir: PathBuf,
+}
+
+/// The protected directories, looked up on the disk.
+///
 /// They are told apart as directories, not by their paths, so one is recognized through a link, a
 /// `..` or another spelling as well.
-pub(crate) struct ProtectedDirectories {
+pub(super) struct OnDisk {
     user_home: Option<PathBuf>,
     /// Those whose contents are protected as well: all but the directories in `/`, which are
     /// recognized by where they are.
@@ -71,24 +86,19 @@ impl DirectoryId {
 }
 
 impl ProtectedDirectories {
-    /// The directories that are protected while a Session works in `working_dir`.
-    ///
-    /// These are `/` and each directory in it, `user_home`, `enco_home` and the store in it,
-    /// `working_dir`, and every directory that holds one of them. One that is not there now is left
-    /// out: there is nothing to lose. `user_home` is that of the user Enco runs as, and what `~`
-    /// stands for.
-    pub fn new(user_home: Option<PathBuf>, enco_home: &Home, working_dir: &Path) -> Self {
-        let mut protected = Self {
-            user_home: user_home.clone(),
+    /// Look them up. One that is not there now is left out: there is nothing to lose.
+    pub(super) fn on_disk(&self) -> OnDisk {
+        let mut protected = OnDisk {
+            user_home: self.user_home.clone(),
             with_contents: BTreeMap::new(),
             holding: BTreeMap::new(),
         };
         let directories = [
             Some(ProtectedDirectory::Root),
-            user_home.map(ProtectedDirectory::UserHome),
-            Some(ProtectedDirectory::EncoHome(enco_home.to_path_buf())),
-            Some(ProtectedDirectory::Store(enco_home.join(".data"))),
-            Some(ProtectedDirectory::WorkingDir(working_dir.to_owned())),
+            self.user_home.clone().map(ProtectedDirectory::UserHome),
+            Some(ProtectedDirectory::EncoHome(self.enco_home.to_path_buf())),
+            Some(ProtectedDirectory::Store(self.enco_home.data())),
+            Some(ProtectedDirectory::WorkingDir(self.working_dir.clone())),
         ];
         for directory in directories.into_iter().flatten() {
             let Ok(path) = directory.path().canonicalize() else {
@@ -106,7 +116,9 @@ impl ProtectedDirectories {
         }
         protected
     }
+}
 
+impl OnDisk {
     /// The directory that `~` stands for.
     pub fn user_home(&self) -> Option<&Path> {
         self.user_home.as_deref()

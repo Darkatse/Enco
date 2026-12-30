@@ -34,20 +34,17 @@ impl Paths {
         self.home.join(enco_core::NODE_DIRECTORY)
     }
 
-    pub fn data(&self) -> PathBuf {
-        self.home.join(".data")
-    }
     /// The files of the node's store.
     pub fn store(&self) -> enco_host::StorePaths {
         enco_host::StorePaths {
             home: self.home.clone(),
-            db: self.data().join("enco.db"),
+            db: self.home.data().join("enco.db"),
             blobs: self.blobs(),
-            artifacts: self.data().join("artifacts"),
+            artifacts: self.home.data().join("artifacts"),
         }
     }
     pub fn blobs(&self) -> PathBuf {
-        self.data().join("blobs")
+        self.home.data().join("blobs")
     }
     /// The private half of the key pair this node receives secrets with.
     pub fn secrets_key(&self) -> PathBuf {
@@ -62,17 +59,17 @@ impl Paths {
         }
     }
     fn keys(&self) -> PathBuf {
-        self.data().join("keys")
+        self.home.data().join("keys")
     }
     pub fn memory_index(&self) -> PathBuf {
-        self.data().join("memory-index")
+        self.home.data().join("memory-index")
     }
 
     pub fn socket(&self) -> PathBuf {
-        self.data().join("enco.sock")
+        self.home.data().join("enco.sock")
     }
 
     pub fn lock(&self) -> PathBuf {
-        self.data().join("enco.lock")
+        self.home.data().join("enco.lock")
     }
 }

@@ -50,6 +50,11 @@ impl Home {
         &self.0
     }
 
+    /// The directory in the home that Enco keeps for itself: its store, its keys and what it builds.
+    pub fn data(&self) -> PathBuf {
+        self.join(".data")
+    }
+
     /// `path` as text that every node reads as its own copy of the file.
     ///
     /// A path in the home starts with `$ENCO_HOME`; any other names a place on this node alone and
