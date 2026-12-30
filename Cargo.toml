@@ -125,8 +125,15 @@ opt-level = 3
 [profile.dist.package.wasmtime-environ]
 opt-level = 3
 
-# Optimize the Wasm compiler's hot paths, the allocator's among them, without slowing every
-# dependency rebuild.
+# Our crates compile again with every change, so all they keep for debugging is the line numbers of
+# backtraces. Dependencies compile once and run in every test, so they are optimized.
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+# The Wasm compiler compiles every component that a test builds, and is worth optimizing further.
 [profile.dev.package.cranelift-bitset]
 opt-level = 2
 [profile.dev.package.cranelift-codegen]
@@ -134,8 +141,6 @@ opt-level = 2
 [profile.dev.package.cranelift-entity]
 opt-level = 2
 [profile.dev.package.cranelift-frontend]
-opt-level = 2
-[profile.dev.package.mimalloc-sys]
 opt-level = 2
 [profile.dev.package.regalloc2]
 opt-level = 2
@@ -145,15 +150,11 @@ opt-level = 2
 opt-level = 2
 
 # The model checker visits hundreds of thousands of states of `enco-space` in every gate run.
-# Unoptimized, that is twenty seconds of four cores beside tests that have deadlines.
-[profile.dev.package.stateright]
+[profile.dev.package.enco-core]
 opt-level = 2
 [profile.dev.package.enco-space]
 opt-level = 2
-
-# Content longer than one message is hashed several times on its way between nodes. Unoptimized,
-# that is most of what a test of it does, and beside the rest of the gate it misses its deadline.
-[profile.dev.package.blake3]
+[profile.dev.package.stateright]
 opt-level = 2
 
 # Independent workspaces copy this table; `cargo xtask check` verifies them.

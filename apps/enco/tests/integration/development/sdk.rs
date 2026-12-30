@@ -50,7 +50,7 @@ async fn sdk_upgrades_and_downgrades_compare_built_artifacts_and_unchanged_sdk_s
     )
     .unwrap();
     support::initialize(home).await;
-    support::build_target(home, "sdk");
+    support::link_cargo_caches(home, "sdk");
     let runtime = Arc::new(crate::support::runtime(&[]));
     let store = Arc::new(support::open_store(&home.join(".data"), home.join("workspace")).await);
     let (old, registry) = open(home, with_label("one"), store.clone(), runtime.clone()).await;

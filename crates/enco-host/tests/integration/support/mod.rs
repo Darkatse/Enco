@@ -309,6 +309,26 @@ pub async fn sessions_here(kernel: &Kernel) -> Vec<(SessionRecord, ActorState)> 
         .collect()
 }
 
+/// Wait until the status of `kernel` satisfies `reached`, within a bound.
+pub async fn until_status(kernel: &Kernel, reached: impl Fn(&Status) -> bool) {
+    let waiting = async {
+        while !reached(&kernel.status().await.unwrap()) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .unwrap();
+}
+
+/// Whether the actor of `session` has stopped on this node.
+pub fn session_stopped(status: &Status, session: SessionId) -> bool {
+    status.sessions.iter().any(|known| {
+        known.session.id == session
+            && matches!(known.place, Place::Here(ActorState::Stopped { .. }))
+    })
+}
+
 /// What a halt or an archive stopped of a tree this node holds.
 pub fn stopped_here(outcome: Place<Halted>) -> Halted {
     match outcome {

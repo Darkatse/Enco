@@ -12,7 +12,7 @@ async fn first_start_rejects_a_failed_source_build() {
     )
     .unwrap();
     support::initialize(home).await;
-    support::build_target(home, "bootstrap-failure");
+    support::link_cargo_caches(home, "bootstrap-failure");
     support::copy_directory(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/test-fixture"),
         &home.join("plugins/fixture"),
@@ -287,7 +287,7 @@ async fn restoring_older_source_rebuilds_pruned_bytes_and_deletion_survives_rest
     let service = echo_service().await;
     let mut daemon = Daemon::start(&service, "openai-compatible").await;
     let home = daemon.root.path().to_path_buf();
-    support::build_target(&home, "old-source");
+    support::link_cargo_caches(&home, "old-source");
     daemon
         .connect()
         .await
@@ -411,7 +411,7 @@ async fn an_open_tool_schema_and_a_failed_probe_are_rejected_before_registration
     let server = MockServer::start().await;
     let mut daemon = Daemon::start(&server, "openai-compatible").await;
     let home = daemon.root.path().to_path_buf();
-    support::build_target(&home, "rejection");
+    support::link_cargo_caches(&home, "rejection");
     support::copy_directory(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/test-fixture"),
         &home.join("plugins/fixture"),

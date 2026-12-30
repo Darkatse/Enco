@@ -155,7 +155,7 @@ async fn source_composer_runs_with_profile_options_and_factory_recovers_a_bad_tr
         Daemon::config(&server, "openai-compatible"),
     )
     .unwrap();
-    support::build_target(&home, "composer-policy");
+    support::link_cargo_caches(&home, "composer-policy");
     support::initialize(&home).await;
     let mut daemon = Daemon::start_home(root).await;
     daemon

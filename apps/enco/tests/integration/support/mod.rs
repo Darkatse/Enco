@@ -6,9 +6,11 @@
     reason = "shared test support fails the test by panicking"
 )]
 pub mod bot;
+mod cargo_caches;
 pub mod channel;
 
 use crate::{client, protocol::ServerMessage};
+pub use cargo_caches::link_cargo_caches;
 use enco_core::*;
 use enco_host::{FullNodeStore, MachineClock, SpaceStore, StorePaths};
 use serde_json::json;
@@ -470,19 +472,6 @@ pub fn without_git(root: &Path) -> std::ffi::OsString {
         std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap()
-}
-
-/// Each source scenario keeps a warm Cargo cache without locking other builds.
-pub fn build_target(root: &Path, scenario: &str) {
-    let targets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/plugin-tests");
-    for (shared, link) in [
-        (scenario.to_owned(), ".data/target"),
-        (format!("{scenario}-doc"), ".data/target-doc"),
-    ] {
-        let target = targets.join(shared);
-        std::fs::create_dir_all(&target).unwrap();
-        std::os::unix::fs::symlink(target.canonicalize().unwrap(), root.join(link)).unwrap();
-    }
 }
 
 pub fn copy_plugin(name: &str, root: &Path) {

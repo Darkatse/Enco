@@ -1,3 +1,4 @@
+use crate::ram_disk::RamDisk;
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Message, Metadata};
 use std::{
@@ -6,45 +7,27 @@ use std::{
     sync::Mutex,
 };
 
+/// A test executable, by its package and target, with the command that runs it.
+type Harness = (String, Command);
+/// How a harness ended, and all it wrote.
 type TestOutput = (String, std::io::Result<(ExitStatus, Vec<u8>)>);
 
 pub fn run(metadata: &[Metadata]) -> Result<()> {
-    let mut groups = Vec::new();
-    for (manifest, workspace) in super::workspaces().iter().zip(metadata) {
-        groups.push(build(manifest, workspace)?.into_iter());
-    }
-    let documentation = doc_tests(metadata);
-    let enco = metadata[0].target_directory.join("debug/enco");
-    // Each test build writes `enco` anew, and macOS spends about two seconds on the first run
-    // of a new executable; paying it here keeps it out of every test's deadline.
-    super::run(enco.as_str(), &["--version"])?;
-    // Interleave workspaces so the evaluator's deliberate timeout starts alongside application tests.
-    let mut commands = Vec::new();
-    while groups.iter().any(|group| group.len() != 0) {
-        for group in &mut groups {
-            if let Some((name, mut command)) = group.next() {
-                command.env("ENCO_BIN", &enco);
-                // More threads run more cold plugin builds at once, and their tests miss deadlines.
-                if std::env::var_os("RUST_TEST_THREADS").is_none() {
-                    command.env("RUST_TEST_THREADS", "5");
-                }
-                commands.push((name, command));
-            }
-        }
-    }
-    // Clippy and doctests do not republish host executables, so they can run alongside tests.
-    let (outputs, checked) = std::thread::scope(|scope| {
-        let checks = scope.spawn(|| {
+    let ram_disk = RamDisk::mount()?;
+    let (outputs, checks) = std::thread::scope(|scope| -> Result<_> {
+        // The manual is built in a target directory of its own, so it waits for no other build.
+        let manual = scope.spawn(|| super::manual::generate(metadata, true));
+        let harnesses = build_harnesses(metadata, ram_disk.as_ref())?;
+        // Clippy and doctests do not republish host executables, so they can run alongside tests.
+        let lints = scope.spawn(|| {
             super::clippy()?;
-            super::manual::generate(metadata, true)?;
-            doctests(documentation)
+            doctests(doc_tests(metadata))
         });
-        let outputs = execute(commands);
-        (outputs, checks.join())
-    });
-    let checked = checked.map_err(|_| anyhow::anyhow!("compiler checks panicked"))?;
+        let outputs = run_harnesses(harnesses)?;
+        Ok((outputs, [lints.join(), manual.join()]))
+    })?;
     let mut failed = Vec::new();
-    for (name, output) in outputs? {
+    for (name, output) in outputs {
         let (status, output) = output.with_context(|| format!("running {name}"))?;
         writeln!(std::io::stdout(), "\nTesting {name}")?;
         std::io::stdout().write_all(&output)?;
@@ -52,11 +35,41 @@ pub fn run(metadata: &[Metadata]) -> Result<()> {
             failed.push(name);
         }
     }
-    checked?;
+    for check in checks {
+        check.map_err(|_| anyhow::anyhow!("a check alongside the tests panicked"))??;
+    }
     if !failed.is_empty() {
         bail!("{} failed", failed.join(", "));
     }
     Ok(())
+}
+
+/// Build the harnesses of every workspace; they come in the order they are to start in.
+fn build_harnesses(metadata: &[Metadata], ram_disk: Option<&RamDisk>) -> Result<Vec<Harness>> {
+    let enco = metadata[0].target_directory.join("debug/enco");
+    let threads = std::env::var("RUST_TEST_THREADS");
+    // With more threads, tests that build plugins miss their deadlines.
+    let threads = threads.as_deref().unwrap_or("5");
+    let workspaces = super::workspaces();
+    // Cargo has workspaces that share a target directory take turns.
+    let built = super::in_parallel(workspaces.iter().zip(metadata), |(manifest, workspace)| {
+        let mut harnesses = build(manifest, workspace)?;
+        for (_, command) in &mut harnesses {
+            command.env("ENCO_BIN", &enco);
+            command.env("RUST_TEST_THREADS", threads);
+            // The evaluator's tests keep to the drive, where copying `enco` for every trial is free.
+            if ram_disk.is_some() && manifest == "Cargo.toml" {
+                command.env("TMPDIR", RamDisk::PATH);
+            }
+        }
+        Ok(harnesses)
+    })?;
+    // Each test build writes `enco` anew, and macOS spends about two seconds on the first run
+    // of a new executable; paying it here keeps it out of every test's deadline.
+    super::run(enco.as_str(), &["--version"])?;
+    // The host's start last: the evaluator has a test that waits out a timeout, and it should not
+    // wait for theirs as well.
+    Ok(built.into_iter().rev().flatten().collect())
 }
 
 fn doctests(commands: Vec<Command>) -> Result<()> {
@@ -118,7 +131,7 @@ fn no_run(manifest: &str) -> Command {
 }
 
 /// Cargo selects the harnesses; finish building host binaries before any test starts.
-fn build(manifest: &str, metadata: &Metadata) -> Result<Vec<(String, Command)>> {
+fn build(manifest: &str, metadata: &Metadata) -> Result<Vec<Harness>> {
     let output = no_run(manifest)
         .arg("--message-format=json")
         .output()
@@ -181,40 +194,29 @@ fn build(manifest: &str, metadata: &Metadata) -> Result<Vec<(String, Command)>> 
     Ok(commands)
 }
 
-/// Limit both harnesses and their internal test threads; every started command is joined.
-fn execute(commands: Vec<(String, Command)>) -> Result<Vec<TestOutput>> {
+/// Run `harnesses`, a few at a time, each to its end. The outputs are in the order of their names.
+fn run_harnesses(harnesses: Vec<Harness>) -> Result<Vec<TestOutput>> {
     let workers = std::thread::available_parallelism()?
         .get()
         .div_ceil(2)
         .min(5);
-    let queue = Mutex::new(commands.into_iter());
-    std::thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for _ in 0..workers {
-            handles.push(scope.spawn(|| -> Result<Vec<TestOutput>> {
-                let mut outputs = Vec::new();
-                loop {
-                    let next = queue
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("test queue poisoned"))?
-                        .next();
-                    let Some((name, command)) = next else { break };
-                    outputs.push((name, interleaved(command)));
-                }
-                Ok(outputs)
-            }));
-        }
+    let queue = Mutex::new(harnesses.into_iter());
+    let outputs = super::in_parallel(0..workers, |_| {
         let mut outputs = Vec::new();
-        for handle in handles {
-            outputs.extend(
-                handle
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("test worker panicked"))??,
-            );
+        loop {
+            let next = queue
+                .lock()
+                .map_err(|_| anyhow::anyhow!("test queue poisoned"))?
+                .next();
+            let Some((name, command)) = next else {
+                return Ok(outputs);
+            };
+            outputs.push((name, interleaved(command)));
         }
-        outputs.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(outputs)
-    })
+    })?;
+    let mut outputs: Vec<_> = outputs.into_iter().flatten().collect();
+    outputs.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(outputs)
 }
 
 /// One pipe keeps diagnostics next to the test results they describe.
@@ -243,7 +245,7 @@ mod tests {
                 (format!("case-{index:02}"), command)
             })
             .collect();
-        let outputs = super::execute(commands).unwrap();
+        let outputs = super::run_harnesses(commands).unwrap();
         assert_eq!(outputs.len(), 12);
         for (index, (_, output)) in outputs.into_iter().enumerate() {
             assert_eq!(output.unwrap().0.success(), index % 2 == 0);

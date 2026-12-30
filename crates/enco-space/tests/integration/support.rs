@@ -20,7 +20,14 @@ where
     T: FromStr,
     T::Err: Debug,
 {
-    format!("{number:026}").parse().unwrap()
+    // The models ask for identities in every state, and `format!` would be a fifth of their work.
+    let mut digits = [b'0'; 26];
+    let mut rest = number;
+    for digit in digits.iter_mut().rev() {
+        *digit += u8::try_from(rest % 10).unwrap();
+        rest /= 10;
+    }
+    std::str::from_utf8(&digits).unwrap().parse().unwrap()
 }
 
 /// The identity of the Session numbered `number`.

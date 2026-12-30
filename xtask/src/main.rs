@@ -3,6 +3,7 @@ mod faces;
 mod manual;
 mod progress;
 mod prune;
+mod ram_disk;
 mod testing;
 
 #[path = "../../plugins/factory.rs"]
@@ -51,7 +52,7 @@ fn main() -> Result<()> {
             faces::generate(&invoked.join(catalog))
         }
         Some("check") => {
-            in_workspaces(|manifest| {
+            in_parallel(workspaces(), |manifest| {
                 run(
                     "cargo",
                     &["fmt", "--all", "--check", "--manifest-path", &manifest],
@@ -114,7 +115,7 @@ fn command(program: impl AsRef<OsStr>) -> Command {
 }
 
 fn metadata() -> Result<Vec<Metadata>> {
-    in_workspaces(|manifest| {
+    in_parallel(workspaces(), |manifest| {
         let output = command("cargo")
             .args([
                 "metadata",
@@ -132,20 +133,23 @@ fn metadata() -> Result<Vec<Metadata>> {
     })
 }
 
-/// Workspace checks are independent; preserve manifest order in their results.
-fn in_workspaces<T: Send>(operation: impl Fn(String) -> Result<T> + Sync) -> Result<Vec<T>> {
+/// Run `operation` on all `items` at the same time; the results are in the order of the items.
+fn in_parallel<I: Send, T: Send>(
+    items: impl IntoIterator<Item = I>,
+    operation: impl Fn(I) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
     std::thread::scope(|scope| {
         let operation = &operation;
-        let checks: Vec<_> = workspaces()
+        let threads: Vec<_> = items
             .into_iter()
-            .map(|manifest| scope.spawn(move || operation(manifest)))
+            .map(|item| scope.spawn(move || operation(item)))
             .collect();
-        checks
+        threads
             .into_iter()
-            .map(|check| {
-                check
+            .map(|thread| {
+                thread
                     .join()
-                    .map_err(|_| anyhow::anyhow!("workspace check panicked"))?
+                    .map_err(|_| anyhow::anyhow!("a parallel step panicked"))?
             })
             .collect()
     })

@@ -48,7 +48,7 @@ async fn cancelling_source_built_computing_plugin_calls_settles_each_unknown_and
     )
     .unwrap();
     std::fs::create_dir(home.join(".data")).unwrap();
-    support::build_target(home, "spin");
+    support::link_cargo_caches(home, "spin");
     support::copy_directory(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/test-fixture"),
         &home.join("plugins/fixture"),
@@ -280,7 +280,7 @@ async fn joint_source_and_configuration_restore_reuses_the_retained_artifact() {
     let service = echo_service().await;
     let mut daemon = Daemon::start(&service, "openai-compatible").await;
     let home = daemon.root.path().to_path_buf();
-    support::build_target(&home, "alpha");
+    support::link_cargo_caches(&home, "alpha");
     daemon
         .connect()
         .await
@@ -547,7 +547,7 @@ async fn first_start_registers_a_source_provider_with_the_configuration_that_use
     let server = MockServer::start().await;
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join(".data")).unwrap();
-    support::build_target(root.path(), "provider");
+    support::link_cargo_caches(root.path(), "provider");
     support::copy_plugin("openai-compatible", root.path());
     std::fs::rename(
         root.path().join("plugins/openai-compatible"),

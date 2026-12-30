@@ -6,7 +6,7 @@ async fn the_manual_follows_what_runs_and_returns_without_cargo() {
     let service = echo_service().await;
     let mut daemon = Daemon::start(&service, "openai-compatible").await;
     let home = daemon.root.path().to_path_buf();
-    support::build_target(&home, "manual");
+    support::link_cargo_caches(&home, "manual");
     let manual = home.join("manual");
     for path in [
         "README.md",

@@ -529,6 +529,11 @@ async fn owner_switch_and_stopped_owners_are_reported_from_execution_facts() {
     .unwrap();
     kernel.set_safe_mode(true).await.unwrap();
     assert!(kernel.schedules(None).await.is_err());
+    // Each of the two stops by itself, when it has read what it cannot use.
+    until_status(&kernel, |status| {
+        status.scheduler_stopped.is_some() && session_stopped(status, session.id)
+    })
+    .await;
     kernel.shutdown().await.unwrap();
     let status = current_status(root.path(), &development, &kernel, &store).await;
     for kind in ["safe_mode", "scheduler_stopped", "session_stopped"] {

@@ -4,7 +4,10 @@
 //! demand. Of a unit the gate uses, what an earlier compilation left goes too. Run it while nothing
 //! else builds.
 
-use crate::progress::{Progress, human, status};
+use crate::{
+    progress::{Progress, human, status},
+    ram_disk::RamDisk,
+};
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Message, Metadata};
 use std::{
@@ -19,29 +22,24 @@ use std::{
     time::SystemTime,
 };
 
-/// Warm Cargo caches of the application tests' source scenarios; see their `build_target`.
-const SCENARIOS: &str = "target/plugin-tests";
+/// The Cargo caches in which tests build plugins.
+const PLUGIN_TESTS: &str = "target/plugin-tests";
 
 /// Delete, or with `dry_run` only measure, what the gate no longer uses, and report its size.
 pub fn run(metadata: &[Metadata], dry_run: bool) -> Result<()> {
     let live = live(metadata)?;
     // Absolute, as Cargo reports the outputs it hard-links out of `deps`.
     let root = std::env::current_dir()?;
-    let scenarios = root.join(SCENARIOS);
+    let plugin_tests = root.join(PLUGIN_TESTS);
     let mut doomed = Vec::new();
     for profile in profiles(&root.join("target"), 3)?
         .into_iter()
         .chain(profiles(&root.join("evals/runner/target"), 2)?)
-        .filter(|profile| !profile.starts_with(&scenarios))
+        .filter(|profile| !profile.starts_with(&plugin_tests))
     {
         stale(&profile, &live, &mut doomed)?;
     }
-    let temporary = temporary()?;
-    for scenario in entries(&scenarios)? {
-        if is_directory(&scenario)? {
-            abandoned(&scenario, &temporary, &mut doomed)?;
-        }
-    }
+    abandoned(&plugin_tests, &temporary()?, &mut doomed)?;
     let (files, bytes) = remove(&doomed, dry_run)?;
     let summary = format!("{files} files, {} total", human(bytes));
     if dry_run {
@@ -256,8 +254,8 @@ fn uplifted<'a>(path: &'a Path, profile: &Path, live: &Live) -> Result<Option<&'
 /// Units whose crate root lies in a test's temporary home, which the next run builds from a new
 /// path, and the build logs of past runs. A dep-info file names its outputs through that home
 /// too, so only its first source decides.
-fn abandoned(scenario: &Path, temporary: &[String], doomed: &mut Vec<PathBuf>) -> Result<()> {
-    for profile in profiles(scenario, 2)? {
+fn abandoned(plugin_tests: &Path, temporary: &[String], doomed: &mut Vec<PathBuf>) -> Result<()> {
+    for profile in profiles(plugin_tests, 5)? {
         let deps = entries(&profile.join("deps"))?;
         let mut dead = HashSet::new();
         for path in deps
@@ -276,18 +274,18 @@ fn abandoned(scenario: &Path, temporary: &[String], doomed: &mut Vec<PathBuf>) -
             }
         }
         unused(&profile, deps, |hash| !dead.contains(hash), doomed)?;
+        doomed.extend(entries(&profile.with_file_name("logs"))?);
     }
-    doomed.extend(entries(&scenario.join("logs"))?);
     Ok(())
 }
 
-/// The system temporary directory as tests and their daemons may spell it.
+/// The directories that tests make their homes in, as they and their daemons may spell them.
 fn temporary() -> Result<Vec<String>> {
     let spelled = std::env::temp_dir();
     let resolved = spelled
         .canonicalize()
         .context("resolving the temporary directory")?;
-    Ok([spelled, resolved]
+    Ok([spelled, resolved, RamDisk::PATH.into()]
         .iter()
         .map(|path| path.join("").to_string_lossy().into_owned())
         .collect())

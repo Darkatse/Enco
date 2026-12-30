@@ -583,9 +583,7 @@ fn holder_goes_on(space: &Space, world: &World) -> bool {
 }
 
 fn check(space: Space) {
-    let threads = std::thread::available_parallelism().map_or(1, Into::into);
-    let checker = space.checker().threads(threads);
-    checker.spawn_bfs().join().assert_properties();
+    space.checker().spawn_bfs().join().assert_properties();
 }
 
 /// The tree goes on at another node, which was confirmed after it took the tree over.

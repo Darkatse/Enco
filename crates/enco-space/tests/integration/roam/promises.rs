@@ -221,9 +221,7 @@ fn halted_on_arrival(_: &Space, world: &World) -> bool {
 }
 
 fn check(space: Space) {
-    let threads = std::thread::available_parallelism().map_or(1, Into::into);
-    let checker = space.checker().threads(threads);
-    checker.spawn_bfs().join().assert_properties();
+    space.checker().spawn_bfs().join().assert_properties();
 }
 
 /// The owner speaks to a tree and halts it while it leaves, a command is lost or late, and a node

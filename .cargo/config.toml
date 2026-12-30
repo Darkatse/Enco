@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --offline --package xtask --"
+
+# `libsqlite3-sys` has SQLite count the memory of the whole process, and share one page cache among
+# all databases. Each takes a lock that every database in the process waits for; Enco uses neither.
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0 -USQLITE_ENABLE_MEMORY_MANAGEMENT"
