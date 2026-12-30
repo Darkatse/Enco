@@ -339,9 +339,13 @@ async fn main() -> Result<()> {
         Action::Serve => {
             tracing_subscriber::fmt()
                 .with_env_filter(
-                    // openraft narrates every election and write at info.
-                    tracing_subscriber::EnvFilter::try_from_env("ENCO_LOG")
-                        .unwrap_or_else(|_| "info,openraft=warn".into()),
+                    // openraft narrates every election and write at info. While a member is
+                    // away, replication to it warns every second and the heartbeat to it once.
+                    tracing_subscriber::EnvFilter::try_from_env("ENCO_LOG").unwrap_or_else(|_| {
+                        "info,openraft=warn,openraft::replication=error,\
+                         openraft::engine::handler::replication_handler=error"
+                            .into()
+                    }),
                 )
                 .with_writer(std::io::stderr)
                 .init();
