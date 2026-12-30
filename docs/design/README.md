@@ -157,7 +157,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 每个成员都有的那一层库：控制平面的副本，成员之间的请求，按哈希的内容 | `crates/enco-host/src/store/` 的 `space`、`exchange/`、`content` |
 | 完整节点之间关于 Session 的问答：树的提交，转来的输入，能不能接一棵树，执行一次调用 | `crates/enco-host/src/store/session_exchange/` |
 | 每棵树的提交，别的节点持有的树在本节点的副本，取下分叉，转送给它们的输入，一棵树换到别的节点 | `crates/enco-host/src/store/` 的 `tree_commits`、`copies`、`forks`、`forwarding`、`holder` |
-| 原生工具、给子进程设置登记的环境 | `crates/enco-host/src/` 的 `tools/`、`environment` |
+| 原生工具、给子进程设置登记的环境、拦下误删 | `crates/enco-host/src/` 的 `tools/`、`environment`、`removal/` |
 | 密钥库：钥匙、上锁与解开、发布 | `crates/enco-host/src/secrets/` |
 | 记忆的召回、索引与工具，渠道连接 | `crates/enco-host/src/` 的 `memory/`、`channel/` |
 | 插件运行时、宿主导入、凭证 | `crates/enco-wasm` |
