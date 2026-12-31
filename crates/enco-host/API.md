@@ -14,6 +14,7 @@ Native storage, tools and context policies.
 - module `secrets` — This node's secrets store: the one owner that seals, opens and publishes secrets.
 - module `stand_in` — The `rm` that a command finds before the real one, and that only gives way to it when nothing protected would be lost.
 - module `status` — Enco's state as `self_status` and `enco status` report it, what in it needs attention, what to do next, and the operational documents rendered from those facts.
+- struct `BackgroundCommands` — This node's commands in the background.
 - enum `CreatedTo` — What a store's database was created to do, recorded once by the first command that founds or joins a Space with it.
 - struct `Entrant` — What a node brings to a Space besides its identity, whether it founds the Space or joins it.
 - struct `Following` — Keeps a follower in step with what it follows until shutdown.
@@ -45,12 +46,49 @@ Native storage, tools and context policies.
 - fn `development_tools` — The development tools, running the same operations as the CLI.
 - fn `memory_tool_specs` — The memory tools' declarations, available before their handlers exist.
 - fn `memory_tools` — The memory tools, `memory_save`, `memory_update`, `memory_forget` and `memory_search`, acting on `memories`.
-- fn `native_tools` — The native tools of `node`, whose home is `home`: the file tools, `message_send` and `shell_exec`.
+- fn `native_tool_specs` — The native tools' declarations, available before their handlers exist.
+- fn `native_tools` — The native tools of `node`, whose home is `home`: the file tools, `message_send`, `shell_exec` and `shell_stop`.
 - fn `self_status_spec` — The declaration of `self_status`, available before its handler is bound.
 - fn `this_machine` — The machine this node runs on, read once as Enco starts.
 - const `CONTENT_MAX_BYTES` — The most bytes one piece of registered content may have: a source file, a configuration original or a built artifact.
 - const `LIFELINE` — The repair tools that every reply must offer, unless its profile sets `requires_lifeline = false`.
 - const `TABLE_OWNERS` — Configuration ownership for the host components assembled by the application.
+
+## struct `BackgroundCommands`
+
+`src/background.rs`
+
+```rust
+pub struct BackgroundCommands {
+    /* private fields */
+}
+```
+
+This node's commands in the background.
+
+It keeps the commands running that calls wait for no longer, tells their Sessions how they
+ended, and stops them.
+
+### `BackgroundCommands::start`
+
+```rust
+pub fn start(store: Arc<FullNodeStore>, home: Home, clock: Arc<dyn Clock>) -> Arc<Self>
+```
+
+Start the owner of the commands of `store`'s node, whose home is `home`.
+
+It first tells the Sessions of those that ran here when Enco stopped.
+
+### `BackgroundCommands::shutdown`
+
+```rust
+pub async fn shutdown(&self) -> Result<(), JoinError>
+```
+
+Stop every command that still runs here, and wait until each has ended.
+
+Their Sessions are told once Enco has started again. No call may leave a command running
+here any more.
 
 ## enum `CreatedTo`
 
@@ -1130,20 +1168,31 @@ pub fn memory_tools(memories: std::sync::Arc<super::Memories>) -> Result<Vec<std
 The memory tools, `memory_save`, `memory_update`, `memory_forget` and `memory_search`, acting
 on `memories`.
 
+## fn `native_tool_specs`
+
+`src/tools.rs`
+
+```rust
+pub fn native_tool_specs() -> Result<Vec<enco_core::ToolSpec>, enco_core::SchemaError>
+```
+
+The native tools' declarations, available before their handlers exist.
+
 ## fn `native_tools`
 
 `src/tools.rs`
 
 ```rust
-pub fn native_tools(node: enco_core::NodeId, home: enco_core::Home, secrets: std::sync::Arc<dyn Secrets>) -> Result<Vec<std::sync::Arc<dyn Tool>>, enco_core::SchemaError>
+pub fn native_tools(node: enco_core::NodeId, home: enco_core::Home, secrets: std::sync::Arc<dyn Secrets>, background: std::sync::Arc<crate::background::BackgroundCommands>) -> Result<Vec<std::sync::Arc<dyn Tool>>, enco_core::SchemaError>
 ```
 
-The native tools of `node`, whose home is `home`: the file tools, `message_send` and
-`shell_exec`.
+The native tools of `node`, whose home is `home`: the file tools, `message_send`, `shell_exec`
+and `shell_stop`.
 
 A relative path is resolved against each Round's working directory. The tools share the
 working-directory checks and ordinary Tool dispatch. `shell_exec` gives its command the
-registered variables, reading the secrets among them from `secrets`.
+registered variables, reading the secrets among them from `secrets`. A command that takes longer
+than its call waits is kept running by `background`, and `shell_stop` stops it there.
 
 ## fn `self_status_spec`
 
@@ -1186,7 +1235,7 @@ in one message as a command does. Whoever prepares a registration checks it.
 `src/tools.rs`
 
 ```rust
-pub const LIFELINE: [&str; 8] = _;
+pub const LIFELINE: [&str; 9] = _;
 ```
 
 The repair tools that every reply must offer, unless its profile sets

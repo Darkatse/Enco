@@ -5,6 +5,7 @@
 //! the one implementation of the kernel's persistence port, adds the trees of Sessions on top.
 mod accept;
 mod accounts;
+mod background;
 mod baselines;
 mod changes;
 mod commit;
@@ -46,6 +47,7 @@ mod tree_commits;
 
 use crate::{following::Following, sqlite::Ordered};
 pub use accounts::HeldAccount;
+pub(crate) use background::AwaitedCommand;
 pub(crate) use baselines::{BaselineEntry, HomeBaselines};
 use changes::ChangeSenders;
 pub use consensus::{KnownNodes, Quorums};

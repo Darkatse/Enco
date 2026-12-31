@@ -7,7 +7,8 @@ mod message;
 pub use development::{development_tool_specs, development_tools};
 mod shell;
 
-use enco_core::{Failure, Home, NativeCode, NodeId, SchemaError, WorkingDir};
+use crate::background::BackgroundCommands;
+use enco_core::{Failure, Home, NativeCode, NodeId, SchemaError, ToolSpec, WorkingDir};
 use enco_kernel::{Secrets, Tool};
 use std::{
     path::{Path, PathBuf},
@@ -18,27 +19,37 @@ use std::{
 /// `requires_lifeline = false`.
 ///
 /// They are the minimum the Agent needs to repair Enco, in safe mode and in ordinary operation.
-pub const LIFELINE: [&str; 8] = [
+pub const LIFELINE: [&str; 9] = [
     "fs_read",
     "fs_write",
     "fs_edit",
     "fs_list",
     "shell_exec",
+    "shell_stop",
     crate::development::STATUS,
     crate::development::APPLY,
     crate::development::REWIND,
 ];
 
-/// The native tools of `node`, whose home is `home`: the file tools, `message_send` and
-/// `shell_exec`.
+/// The native tools' declarations, available before their handlers exist.
+pub fn native_tool_specs() -> Result<Vec<ToolSpec>, SchemaError> {
+    let files = files::kinds().into_iter().map(files::Kind::spec);
+    let others = [message::spec(), shell::exec_spec(), shell::stop_spec()];
+    files.chain(others).collect()
+}
+
+/// The native tools of `node`, whose home is `home`: the file tools, `message_send`, `shell_exec`
+/// and `shell_stop`.
 ///
 /// A relative path is resolved against each Round's working directory. The tools share the
 /// working-directory checks and ordinary Tool dispatch. `shell_exec` gives its command the
-/// registered variables, reading the secrets among them from `secrets`.
+/// registered variables, reading the secrets among them from `secrets`. A command that takes longer
+/// than its call waits is kept running by `background`, and `shell_stop` stops it there.
 pub fn native_tools(
     node: NodeId,
     home: Home,
     secrets: Arc<dyn Secrets>,
+    background: Arc<BackgroundCommands>,
 ) -> Result<Vec<Arc<dyn Tool>>, SchemaError> {
     let paths = LocalPaths { node, home };
     let file = |kind| Ok(Arc::new(files::FileTool::new(paths.clone(), kind)?) as Arc<dyn Tool>);
@@ -47,7 +58,9 @@ pub fn native_tools(
         .map(file)
         .collect::<Result<Vec<_>, SchemaError>>()?;
     tools.push(Arc::new(message::MessageSend::new(paths.clone())?));
-    tools.push(Arc::new(shell::Shell::new(paths, secrets)?));
+    let shell_exec = shell::ShellExec::new(paths, secrets, background.clone())?;
+    tools.push(Arc::new(shell_exec));
+    tools.push(Arc::new(shell::ShellStop::new(background)?));
     Ok(tools)
 }
 

@@ -107,6 +107,7 @@ impl SessionRecord {
             | crate::EventBody::Fork(..)
             | crate::EventBody::WorkCutOff { .. }
             | crate::EventBody::Contact(..)
+            | crate::EventBody::BackgroundCommandEnded(..)
             | crate::EventBody::Compact
             | crate::EventBody::Halt(..)
             | crate::EventBody::Roam { .. } => {}

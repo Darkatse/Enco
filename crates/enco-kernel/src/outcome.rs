@@ -12,53 +12,66 @@ pub(crate) async fn store(
     outcome: Outcome,
 ) -> Result<StoredOutcome, StoreError> {
     let store = deps.store.as_ref();
-    let failed = |failure: Failure| {
-        let text = format!("error [{}]: {}", failure.code, failure.message);
-        (Settlement::Failed { failure }, text, Vec::new(), None)
-    };
-    let (outcome, text, images, outgoing) = match outcome {
+    let (value, images, outgoing, background) = match outcome {
         Outcome::Ok {
             value,
             images,
             outgoing,
-        } => match store_images(store, images).await? {
-            Ok(images) => {
-                let text = match value {
-                    Value::String(text) => text,
-                    value => format!("{value:#}"),
-                };
-                let outgoing = match outgoing {
-                    Some(outgoing) => Some(outgoing::store(store, outgoing).await?),
-                    None => None,
-                };
-                (Settlement::Ok, text, images, outgoing)
-            }
-            Err(failure) => failed(failure),
-        },
-        Outcome::Failed { failure } => failed(failure),
+            background,
+        } => (value, images, outgoing, background),
+        Outcome::Failed { failure } => return failed(deps, failure).await,
         Outcome::Unknown { failure } => {
             let text = format!(
                 "outcome unknown [{}]: {}\nThe action may already have taken effect; check the current state before retrying.",
                 failure.code, failure.message
             );
-            (Settlement::Unknown { failure }, text, Vec::new(), None)
+            return settled_with(deps, Settlement::Unknown { failure }, text).await;
         }
     };
-    let (mut content, full) = store_text(deps, text).await?;
+    let images = match store_images(store, images).await? {
+        Ok(images) => images,
+        Err(failure) => return failed(deps, failure).await,
+    };
+    let text = match value {
+        Value::String(text) => text,
+        value => format!("{value:#}"),
+    };
+    let mut stored = settled_with(deps, Settlement::Ok, text).await?;
     for image in &images {
-        content.push_str(&format!(
+        stored.content.push_str(&format!(
             "\n[image: {}, {} bytes, at {}]",
             image.format.mime(),
             image.size,
             deps.portable_blob_path(&image.content)
         ));
     }
+    stored.images = images;
+    if let Some(outgoing) = outgoing {
+        stored.outgoing = Some(outgoing::store(store, outgoing).await?);
+    }
+    stored.background = background;
+    Ok(stored)
+}
+
+async fn failed(deps: &SessionDeps, failure: Failure) -> Result<StoredOutcome, StoreError> {
+    let text = format!("error [{}]: {}", failure.code, failure.message);
+    settled_with(deps, Settlement::Failed { failure }, text).await
+}
+
+/// What a call settles with: `outcome`, and nothing to read but `text`.
+async fn settled_with(
+    deps: &SessionDeps,
+    outcome: Settlement,
+    text: String,
+) -> Result<StoredOutcome, StoreError> {
+    let (content, full) = store_text(deps, text).await?;
     Ok(StoredOutcome {
         outcome,
         content,
         full,
-        images,
-        outgoing,
+        images: Vec::new(),
+        outgoing: None,
+        background: None,
     })
 }
 
@@ -84,23 +97,27 @@ async fn store_images(
     Ok(Ok(images))
 }
 
-/// `text` as the model reads it: whole, or its beginning, once the store holds the whole at the
-/// address given with it.
+/// `text` as the model reads it: whole, or its beginning and its end, once the store holds the whole
+/// at the address given with it.
 async fn store_text(
     deps: &SessionDeps,
-    mut text: String,
+    text: String,
 ) -> Result<(String, Option<ContentHash>), StoreError> {
     let size = text.len();
     if size <= limits::TOOL_RESULT_INLINE_BYTES {
         return Ok((text, None));
     }
     let full = deps.store.put_blob(text.as_bytes()).await?;
-    text.truncate(text.floor_char_boundary(limits::TOOL_RESULT_PREVIEW_BYTES));
-    text.push_str(&format!(
-        "\n[truncated: {size} bytes; full result: {}; it may be cleaned up later]",
+    let first = text.floor_char_boundary(limits::TOOL_RESULT_PREVIEW_BYTES);
+    let last = text.ceil_char_boundary(size - limits::TOOL_RESULT_PREVIEW_BYTES);
+    let shown = format!(
+        "{}\n[truncated: {} of {size} bytes are left out here; full result: {}; it may be cleaned up later]\n{}",
+        &text[..first],
+        last - first,
         deps.portable_blob_path(&full),
-    ));
-    Ok((text, Some(full)))
+        &text[last..],
+    );
+    Ok((shown, Some(full)))
 }
 
 /// Why nothing says what came of a call that started, or that may have.

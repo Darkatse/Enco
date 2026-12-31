@@ -32,11 +32,7 @@ pub(super) async fn answer(
             session.name
         ));
     }
-    Ok(Outcome::Ok {
-        value: text.into(),
-        images: vec![],
-        outgoing: None,
-    })
+    Ok(Outcome::ok(text))
 }
 
 async fn stop(

@@ -246,6 +246,86 @@ async fn killed_daemon_settles_unknown_without_reexecuting_a_side_effect() {
     daemon.stop().await;
 }
 
+/// Whether the process that wrote `shell.pid` in the workspace of `daemon` is still there.
+fn shell_runs(daemon: &Daemon) -> bool {
+    let pid = std::fs::read_to_string(daemon.root.path().join("workspace/shell.pid")).unwrap();
+    let asked = std::process::Command::new("kill")
+        .args(["-0", pid.trim()])
+        .stderr(Stdio::null())
+        .status();
+    asked.unwrap().success()
+}
+
+/// Enco stops while a command goes on in the background, in order or killed. In order, the command
+/// stops with it. Either way the Agent reads after the next start that it was cut off.
+#[tokio::test]
+async fn the_agent_reads_that_a_command_was_cut_off_when_enco_stopped() {
+    for killed in [false, true] {
+        let server = MockServer::start().await;
+        embeddings(&server).await;
+        let model = |request: &wiremock::Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let messages = body["messages"].as_array().unwrap();
+            if messages.iter().any(|message| message["role"] == "tool") {
+                return response(json!({"role": "assistant", "content": "noted"}), "stop");
+            }
+            let command =
+                "echo $$ > shell.pid; echo started; printf ready > ../ready; exec sleep 60";
+            let arguments = json!({ "command": command, "wait_ms": 1000 });
+            response(tool_message("serve", "shell_exec", arguments), "tool_calls")
+        };
+        let answers = Mock::given(path("/chat/completions")).respond_with(model);
+        answers.mount(&server).await;
+        let mut daemon = Daemon::start(&server, "openai-compatible").await;
+        let mut client = daemon.connect().await;
+        started(&daemon, &mut client).await;
+        finish(&mut client).await;
+        assert!(shell_runs(&daemon));
+        if killed {
+            daemon.stop().await;
+            // It writes nothing more, so nothing stops it.
+            let pid = daemon.root.path().join("workspace/shell.pid");
+            let pid = std::fs::read_to_string(pid).unwrap();
+            let ended = std::process::Command::new("kill").arg(pid.trim()).status();
+            assert!(ended.unwrap().success());
+        } else {
+            let pid = daemon.child.id().unwrap().to_string();
+            let asked = std::process::Command::new("kill")
+                .args(["-TERM", &pid])
+                .status();
+            assert!(asked.unwrap().success());
+            let (status, log) = daemon.exit_with_log().await;
+            assert!(status.success(), "{log}");
+            assert!(!shell_runs(&daemon));
+        }
+
+        daemon.restart().await;
+        let mut client = daemon.connect().await;
+        client.subscribe("main").await.unwrap();
+        let log = FullNodeCommand::Log {
+            session: "main".into(),
+            after: None,
+        };
+        let log: Vec<Entry> = serde_json::from_value(client.request(log).await.unwrap()).unwrap();
+        let runs = log
+            .iter()
+            .filter(|entry| matches!(entry.body, EntryBody::RunEnded { .. }));
+        if runs.count() < 2 {
+            finish(&mut client).await;
+        }
+        let requests = server.received_requests().await.unwrap();
+        let last: serde_json::Value =
+            serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+        let read = last["messages"].to_string();
+        assert!(read.contains("was cut off: Enco stopped on"), "{read}");
+        assert!(
+            read.contains("The next message is the last part of it"),
+            "{read}"
+        );
+        daemon.stop().await;
+    }
+}
+
 #[tokio::test]
 async fn cancelling_shell_reaps_the_owned_process_before_settlement() {
     let server = MockServer::start().await;
@@ -279,14 +359,6 @@ async fn cancelling_shell_reaps_the_owned_process_before_settlement() {
             ..
         }
     ));
-    let pid = std::fs::read_to_string(daemon.root.path().join("workspace/shell.pid")).unwrap();
-    assert!(
-        !std::process::Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(!shell_runs(&daemon));
     daemon.stop().await;
 }

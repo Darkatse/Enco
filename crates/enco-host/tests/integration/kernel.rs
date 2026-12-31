@@ -352,6 +352,40 @@ async fn file_pages_preserve_complete_lines_and_oversized_lines_use_the_shared_f
     kernel.shutdown().await.unwrap();
 }
 
+/// What a command came to is said at the beginning of its result and what went wrong often at the
+/// end, so a result too long to show whole shows both, and the whole is kept as it was given.
+#[tokio::test]
+async fn an_overlong_result_shows_its_beginning_and_its_end_and_is_kept_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = r#"{"command": "seq 5000; echo it failed; exit 3"}"#;
+    let provider = ScriptedProvider::new(vec![
+        calls(vec![call("shell_exec", build)]),
+        reply("it failed"),
+    ]);
+    let (kernel, store) = kernel(dir.path(), provider).await;
+    let session = kernel.open_session("main").await.unwrap();
+    let mut rx = kernel.subscribe(session.id).await.unwrap();
+    kernel
+        .submit(session.id, EventId::new(), "build".into(), Vec::new())
+        .await
+        .unwrap();
+    let entries = finish(&mut rx).await;
+    let result = entries.iter().find_map(|entry| match &entry.body {
+        EntryBody::ToolCallSettled { result, .. } => Some(result),
+        _ => None,
+    });
+    let result = result.unwrap();
+    let numbers: String = (1..=5000).map(|number| format!("{number}\n")).collect();
+    let whole = format!("Exit code 3.\n\n{numbers}it failed\n");
+    let (first, rest) = result.content.split_once("\n[truncated: ").unwrap();
+    let (_, last) = rest.split_once("]\n").unwrap();
+    assert_eq!(first, &whole[..4096]);
+    assert_eq!(last, &whole[whole.len() - 4096..]);
+    let kept = store.get_blob(&result.full.unwrap()).await.unwrap();
+    assert_eq!(kept, whole.as_bytes());
+    kernel.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn unavailable_calls_and_invalid_arguments_are_settled_without_dispatch() {
     let dir = tempfile::tempdir().unwrap();

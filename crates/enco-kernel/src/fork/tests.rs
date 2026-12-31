@@ -90,6 +90,7 @@ impl Log {
                 full: None,
                 images: vec![],
                 outgoing: None,
+                background: None,
             },
             action: None,
         })
@@ -184,7 +185,7 @@ fn the_notice_tells_the_root_what_it_did_in_order_and_each_child_in_a_part_of_it
     let plans = HashMap::from([(address, plan)]);
     let deploy = call(
         "shell_exec",
-        serde_json::json!({"command": "./deploy.sh", "timeout_ms": 5}),
+        serde_json::json!({"command": "./deploy.sh", "wait_ms": 5}),
     );
     let mut round = Log(vec![]);
     let round = round.reply(address, "", std::slice::from_ref(&deploy));
@@ -310,6 +311,55 @@ fn a_call_that_another_node_ran_is_told_with_that_node() {
     let plans = HashMap::from([(address, plan)]);
     let notice = fork_notice(&[part], &[], &plans, record(), "record.jsonl").unwrap();
     let told = "You ran `shell_exec` (`make clean`) on `mac`: ok";
+    assert!(notice.text.starts_with(told), "{}", notice.text);
+}
+
+#[test]
+fn a_command_left_running_is_told_as_such_and_so_is_its_end() {
+    let (address, plan) = plan(&[("shell_exec", &["command"])]);
+    let build = call("shell_exec", serde_json::json!({"command": "make"}));
+    let background = BackgroundCommand {
+        node: NodeRef {
+            id: NodeId::new(),
+            name: "mac".parse().unwrap(),
+        },
+        line: "make".into(),
+        started_at: DateTime::UNIX_EPOCH,
+        output_file: "make.out".into(),
+    };
+    let ended = Event {
+        id: EventId::of_background_command_end(build.id),
+        session: SessionId::new(),
+        source: EventSource::Enco,
+        body: EventBody::BackgroundCommandEnded(BackgroundCommandEnded {
+            call: build.id,
+            command: background.clone(),
+            end: BackgroundCommandEnd::Exited { code: Some(2) },
+            output: "no rule".into(),
+        }),
+        received_at: DateTime::UNIX_EPOCH,
+    };
+    let mut main = Log(vec![]);
+    main.reply(address, "", std::slice::from_ref(&build))
+        .start(&build)
+        .settle(&build, Settlement::Ok);
+    let Some(EntryBody::ToolCallSettled { result, .. }) =
+        main.0.last_mut().map(|entry| &mut entry.body)
+    else {
+        panic!("the call settled last");
+    };
+    result.background = Some(background);
+    main.take(ended);
+    let part = ForkPart {
+        session: "main".parse().unwrap(),
+        created: false,
+        archived: false,
+        round: vec![],
+        entries: main.0,
+    };
+    let plans = HashMap::from([(address, plan)]);
+    let notice = fork_notice(&[part], &[], &plans, record(), "record.jsonl").unwrap();
+    let told = "You ran `shell_exec` (`make`): still running then\nEnco told you that your command `make` ended with exit code 2.\n";
     assert!(notice.text.starts_with(told), "{}", notice.text);
 }
 

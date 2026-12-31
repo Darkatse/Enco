@@ -102,13 +102,11 @@ impl Probe<'_> {
         if !output.status.success() {
             return Err(HostFault::Other(format!(
                 "the build's programs could not be looked up: {}",
-                String::from_utf8_lossy(&output.stderr)
+                output.stderr
             ))
             .into());
         }
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .strip_suffix('\n')
-            .map(str::to_owned))
+        Ok(output.stdout.strip_suffix('\n').map(str::to_owned))
     }
 
     /// What the compiler prints for `args`.
@@ -118,14 +116,13 @@ impl Probe<'_> {
     async fn rustc(&self, args: &[&str]) -> Result<String, BuildError> {
         let output = self.run(&compiler_script(), args).await?;
         if !output.status.success() {
-            let said = String::from_utf8_lossy(&output.stderr);
-            let said = match said.trim() {
+            let said = match output.stderr.trim() {
                 "" => output.status.to_string(),
                 said => said.to_owned(),
             };
             return Err(self.failed(ToolchainProblem::Fails { said }));
         }
-        String::from_utf8(output.stdout).map_err(|error| HostFault::Other(error.to_string()).into())
+        Ok(output.stdout)
     }
 }
 

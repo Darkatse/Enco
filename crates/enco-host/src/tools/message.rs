@@ -23,6 +23,19 @@ struct MessageArguments {
     file: Option<String>,
 }
 
+pub(super) fn spec() -> Result<ToolSpec, SchemaError> {
+    ToolSpec::of::<MessageArguments>(
+        "message_send",
+        "Send a message now to the one you are currently replying to: the owner, or the Session that delegated to you. \
+                 Send Markdown text, one file, or both. \
+                 Your final reply is delivered normally; do not repeat it here. \
+                 Text accompanying tool calls may not reach them. \
+                 Success confirms the message was recorded for delivery; channel delivery failures \
+                 appear in the channels section of self_status.",
+        Effect::ReadOnly,
+    )
+}
+
 pub(super) struct MessageSend {
     paths: LocalPaths,
     spec: ToolSpec,
@@ -32,16 +45,7 @@ impl MessageSend {
     pub(super) fn new(paths: LocalPaths) -> Result<Self, SchemaError> {
         Ok(Self {
             paths,
-            spec: ToolSpec::of::<MessageArguments>(
-                "message_send",
-                "Send a message now to the one you are currently replying to: the owner, or the Session that delegated to you. \
-                 Send Markdown text, one file, or both. \
-                 Your final reply is delivered normally; do not repeat it here. \
-                 Text accompanying tool calls may not reach them. \
-                 Success confirms the message was recorded for delivery; channel delivery failures \
-                 appear in the channels section of self_status.",
-                Effect::ReadOnly,
-            )?,
+            spec: spec()?,
         })
     }
 }
@@ -67,6 +71,7 @@ impl Tool for MessageSend {
                     .into(),
                 images: Vec::new(),
                 outgoing: Some(outgoing),
+                background: None,
             },
             Err(failure) => Outcome::Failed { failure },
         }

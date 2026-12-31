@@ -89,11 +89,7 @@ impl Tools for Echo {
         if self.trap {
             Outcome::Failed { failure: fault() }
         } else {
-            Outcome::Ok {
-                images: Vec::new(),
-                outgoing: None,
-                value: self.label.clone().into(),
-            }
+            Outcome::ok(self.label.clone())
         }
     }
 }
@@ -434,11 +430,7 @@ impl Tools for Ordered {
             self.pair.wait().await;
         }
         self.events.lock().unwrap().push(format!("end:{label}"));
-        Outcome::Ok {
-            images: Vec::new(),
-            outgoing: None,
-            value: label.into(),
-        }
+        Outcome::ok(label)
     }
 }
 
@@ -501,11 +493,7 @@ impl Tools for Cancelling {
         ctx.cancel.cancelled().await;
         self.cancelled.wait().await;
         self.finish.wait().await;
-        Outcome::Ok {
-            images: Vec::new(),
-            outgoing: None,
-            value: json!("quiescent"),
-        }
+        Outcome::ok(json!("quiescent"))
     }
 }
 

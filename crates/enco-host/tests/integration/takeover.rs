@@ -22,10 +22,6 @@ fn shell(command: &str) -> ToolCall {
     call("shell_exec", &arguments.to_string())
 }
 
-fn is_idle(state: &ActorState) -> bool {
-    *state == ActorState::Idle
-}
-
 fn node_of(side: &Side) -> NodeRef {
     side.node.store.node()
 }
@@ -514,11 +510,7 @@ struct Reads;
 #[async_trait]
 impl Tools for Reads {
     async fn call(&self, _: CallContext, _: &ToolSpec, _: Map<String, Value>) -> Outcome {
-        Outcome::Ok {
-            value: "looked".into(),
-            images: Vec::new(),
-            outgoing: None,
-        }
+        Outcome::ok("looked")
     }
 }
 

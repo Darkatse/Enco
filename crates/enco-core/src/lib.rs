@@ -2,6 +2,7 @@
 #![warn(missing_docs)]
 mod absence;
 mod attempt;
+mod background;
 mod base_url;
 mod channel_account;
 mod configuration;
@@ -48,6 +49,7 @@ mod variable;
 mod working_dir;
 pub use absence::*;
 pub use attempt::*;
+pub use background::*;
 pub use base_url::*;
 pub use channel_account::*;
 pub use chrono::{DateTime, FixedOffset, Utc};

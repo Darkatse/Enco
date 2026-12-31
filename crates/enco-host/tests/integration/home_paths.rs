@@ -100,11 +100,7 @@ async fn every_argument_that_takes_a_path_reads_the_home_from_its_variable() {
         .find(|session| session.parent.is_some())
         .unwrap();
     assert_eq!(child.working_dir.path(), root.path().join("plugins"));
-    assert!(
-        results[7].1.contains("\"exit_code\": 0"),
-        "{}",
-        results[7].1
-    );
+    assert!(results[7].1.starts_with("Exit code 0."), "{}", results[7].1);
     // Nothing took the variable for the name of a directory.
     assert!(!root.path().join("workspace/$ENCO_HOME").exists());
     kernel.shutdown().await.unwrap();

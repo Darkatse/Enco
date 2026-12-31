@@ -22,6 +22,7 @@ impl Event {
             }
             EventBody::SessionMessage(message) => (message.text.as_str(), None, &[][..]),
             EventBody::Fork(notice) => (notice.text.as_str(), None, &[][..]),
+            EventBody::BackgroundCommandEnded(ended) => (ended.output.as_str(), None, &[][..]),
             EventBody::Backtrack { .. }
             | EventBody::ChildRunEnded { .. }
             | EventBody::WorkCutOff { .. }

@@ -42,11 +42,7 @@ pub(super) async fn run(
                 .await
                 .map(Returned::Roam)
         }
-        Handler::Kernel(KernelTool::ReplySkip) => Ok(Returned::Outcome(Outcome::Ok {
-            value: REPLY_SKIPPED.into(),
-            images: Vec::new(),
-            outgoing: None,
-        })),
+        Handler::Kernel(KernelTool::ReplySkip) => Ok(Returned::Outcome(Outcome::ok(REPLY_SKIPPED))),
         Handler::Host(host) => Ok(Returned::Outcome(host.call(ctx, arguments).await)),
         Handler::Plugin { code, tools, .. } => {
             let outcome = tools.call(ctx, &tool.spec, arguments).await;

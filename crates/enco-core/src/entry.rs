@@ -92,7 +92,7 @@ pub enum EntryBody {
         /// What the call came to; what it names was stored before this entry was committed.
         #[serde(flatten)]
         result: StoredOutcome,
-        /// What the call did besides giving a result, if anything.
+        /// What the Session did for the call as it settled it, if anything.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<CallAction>,
     },
@@ -178,7 +178,10 @@ pub enum Executor {
     },
 }
 
-/// What a call did besides giving a result, committed with its settlement.
+/// What the Session itself did for a call, which it decided as it settled the call.
+///
+/// What the tool handed over, such as a file to send or a command it left running, is in the
+/// [`StoredOutcome`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallAction {

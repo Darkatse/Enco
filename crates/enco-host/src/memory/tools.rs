@@ -155,22 +155,14 @@ impl Change {
     }
 }
 
-fn answered(value: Value) -> Outcome {
-    Outcome::Ok {
-        value,
-        images: vec![],
-        outgoing: None,
-    }
-}
-
 fn saved(id: MemoryId) -> Outcome {
-    answered(json!({ "id": id }))
+    Outcome::ok(json!({ "id": id }))
 }
 
 /// `existed` says whether there was a memory `id` to correct.
 fn updated(id: MemoryId, existed: bool) -> Outcome {
     if existed {
-        return answered(json!({ "id": id }));
+        return Outcome::ok(json!({ "id": id }));
     }
     Outcome::Failed {
         failure: failure(code::TOOL_FAILED, format!("memory {id} does not exist")),
@@ -179,7 +171,7 @@ fn updated(id: MemoryId, existed: bool) -> Outcome {
 
 /// `existed` says whether there was a memory to forget.
 fn forgotten(existed: bool) -> Outcome {
-    answered(json!({ "forgotten": existed }))
+    Outcome::ok(json!({ "forgotten": existed }))
 }
 
 fn code() -> NativeCode {
@@ -291,7 +283,7 @@ impl Tool for SearchTool {
 
     async fn call(&self, ctx: CallContext, arguments: Map<String, Value>) -> Outcome {
         match self.search(arguments, &ctx.cancel).await {
-            Ok(value) => answered(value),
+            Ok(value) => Outcome::ok(value),
             Err(failure) => Outcome::Failed { failure },
         }
     }

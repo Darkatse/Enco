@@ -142,24 +142,8 @@ fn event_body(
             skipped: *skipped,
             text: text.clone(),
         }),
-        EventBody::PluginRolledBack {
-            rollback:
-                RolledBack {
-                    plugin,
-                    from,
-                    to,
-                    failure: fault,
-                },
-            text,
-        } => {
-            let factory = factory.get(&from.id.plugin).copied();
-            wire::EventBody::PluginRolledBack(wire::Rollback {
-                plugin: plugin.to_string(),
-                failed: plugin_code(CodeRef::from(*from).code, factory),
-                replacement: to.map(|code| plugin_code(code, factory)),
-                failure: crate::convert::failure_record(fault),
-                text: text.clone(),
-            })
+        EventBody::PluginRolledBack { rollback, text } => {
+            wire::EventBody::PluginRolledBack(rolled_back(rollback, text, factory))
         }
         EventBody::SessionMessage(Outgoing { text, file }) => {
             wire::EventBody::SessionMessage(wire::SessionMessage {
@@ -191,6 +175,9 @@ fn event_body(
                 change: contact_change(change)?,
             })
         }
+        EventBody::BackgroundCommandEnded(ended) => {
+            wire::EventBody::BackgroundCommandEnded(background_command_ended(ended, names_nodes)?)
+        }
         EventBody::Halt(value) => wire::EventBody::Halt(halt(value)),
         EventBody::Backtrack { to } => wire::EventBody::Backtrack(to.map(pos)),
         EventBody::Compact => {
@@ -208,6 +195,57 @@ fn event_body(
         }
     };
     Ok(body)
+}
+
+fn rolled_back(
+    rollback: &RolledBack,
+    text: &str,
+    factory: &BTreeMap<PluginId, ContentHash>,
+) -> wire::Rollback {
+    let RolledBack {
+        plugin,
+        from,
+        to,
+        failure,
+    } = rollback;
+    let factory = factory.get(&from.id.plugin).copied();
+    wire::Rollback {
+        plugin: plugin.to_string(),
+        failed: plugin_code(CodeRef::from(*from).code, factory),
+        replacement: to.map(|code| plugin_code(code, factory)),
+        failure: crate::convert::failure_record(failure),
+        text: text.into(),
+    }
+}
+
+fn background_command_ended(
+    ended: &BackgroundCommandEnded,
+    names_nodes: bool,
+) -> Result<wire::BackgroundCommandEnded, Failure> {
+    let BackgroundCommandEnded {
+        call: _,
+        command:
+            BackgroundCommand {
+                node,
+                line,
+                started_at,
+                output_file,
+            },
+        end,
+        output,
+    } = ended;
+    Ok(wire::BackgroundCommandEnded {
+        command: line.clone(),
+        node: names_nodes.then(|| node.name.to_string()),
+        started_at: datetime(*started_at)?,
+        end: match end {
+            BackgroundCommandEnd::Exited { code } => wire::BackgroundCommandEnd::Exited(*code),
+            BackgroundCommandEnd::Stopped => wire::BackgroundCommandEnd::Stopped,
+            BackgroundCommandEnd::CutOff => wire::BackgroundCommandEnd::CutOff,
+        },
+        output_file: output_file.clone(),
+        output: output.clone(),
+    })
 }
 
 fn contact_change(change: &ContactChange) -> Result<wire::ContactChange, Failure> {

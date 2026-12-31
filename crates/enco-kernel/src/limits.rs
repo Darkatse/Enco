@@ -9,6 +9,7 @@ pub(crate) const TOOL_RESULT_INLINE_BYTES: usize = 16 * 1024;
 pub(crate) const FORK_TEXT_BYTES: usize = TOOL_RESULT_INLINE_BYTES;
 /// The most characters it reads of one message among that.
 pub(crate) const FORK_WORDS_CHARS: usize = 300;
+/// How much is shown of the beginning, and as much of the end, of a longer result.
 pub(crate) const TOOL_RESULT_PREVIEW_BYTES: usize = 4 * 1024;
 /// Entries the first read back from a Log's end asks for.
 ///

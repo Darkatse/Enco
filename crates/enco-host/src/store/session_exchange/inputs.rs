@@ -36,8 +36,8 @@ pub(in crate::store) enum InputsAnswer {
 pub(in crate::store) enum InputAnswer {
     /// The node has it: it waits in the Inbox there, or a Log records that it was consumed.
     Taken,
-    /// The node takes it neither now nor later: its Session is archived, or the schedule it names
-    /// is active no more.
+    /// The node takes it neither now nor later: its Session is archived, or through with the
+    /// schedule or the command it names.
     Refused,
 }
 

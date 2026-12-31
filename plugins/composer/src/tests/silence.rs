@@ -50,6 +50,18 @@ fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
             }),
             false,
         ),
+        (
+            EventSource::Enco,
+            EventBody::BackgroundCommandEnded(BackgroundCommandEnded {
+                command: "make".into(),
+                node: None,
+                started_at: datetime("2026-10-02T14:00:00Z"),
+                end: BackgroundCommandEnd::Exited(Some(0)),
+                output_file: "make.out".into(),
+                output: "built".into(),
+            }),
+            false,
+        ),
     ];
     for available in [false, true] {
         for (source, body, interactive) in &cases {
@@ -73,6 +85,7 @@ fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
                 }
                 EventBody::UserMessage(message) => vec![Part::Text(message.text.clone())],
                 EventBody::SessionMessage(message) => vec![Part::Text(message.text.clone())],
+                EventBody::BackgroundCommandEnded(ended) => vec![Part::Text(ended.output.clone())],
                 EventBody::Backtrack(_)
                 | EventBody::ChildRunEnded(_)
                 | EventBody::Fork(_)

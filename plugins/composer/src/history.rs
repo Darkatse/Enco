@@ -1,9 +1,9 @@
 //! Keeps recorded notes stable, annotates inputs with arrival time, source, previous work
-//! outcomes, backtracks and halts, says where the Session went on at another node and what other
-//! nodes are like, and places the status between them.
+//! outcomes, ended commands, backtracks and halts, says where the Session went on at another node
+//! and what other nodes are like, and places the status between them.
 use crate::composer::*;
 use crate::{
-    consumed, contact, context, images, key,
+    background, consumed, contact, context, images, key,
     limits::*,
     node, quotes, roam,
     status::{Status, last_source},
@@ -288,6 +288,9 @@ fn producer(
             let here = input.owner_context.as_ref();
             let here = here.map(|owner| owner.node.name.as_str());
             Some(contact::changed(notice, here, timezone)?)
+        }
+        EventBody::BackgroundCommandEnded(ended) => {
+            Some(background::ended(ended, &event.received_at, timezone)?)
         }
         EventBody::Halt(halt) => Some(stopped::halted(halt, &input.session, unanswered)),
         EventBody::PluginRolledBack(rollback) => Some(rolled_back(rollback)),

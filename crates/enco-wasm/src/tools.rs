@@ -122,12 +122,10 @@ impl Tools for WasmTools {
 fn outcome(outcome: crate::bindings::enco::plugin::types::Outcome) -> Result<Outcome, Failure> {
     use crate::bindings::enco::plugin::types::Outcome as Wire;
     Ok(match outcome {
-        Wire::Ok(value) => Outcome::Ok {
-            images: vec![],
-            outgoing: None,
-            value: serde_json::from_str(&value)
+        Wire::Ok(value) => Outcome::ok(
+            serde_json::from_str::<serde_json::Value>(&value)
                 .map_err(|error| convert::bad(format!("tool result is not JSON: {error}")))?,
-        },
+        ),
         Wire::Failed(failure) => Outcome::Failed {
             failure: convert::failure(failure),
         },

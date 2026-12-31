@@ -209,6 +209,7 @@ CREATE TABLE log (
   event_id   TEXT GENERATED ALWAYS AS (CASE WHEN json_extract(body, '$.kind') = 'event_consumed' THEN json_extract(body, '$.event.id') END) VIRTUAL,
   account    TEXT GENERATED ALWAYS AS (CASE WHEN json_extract(body, '$.kind') = 'event_consumed' THEN json_extract(body, '$.event.source.protocol') || ':' || json_extract(body, '$.event.source.account') END) VIRTUAL, -- The channel account that brought the input; absent for any other
   plan       TEXT GENERATED ALWAYS AS (CASE WHEN json_extract(body, '$.kind') = 'attempt_started' THEN json_extract(body, '$.plan') END) VIRTUAL,
+  call       TEXT GENERATED ALWAYS AS (json_extract(body, '$.call')) VIRTUAL, -- The call that starts or settles; absent for any other entry
   PRIMARY KEY (session_id, epoch, seq),
   FOREIGN KEY (plan) REFERENCES context_plans(hash)
 ) STRICT;
@@ -221,6 +222,12 @@ CREATE UNIQUE INDEX log_event_id ON log(event_id, session_id) WHERE event_id IS 
 -- A channel account's connection delivers what the Sessions say that took inputs from it. Their Logs
 -- alone say which those are, for nodes that are apart may each give it to some.
 CREATE INDEX log_account ON log(account, session_id) WHERE account IS NOT NULL;
+
+-- What a Log says of a command in the background: a call settled with it, an input with the ID of the
+-- call tells its end, and a halt after the call stops it.
+CREATE INDEX log_call ON log(session_id, call, epoch, seq) WHERE call IS NOT NULL;
+CREATE INDEX log_background ON log(session_id, call) WHERE json_extract(body, '$.background') IS NOT NULL;
+CREATE INDEX log_halts ON log(session_id, epoch, seq) WHERE json_extract(body, '$.event.body.kind') = 'halt';
 
 -- Tree commits: what the holder of each tree committed to it, in the order it did, which every
 -- node's copy of the tree follows. A commit either appended entries to one Session's Log, which the

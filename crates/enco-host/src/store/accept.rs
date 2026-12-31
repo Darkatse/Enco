@@ -9,7 +9,7 @@
 //! An input goes from node to node, and each keeps it until its copy of the tree shows it consumed.
 //! So one that came from a node is never given back to it.
 use super::{
-    BackendResult,
+    BackendResult, background,
     changes::SessionTransaction,
     connections,
     database::Database,
@@ -78,8 +78,10 @@ pub(super) fn encode_events(events: &[Event]) -> Result<Vec<Encoded<'_>>, StoreE
 /// until this node's Log of the Session shows it consumed. An archived Session gets nothing but the
 /// halt its archive brings, and no other Session gets that. An Event naming a schedule, a reminder
 /// or an owner's cancel, is written only while that schedule is active in the effective view, so no
-/// reminder follows an accepted cancel and a schedule is cancelled once. A backtrack to an entry is
-/// written only while the Log here has that entry: a takeover may leave out the end of the Log.
+/// reminder follows an accepted cancel and a schedule is cancelled once. The end of a command is
+/// written unless the Session was halted since the call that started it, so a command that a halt
+/// stops wakes no one. A backtrack to an entry is written only while the Log here has that entry: a
+/// takeover may leave out the end of the Log.
 ///
 /// The node that holds a tree passes the halt of a subtree down in the same transaction, so the
 /// subtree stops as one, wherever the halt was asked for.
@@ -108,6 +110,11 @@ pub(super) fn events_in(
                 && schedules::effective(tx, event.session)?
                     .get(schedule)
                     .is_none_or(|schedule| schedule.state != ScheduleState::Active)
+            {
+                return Ok(Accepted::Inactive);
+            }
+            if let Some(call) = event.body.background_command()
+                && background::halted_since(tx, event.session, call)?
             {
                 return Ok(Accepted::Inactive);
             }

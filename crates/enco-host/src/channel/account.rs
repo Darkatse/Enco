@@ -5,7 +5,7 @@
 //! node asks the service for itself right before it takes the account, and the nodes ask nothing of
 //! one another but to let go.
 use super::*;
-use crate::limits::CHANNEL_OTHERS_FIRST;
+use crate::{clock::wait_until, limits::CHANNEL_OTHERS_FIRST};
 use enco_kernel::{ChannelBackoff, ChannelSettings, Export};
 use enco_space::Turn;
 use std::{collections::btree_map, time::Duration};
@@ -245,16 +245,10 @@ impl Account {
                 Some((last, again)) if last == turn => due.max(again),
                 _ => due,
             });
-            let its_turn = async {
-                match due {
-                    Some(due) => tokio::time::sleep_until(due).await,
-                    None => std::future::pending().await,
-                }
-            };
             tokio::select! {
                 biased;
                 () = self.finish.cancelled() => return Ok(Next::End),
-                () = its_turn => {}
+                () = wait_until(due) => {}
                 () = changes.next() => continue,
                 () = tokio::time::sleep(LOOK_EVERY) => continue,
             }

@@ -122,6 +122,7 @@ fn replies_halts_and_the_owner_speaking_have_distinct_effects_on_the_parent_wait
                 text: "progress".into(),
                 file: None,
             }),
+            background: None,
         },
         action: None,
     };

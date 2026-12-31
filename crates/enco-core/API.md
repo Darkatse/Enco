@@ -18,10 +18,13 @@ Durable vocabulary shared by the kernel, host and local protocol.
 - struct `AttemptId` — Identity of one provider attempt, including failed attempts.
 - enum `AttemptPurpose` — Whether the model is replying or summarizing prior rounds.
 - enum `AttemptResult` — The durable settlement of a provider attempt.
+- struct `BackgroundCommand` — A command that goes on after the call that started it has returned.
+- enum `BackgroundCommandEnd` — How a command in the background ended.
+- struct `BackgroundCommandEnded` — The end of a command in the background, as its Session is told of it.
 - struct `BaseUrl` — The address of a service: an HTTP(S) origin with an optional base path, which request paths are joined to.
 - struct `Binding` — Who holds a tree or a channel account: the node that alone commits to it, and which hold of it this is.
 - struct `Boundary` — A Log entry at which a Session hands content to its reply destination, or would if it had any.
-- enum `CallAction` — What a call did besides giving a result, committed with its settlement.
+- enum `CallAction` — What the Session itself did for a call, which it decided as it settled the call.
 - struct `CallId` — Host-assigned identity of one proposed tool invocation.
 - struct `ChannelAccount` — An account of a messaging service, such as a bot: `<protocol>:<account>`.
 - struct `ChildState` — Child facts computed from committed history followed by accepted, unconsumed inputs.
@@ -692,6 +695,107 @@ impl PartialEq for AttemptResult
 impl Serialize for AttemptResult
 ```
 
+## struct `BackgroundCommand`
+
+`src/background.rs`
+
+```rust
+pub struct BackgroundCommand {
+    pub node: crate::NodeRef,
+    pub line: String,
+    pub started_at: crate::DateTime<crate::Utc>,
+    pub output_file: String,
+}
+```
+
+A command that goes on after the call that started it has returned.
+
+The ID of that call names it. It belongs to the Session, not to the Run that started it, and it
+stays on its node wherever the Session goes.
+
+- `node` — The node it runs on.
+- `line` — The command line, on one line and cut where it is long; the call has all of it.
+- `started_at` — When the call started it.
+- `output_file` — The file on that node its output goes to, as `Home::portable`
+  writes it.
+
+Implements:
+
+```rust
+impl Clone for BackgroundCommand
+impl Debug for BackgroundCommand
+impl<'de> Deserialize<'de> for BackgroundCommand
+impl Eq for BackgroundCommand
+impl PartialEq for BackgroundCommand
+impl Serialize for BackgroundCommand
+```
+
+## enum `BackgroundCommandEnd`
+
+`src/background.rs`
+
+```rust
+pub enum BackgroundCommandEnd {
+    Exited {
+        code: Option<i32>,
+    },
+    Stopped,
+    CutOff,
+}
+```
+
+How a command in the background ended.
+
+- `Exited` — By itself, or because something other than Enco ended it.
+  - `code` — Its exit code; none when a signal ended it.
+- `Stopped` — The Session stopped it.
+- `CutOff` — Enco stopped on its node while it ran. Nothing says how far it came, and it may even have gone
+  on by itself.
+
+Implements:
+
+```rust
+impl Clone for BackgroundCommandEnd
+impl Copy for BackgroundCommandEnd
+impl Debug for BackgroundCommandEnd
+impl<'de> Deserialize<'de> for BackgroundCommandEnd
+impl Display for BackgroundCommandEnd
+impl Eq for BackgroundCommandEnd
+impl PartialEq for BackgroundCommandEnd
+impl Serialize for BackgroundCommandEnd
+```
+
+## struct `BackgroundCommandEnded`
+
+`src/background.rs`
+
+```rust
+pub struct BackgroundCommandEnded {
+    pub call: crate::CallId,
+    pub command: BackgroundCommand,
+    pub end: BackgroundCommandEnd,
+    pub output: String,
+}
+```
+
+The end of a command in the background, as its Session is told of it.
+
+- `call` — The call that started it.
+- `command` — What the settlement of that call says of it.
+- `end` — How it ended.
+- `output` — The last part of its output; empty when there is none.
+
+Implements:
+
+```rust
+impl Clone for BackgroundCommandEnded
+impl Debug for BackgroundCommandEnded
+impl<'de> Deserialize<'de> for BackgroundCommandEnded
+impl Eq for BackgroundCommandEnded
+impl PartialEq for BackgroundCommandEnded
+impl Serialize for BackgroundCommandEnded
+```
+
 ## struct `BaseUrl`
 
 `src/base_url.rs`
@@ -814,7 +918,10 @@ pub enum CallAction {
 }
 ```
 
-What a call did besides giving a result, committed with its settlement.
+What the Session itself did for a call, which it decided as it settled the call.
+
+What the tool handed over, such as a file to send or a command it left running, is in the
+`StoredOutcome`.
 
 - `Delegated` — It gave a child Session a message.
 - `Schedule` — It changed the Session's own schedules.
@@ -1150,7 +1257,7 @@ impl Serialize for CommandId
 
 ## enum `CommandOn`
 
-`src/event.rs`
+`src/event/command.rs`
 
 ```rust
 pub enum CommandOn {
@@ -1960,7 +2067,7 @@ Facts accepted by the Session owner.
 - `ToolCallSettled` — One settlement per call proposed by a completed reply, including calls never dispatched.
   - `call` — Host identity of the proposed tool call.
   - `result` — What the call came to; what it names was stored before this entry was committed.
-  - `action` — What the call did besides giving a result, if anything.
+  - `action` — What the Session did for the call as it settled it, if anything.
 - `NodeIntroduced` — Another node introduced itself: a call named it before the Agent had been told what it is
   like.
   - `introduction` — What it said.
@@ -2261,6 +2368,7 @@ pub enum EventBody {
         on: crate::NodeRef,
     },
     Contact(crate::ContactNotice),
+    BackgroundCommandEnded(crate::BackgroundCommandEnded),
     Compact,
     Halt(Halt),
     SetProfile {
@@ -2307,6 +2415,7 @@ Input to a Session, consumed in Inbox order.
   and no one has asked for anything new.
   - `on` — The node it was working on.
 - `Contact` — A node of the Space lost contact with the rest, or has it again.
+- `BackgroundCommandEnded` — A command that went on in the background has ended.
 - `Compact` — The owner asked for the conversation to be compacted before the next Run's reply.
 - `Halt` — A command stopping this Session's subtree without moving its reply destination.
 - `SetProfile` — The owner selected the profile the Session uses from its next Round.
@@ -2320,6 +2429,8 @@ Input to a Session, consumed in Inbox order.
 
 ### `EventBody::command_on`
 
+`src/event/command.rs`
+
 ```rust
 pub fn command_on(&self) -> Option<CommandOn>
 ```
@@ -2330,32 +2441,17 @@ The match is exhaustive, so a new kind of Event must decide before it compiles.
 
 ### `EventBody::is_command`
 
+`src/event/command.rs`
+
 ```rust
 pub fn is_command(&self) -> bool
 ```
 
 Whether this is a command, which is not answered, rather than an input.
 
-### `EventBody::schedule`
-
-```rust
-pub fn schedule(&self) -> Option<ScheduleId>
-```
-
-The schedule this Event names, a reminder's or an owner's cancel's; the Inbox writes it
-only while that schedule is active.
-
-### `EventBody::goes_back_to`
-
-```rust
-pub fn goes_back_to(&self) -> Option<LogPos>
-```
-
-The entry this backtrack goes back to; none for the start of the conversation.
-
-The Inbox writes the backtrack only while the Session's Log has that entry.
-
 ### `EventBody::stops_run_as`
+
+`src/event/command.rs`
 
 ```rust
 pub fn stops_run_as(&self) -> Option<RunEnd>
@@ -2368,6 +2464,8 @@ The match is exhaustive, so a new kind of Event must decide before it compiles.
 
 ### `EventBody::supersedes_inputs`
 
+`src/event/command.rs`
+
 ```rust
 pub fn supersedes_inputs(&self) -> bool
 ```
@@ -2376,6 +2474,8 @@ Whether this command supersedes the inputs before it, which are then not answere
 stops the current Run does.
 
 ### `EventBody::leaves_inputs`
+
+`src/event/command.rs`
 
 ```rust
 pub fn leaves_inputs(&self) -> bool
@@ -2389,6 +2489,8 @@ awaited, a halt and the reply destination stand as they were.
 
 ### `EventBody::holds_once_accepted`
 
+`src/event/command.rs`
+
 ```rust
 pub fn holds_once_accepted(&self) -> bool
 ```
@@ -2397,6 +2499,35 @@ Whether this command holds from the moment it is accepted, before the Session co
 
 The effective view shows a change to the Session, and while a halt waits the Session starts
 nothing in another. Anything else waits for the Session to act, a roam too.
+
+### `EventBody::schedule`
+
+```rust
+pub fn schedule(&self) -> Option<ScheduleId>
+```
+
+The schedule this Event names, a reminder's or an owner's cancel's; the Inbox writes it
+only while that schedule is active.
+
+### `EventBody::background_command`
+
+```rust
+pub fn background_command(&self) -> Option<CallId>
+```
+
+The background command whose end this Event tells, by the call that started it.
+
+The Inbox writes the end only when the Session was not halted since that call.
+
+### `EventBody::goes_back_to`
+
+```rust
+pub fn goes_back_to(&self) -> Option<LogPos>
+```
+
+The entry this backtrack goes back to; none for the start of the conversation.
+
+The Inbox writes the backtrack only while the Session's Log has that entry.
 
 Implements:
 
@@ -2470,6 +2601,16 @@ The identity of the input that `update`, by its key, of the service brought thro
 `account`: one update brings at most one.
 
 Whichever node reads the update, and however often, a Session takes what it brought once.
+
+### `EventId::of_background_command_end`
+
+```rust
+pub fn of_background_command_end(call: CallId) -> Self
+```
+
+The identity of the input that tells a Session how the command that `call` left running ended.
+
+It is the call's own: a call leaves at most one command running, and that ends once.
 
 ### `EventId::of_absence`
 
@@ -4782,6 +4923,7 @@ pub enum Outcome {
         value: serde_json::Value,
         images: Vec<Vec<u8>>,
         outgoing: Option<crate::Outgoing<crate::FileData>>,
+        background: Option<crate::BackgroundCommand>,
     },
     Failed {
         failure: Failure,
@@ -4801,10 +4943,19 @@ stores them, and a `StoredOutcome` names them.
   - `value` — Result returned by the tool.
   - `images` — Images for the model, in order.
   - `outgoing` — Content for the current reply destination, accepted atomically with the settlement.
+  - `background` — The command the call left running, whose end the Session is told in an input.
 - `Failed` — The operation failed with known effects, including cases that never began execution.
   - `failure` — Classification and details of the failure.
 - `Unknown` — Effects may already have occurred; never retry automatically.
   - `failure` — Classification and details of the failure.
+
+### `Outcome::ok`
+
+```rust
+pub fn ok(value: impl Into<Value>) -> Self
+```
+
+The known result of a call that gives a value and nothing else.
 
 Implements:
 
@@ -7175,6 +7326,7 @@ pub struct StoredOutcome {
     pub full: Option<crate::ContentHash>,
     pub images: Vec<crate::Image>,
     pub outgoing: Option<crate::Outgoing>,
+    pub background: Option<crate::BackgroundCommand>,
 }
 ```
 
@@ -7186,6 +7338,7 @@ long by address, in the store of the node that has it.
 - `full` — Address of the complete text when `content` is only its beginning.
 - `images` — Images for the model, in order.
 - `outgoing` — Content handed to the current reply destination with the settlement.
+- `background` — The command the call left running.
 
 ### `StoredOutcome::blobs`
 

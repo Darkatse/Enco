@@ -1,4 +1,4 @@
-use crate::{ContentHash, FileData, Image, InputSchema, Outgoing, SchemaError};
+use crate::{BackgroundCommand, ContentHash, FileData, Image, InputSchema, Outgoing, SchemaError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -73,6 +73,8 @@ pub enum Outcome {
         images: Vec<Vec<u8>>,
         /// Content for the current reply destination, accepted atomically with the settlement.
         outgoing: Option<Outgoing<FileData>>,
+        /// The command the call left running, whose end the Session is told in an input.
+        background: Option<BackgroundCommand>,
     },
     /// The operation failed with known effects, including cases that never began execution.
     Failed {
@@ -84,6 +86,18 @@ pub enum Outcome {
         /// Classification and details of the failure.
         failure: Failure,
     },
+}
+
+impl Outcome {
+    /// The known result of a call that gives a value and nothing else.
+    pub fn ok(value: impl Into<Value>) -> Self {
+        Self::Ok {
+            value: value.into(),
+            images: Vec::new(),
+            outgoing: None,
+            background: None,
+        }
+    }
 }
 
 /// An [`Outcome`] as the settlement of the call records it: the text the model reads, and what is
@@ -100,6 +114,8 @@ pub struct StoredOutcome {
     pub images: Vec<Image>,
     /// Content handed to the current reply destination with the settlement.
     pub outgoing: Option<Outgoing>,
+    /// The command the call left running.
+    pub background: Option<BackgroundCommand>,
 }
 
 impl StoredOutcome {

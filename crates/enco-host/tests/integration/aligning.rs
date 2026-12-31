@@ -974,11 +974,7 @@ impl Tools for Silent {
         _spec: &ToolSpec,
         _args: serde_json::Map<String, serde_json::Value>,
     ) -> Outcome {
-        Outcome::Ok {
-            images: Vec::new(),
-            outgoing: None,
-            value: json!(null),
-        }
+        Outcome::ok(json!(null))
     }
 }
 

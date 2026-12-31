@@ -14,7 +14,7 @@
 - `sdk/`：随宿主分发的插件 SDK
 - `manual/`：由宿主根据当前运行代际自动生成的只读手册
 - `workspace/`：新 Session 的默认工作目录
-- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 存放 Agent 按路径读取的附件、图片与过长工具结果；对话与 `enco log` 里它们的路径以 `$ENCO_HOME` 开头，指的是主目录，你的终端里没有这个变量时要自己换上。那里还有已登记的插件源码清单与文件、`config.toml` 与 `node/config.toml` 的原文和本节点构建时生成的导航手册；模型服务与渠道的原始响应作为映射证据压缩存在库里。节点的启动与运行不依赖 `blobs/`，但删掉它之后，旧附件会无法读取，只有本节点持有的已登记源码与配置原文在对比、倒带或跟随 home 时也会取不到。数据库模式版本是 30；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。`bin/` 里是 Agent 的命令先找到的 `rm`（见「被拦下的删除」），每次启动重新放好。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。`keys/` 放本节点的私钥，只有本用户可读：`secrets.key` 用来解开密钥，库里的密钥值用它上锁；`identity.key` 与 `endpoint.key` 用于本节点与 Space 里别的节点之间的连接。三者的公钥都记在本节点的成员记录里，缺了哪个文件，或文件不是记录里的那一把，`enco serve` 拒绝启动。`relay.key` 是本节点所开中继的私钥，第一次声明中继时生成，记录里的是它签出的证书；它读不出或与证书不配时只是中继不服务，节点照常启动（见「加入与连接」）。保留与备份 `.data/` 时它们与库一起。
+- `.data/`：Enco 的持久库（SQLite、内容寻址 blob、制品与已登记意图）。`blobs/` 存放 Agent 按路径读取的附件、图片与过长工具结果；对话与 `enco log` 里它们的路径以 `$ENCO_HOME` 开头，指的是主目录，你的终端里没有这个变量时要自己换上。那里还有已登记的插件源码清单与文件、`config.toml` 与 `node/config.toml` 的原文和本节点构建时生成的导航手册；模型服务与渠道的原始响应作为映射证据压缩存在库里。节点的启动与运行不依赖 `blobs/`，但删掉它之后，旧附件会无法读取，只有本节点持有的已登记源码与配置原文在对比、倒带或跟随 home 时也会取不到。数据库模式版本是 31；别的版本的库 Enco 拒绝打开，库保持原样，升级需要新库或由主人手工迁移。`bin/` 里是 Agent 的命令先找到的 `rm`（见「被拦下的删除」），每次启动重新放好。`commands/` 里是后台命令的输出（见「后台命令」）。库旁边的 `enco.db.lock` 让同一个库同时只被一个 Enco 进程打开，Enco 运行时不要删除它。`keys/` 放本节点的私钥，只有本用户可读：`secrets.key` 用来解开密钥，库里的密钥值用它上锁；`identity.key` 与 `endpoint.key` 用于本节点与 Space 里别的节点之间的连接。三者的公钥都记在本节点的成员记录里，缺了哪个文件，或文件不是记录里的那一把，`enco serve` 拒绝启动。`relay.key` 是本节点所开中继的私钥，第一次声明中继时生成，记录里的是它签出的证书；它读不出或与证书不配时只是中继不服务，节点照常启动（见「加入与连接」）。保留与备份 `.data/` 时它们与库一起。
 
 `config.toml` 中每个模型 endpoint 用 `plugin` 选定协议，`base_url` 是 HTTP(S) 服务地址，可以带路径，不能带凭证、query 或 fragment，渠道的 `base_url` 也是这样：`openai-compatible` 与 `deepseek` 走 Chat Completions，`openai-responses` 走 OpenAI Responses，`anthropic` 走 Anthropic Messages，`gemini` 走 Gemini Generate Content。`options` 里的字段按各家 API 的原名并进请求，例如 Anthropic 的 `thinking` 与 `output_config`、Responses 的 `reasoning`，但不能覆盖插件自己写的字段，也不能写插件保留的字段，例如 Chat 的 `stream_options` 与 Responses 的 `previous_response_id`。`openai-responses` 按每个会话不变的开头（模型、工具、开头的 system 消息与第一条 user 消息）算出 `prompt_cache_key`，同一会话的请求因此落在同一份提示缓存上，经过中转时也一样。补全请求默认流式：服务边生成边发，Enco 读完整份回复再解读，所以经过中转与 CDN 时，连接不会因为长时间没有数据被中间的代理断开；5 分钟收不到任何数据算超时，整个请求最多 30 分钟。`options` 写 `"stream": false` 改为非流式，用于不支持流式的兼容服务，回复整段到齐才返回，最多等 10 分钟；Chat Completions 的服务流式时不给用量会报 `missing usage`，也用这个选项解决。每种协议的配置示例见 [examples/](../examples/)。
 
@@ -128,6 +128,16 @@ Agent 在 shell 里运行一条命令之前，Enco 先看其中的 `rm` 与 `fin
 - **它防的是失误，不是权限。** 脚本里写着完整路径的 `/bin/rm`、脚本里的 `sudo rm` 与 `find -delete`，经 `ssh` 在别的机器上的删除，Python 之类的程序自己删文件，它都看不到；不在上面这些目录里的，路径写错了照样会删。
 - **没有开关，也不问你批不批准。** 真要删这些目录时，在你自己的终端里删。
 
+### 后台命令
+
+Agent 在 shell 里运行一条命令时先等它结束，默认等 2 分钟，它可以改成 1 秒到 30 分钟。到时还没有结束，命令照样往下跑，Agent 去做别的事，或者先回复你。命令结束时它会收到一条消息，写明怎样结束、用了多久、输出的末尾是什么，于是接着往下做，不必一遍遍去看。
+
+- 命令属于启动它的会话，留在启动它的机器上。会话漫游走了，命令接着跑，结束的消息送到会话此刻所在的节点；两边没连着时，连上之后送到。
+- Agent 可以停下自己会话的命令，连同那条命令启动的全部程序；别的会话的它停不了。
+- `/cancel` 不影响后台命令。`/halt` 与归档会停下整棵子树的后台命令，也不再告诉会话它们结束了。
+- Enco 停下时，后台命令一起停下，重新启动之后会话会知道哪一条断了。Enco 若是被强行杀掉的，命令可能又自己跑了一阵。要比 Enco 活得久的服务，应当交给 systemd 或 launchd。
+- 每条后台命令的输出写在它所在机器的 `.data/commands/` 的一个文件里，不随会话漫游。每个文件至多 64 MiB，超过的部分不写，会注明 `[truncated]`；其中的密钥换成 `[redacted:<名字>]`。
+
 ### 本节点的目录
 
 `node/` 里是只关乎这一台机器的意图，别的节点不持有它，Space 的登记也不引用它：
@@ -229,9 +239,9 @@ Agent 可以用 `session_send(to, text, profile)` 把任务委派给子 Session�
 
 你可以用 `enco chat --session main/research` 或渠道中的 `/session main/research` 直接与已有的子 Session 对话（子 Session 只能由父创建，切到不存在的子 Session 会被拒绝）。直接发消息会把它的回复去向切给你，父下次向它发消息时再回到父。
 
-- `enco cancel [--session <name>]`、`/cancel` 或进度卡上的 `Cancel`：只停止当前这一个 Run，后台运行的子 Session 不受影响。Session 在别的节点上时，由那个节点取消；它没有回音时，回执说明那边的工作可能还在进行，以及怎样让这个 Session 到这里接着做。
-- `enco halt [--session <name>]` 或 `/halt [<name>]`（`enco chat` 中输入 `/halt`）：叫停该 Session 及整棵子树，等待工作静止，此前未回答的输入不再回答；之后发消息即可继续。本节点断开得太久、什么都写不下时，命令不一直等，写明叫停要到重新连上才生效。Session 在别的节点上时，由那个节点叫停，命令接纳了就返回。
-- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档在别的节点上的根 Session 时，命令在归档记下之后就返回，由那个节点停下它；它不在线时，要等它再连上；它已被移除时，归档只释放名字。子 Session 只能在它所在的节点上归档。`enco halt` 与 `enco archive` 的输出形状相同，分别在 `halted` 与 `archived` 之下：在本节点停下的列在 `sessions`，在别的节点上的写明 `holder` 与 `copy`。对已归档的 Session 再取消、叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停、归档与接管在私聊中进行。
+- `enco cancel [--session <name>]`、`/cancel` 或进度卡上的 `Cancel`：只停止当前这一个 Run，后台运行的子 Session 与命令不受影响。Session 在别的节点上时，由那个节点取消；它没有回音时，回执说明那边的工作可能还在进行，以及怎样让这个 Session 到这里接着做。
+- `enco halt [--session <name>]` 或 `/halt [<name>]`（`enco chat` 中输入 `/halt`）：叫停该 Session 及整棵子树，等待工作静止，此前未回答的输入不再回答；之后发消息即可继续。它们留在后台的命令随后也停下，叫停不等这一步。本节点断开得太久、什么都写不下时，命令不一直等，写明叫停要到重新连上才生效。该 Session 在这台机器上的后台命令不受这个限制，当即停下。Session 在别的节点上时，由那个节点叫停，命令接纳了就返回。
+- `enco archive <name>` 或 `/archive <name>`：单向归档不需要的 Session 及其子树，停止接收输入、叫停工作与后台命令，并释放名字与定时提醒。归档不可恢复，必须给出名字；渠道中不带名字的 `/archive` 只列出可归档的 Session。归档在别的节点上的根 Session 时，命令在归档记下之后就返回，由那个节点停下它；它不在线时，要等它再连上；它已被移除时，归档只释放名字。子 Session 只能在它所在的节点上归档。`enco halt` 与 `enco archive` 的输出形状相同，分别在 `halted` 与 `archived` 之下：在本节点停下的列在 `sessions`，在别的节点上的写明 `holder` 与 `copy`。对已归档的 Session 再取消、叫停或归档会报错，说明它已归档。群聊里的命令只作用于群自己的 Session：可以发不带名字的 `/halt`，按名字叫停、归档与接管在私聊中进行。
 
 `enco status` 按树显示未归档 Session 的 profile、工作目录，与它在做什么：运行、等待名额、正在离开、停止或空闲；`enco sessions` 输出未归档 Session 的 JSON 列表，`enco sessions --archived` 输出已归档的 Session；`enco status --json` 的 `node.sessions` 用同一种 JSON，未归档与已归档的都在其中。一个 Session 与它的根在同一个节点上运行，起初是创建这个根的节点，漫游之后是它去的那个；别的节点各有一份副本，连着时随它推进：在哪个节点上都列得出每个 Session，看得到它的日志、请求、定时与子 Session，`enco chat` 也能跟着看。不在本节点上的，`enco status` 写明它在哪里，没连着时写明本节点的副本停在什么时候；JSON 里写明那个节点（`holder.name`）、它是否已被移除（`holder.removed`）与副本里最后一次提交的时间（`copy.until`）。在本节点上的，JSON 里用 `state` 写它在做什么：`running`，`waiting` 另带排在第几位（`position`），`leaving` 另带去哪个节点（`to`），`stopped` 另带原因（`reason`），或 `idle`；不在本节点上的没有这一项。副本因故障走不下去时，列进需要关注的条目，重启 Enco 之后接着走。在哪个节点上都可以对它发消息、回溯、叫停、压缩、改 profile 与工作目录、取消定时，由它所在的节点处理，附件随消息送到。两个节点没连着时，输入留在接纳它的节点上，连上之后按先后一起送到；命令行在标准错误里（JSON 里是 `note`，等的节点是 `holder`）、渠道在回执里写明它在等哪个节点，那个节点断开着时还写明到什么时候会在这里接着做，`enco status` 把等着的输入列进需要关注的条目，JSON 里是 `held_up`。那个节点断开着时，JSON 里还有 `holder_absence`：从什么时候起、到什么时候为止、是不是已经到了，以及有事情要做而本节点接不了的原因（`obstacle`）。只有取消当前的 Run 与归档一个子 Session 要在它所在的节点上进行，在别的节点上会失败并写明它在哪里。归档后日志仍保留，可按 ID 用 `enco log --session <id>` 与 `enco inspect --session <id>` 查看；当名字只对应已归档的 Session 时，命令会报错，并列出那些 ID，在哪个节点上都这样回答；归档之后才加入的节点没有它的历史，就不列 ID。
 

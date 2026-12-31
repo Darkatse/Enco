@@ -183,10 +183,6 @@ fn left_absent(log: &[Entry]) -> Option<&NodeRef> {
     })
 }
 
-fn is_idle(state: &ActorState) -> bool {
-    *state == ActorState::Idle
-}
-
 impl Scene {
     /// Have the nodes run with the configuration `document`.
     async fn configure(&self, document: &serde_json::Value) {
@@ -686,7 +682,7 @@ async fn what_came_of_a_call_that_ran_on_a_node_that_is_gone_is_not_known_elsewh
     let main = scene.laptop.open("main").await;
     scene.laptop.say(main.id, "deploy it").await;
     let asked = scene.laptop.asked("deploy it").await;
-    let deploys = serde_json::json!({"command": "sleep 600", "timeout_ms": 600_000});
+    let deploys = serde_json::json!({"command": "sleep 600", "wait_ms": 600_000});
     asked.respond(calls(vec![call("shell_exec", &deploys.to_string())]));
     let started = |body: &EntryBody| matches!(body, EntryBody::ToolCallStarted { .. });
     scene.laptop.until_logged(main.id, started).await;

@@ -26,11 +26,6 @@ impl SessionActor {
 
     /// Answer what a call `returned` for the actor to decide, and give what it settles with.
     async fn resolve(&self, returned: Returned) -> Result<Resolved, StoreError> {
-        let ok = |value| Outcome::Ok {
-            value,
-            images: Vec::new(),
-            outgoing: None,
-        };
         let mut action = None;
         let mut deliveries = Vec::new();
         let outcome = match returned {
@@ -45,7 +40,7 @@ impl SessionActor {
             Returned::Schedule(request) => match self.schedule_call(request).await? {
                 Ok((change, value)) => {
                     action = change.map(CallAction::Schedule);
-                    ok(value)
+                    Outcome::ok(value)
                 }
                 Err(failure) => Outcome::Failed { failure },
             },
@@ -62,13 +57,13 @@ impl SessionActor {
                     };
                     action = Some(CallAction::Delegated(fact));
                     deliveries.push(delivery);
-                    ok(text.into())
+                    Outcome::ok(text)
                 }
                 Err(failure) => Outcome::Failed { failure },
             },
             Returned::Roam(roam::Decided { to, text }) => {
                 action = Some(CallAction::Roam { to });
-                ok(text.into())
+                Outcome::ok(text)
             }
         };
         Ok(Resolved {

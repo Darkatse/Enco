@@ -1,10 +1,13 @@
 use crate::{
-    Attachment, ContactNotice, ContentHash, DateTime, EarlierQuote, EventId, ForkNotice, LogPos,
-    MappingOrigin, NodeRef, Quote, RolledBack, RunEnd, ScheduleId, SessionId, Unviewable, Utc,
+    Attachment, BackgroundCommandEnded, CallId, ContactNotice, ContentHash, DateTime, EarlierQuote,
+    EventId, ForkNotice, LogPos, MappingOrigin, NodeRef, Quote, RolledBack, ScheduleId, SessionId,
+    Unviewable, Utc,
 };
 use serde::{Deserialize, Serialize};
 
+mod command;
 mod message;
+pub use command::CommandOn;
 
 /// A deduplicated input delivered through the Inbox.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,6 +129,8 @@ pub enum EventBody {
     },
     /// A node of the Space lost contact with the rest, or has it again.
     Contact(ContactNotice),
+    /// A command that went on in the background has ended.
+    BackgroundCommandEnded(BackgroundCommandEnded),
     /// The owner asked for the conversation to be compacted before the next Run's reply.
     Compact,
     /// A command stopping this Session's subtree without moving its reply destination.
@@ -150,15 +155,6 @@ pub enum EventBody {
         /// The node to go to.
         to: NodeRef,
     },
-}
-
-/// What a command acts on, which decides when it takes effect.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandOn {
-    /// The conversation: it is consumed between two Runs.
-    Conversation,
-    /// The Session itself: it is consumed at the next Round boundary, at once while idle.
-    Session,
 }
 
 /// A stop of a whole Session subtree.
@@ -211,35 +207,8 @@ pub struct EarlierMessage {
     pub quote: Option<EarlierQuote>,
 }
 
+/// What an input points at in the Session, which the Inbox looks at before it writes it.
 impl EventBody {
-    /// What this command acts on; an input, which is answered and drives a Run, has none.
-    ///
-    /// The match is exhaustive, so a new kind of Event must decide before it compiles.
-    pub fn command_on(&self) -> Option<CommandOn> {
-        match self {
-            Self::Backtrack { .. } | Self::Halt(..) | Self::Compact => {
-                Some(CommandOn::Conversation)
-            }
-            Self::SetProfile { .. }
-            | Self::SetWorkingDir { .. }
-            | Self::CancelSchedule { .. }
-            | Self::Roam { .. } => Some(CommandOn::Session),
-            Self::PluginRolledBack { .. }
-            | Self::UserMessage { .. }
-            | Self::Reminder { .. }
-            | Self::SessionMessage(..)
-            | Self::ChildRunEnded { .. }
-            | Self::Fork(..)
-            | Self::WorkCutOff { .. }
-            | Self::Contact(..) => None,
-        }
-    }
-
-    /// Whether this is a command, which is not answered, rather than an input.
-    pub fn is_command(&self) -> bool {
-        self.command_on().is_some()
-    }
-
     /// The schedule this Event names, a reminder's or an owner's cancel's; the Inbox writes it
     /// only while that schedule is active.
     pub fn schedule(&self) -> Option<ScheduleId> {
@@ -253,11 +222,22 @@ impl EventBody {
             | Self::Fork(..)
             | Self::WorkCutOff { .. }
             | Self::Contact(..)
+            | Self::BackgroundCommandEnded(..)
             | Self::Compact
             | Self::Halt(..)
             | Self::SetProfile { .. }
             | Self::SetWorkingDir { .. }
             | Self::Roam { .. } => None,
+        }
+    }
+
+    /// The background command whose end this Event tells, by the call that started it.
+    ///
+    /// The Inbox writes the end only when the Session was not halted since that call.
+    pub fn background_command(&self) -> Option<CallId> {
+        match self {
+            Self::BackgroundCommandEnded(ended) => Some(ended.call),
+            _ => None,
         }
     }
 
@@ -268,69 +248,6 @@ impl EventBody {
         match self {
             Self::Backtrack { to } => *to,
             _ => None,
-        }
-    }
-
-    /// How the current Run ends when this command stops it, as a backtrack or a halt does at its
-    /// next boundary; none for any other Event.
-    ///
-    /// The match is exhaustive, so a new kind of Event must decide before it compiles.
-    pub fn stops_run_as(&self) -> Option<RunEnd> {
-        match self {
-            Self::Backtrack { .. } => Some(RunEnd::Backtracked),
-            Self::Halt(..) => Some(RunEnd::Halted),
-            Self::PluginRolledBack { .. }
-            | Self::UserMessage { .. }
-            | Self::Reminder { .. }
-            | Self::SessionMessage(..)
-            | Self::ChildRunEnded { .. }
-            | Self::Fork(..)
-            | Self::WorkCutOff { .. }
-            | Self::Contact(..)
-            | Self::Compact
-            | Self::SetProfile { .. }
-            | Self::SetWorkingDir { .. }
-            | Self::CancelSchedule { .. }
-            | Self::Roam { .. } => None,
-        }
-    }
-
-    /// Whether this command supersedes the inputs before it, which are then not answered: one that
-    /// stops the current Run does.
-    pub fn supersedes_inputs(&self) -> bool {
-        self.stops_run_as().is_some()
-    }
-
-    /// Whether this command leaves the inputs before it as they were: a compaction request or a
-    /// command acting on the Session.
-    ///
-    /// It is consumed on its own: the model does not see it, it starts no Run, and a reply owed or
-    /// awaited, a halt and the reply destination stand as they were.
-    pub fn leaves_inputs(&self) -> bool {
-        self.is_command() && !self.supersedes_inputs()
-    }
-
-    /// Whether this command holds from the moment it is accepted, before the Session consumes it.
-    ///
-    /// The effective view shows a change to the Session, and while a halt waits the Session starts
-    /// nothing in another. Anything else waits for the Session to act, a roam too.
-    pub fn holds_once_accepted(&self) -> bool {
-        match self {
-            Self::SetProfile { .. }
-            | Self::SetWorkingDir { .. }
-            | Self::CancelSchedule { .. }
-            | Self::Halt(..) => true,
-            Self::PluginRolledBack { .. }
-            | Self::UserMessage { .. }
-            | Self::Reminder { .. }
-            | Self::Backtrack { .. }
-            | Self::SessionMessage(..)
-            | Self::ChildRunEnded { .. }
-            | Self::Fork(..)
-            | Self::WorkCutOff { .. }
-            | Self::Contact(..)
-            | Self::Compact
-            | Self::Roam { .. } => false,
         }
     }
 }
@@ -400,9 +317,9 @@ impl Event {
     /// The destination selected by this input, absent when it does not ask for a reply.
     pub fn reply_destination(&self) -> Option<ReplyDestination> {
         use EventBody::{
-            Backtrack, CancelSchedule, ChildRunEnded, Compact, Contact, Fork, Halt,
-            PluginRolledBack, Reminder, Roam, SessionMessage, SetProfile, SetWorkingDir,
-            UserMessage, WorkCutOff,
+            BackgroundCommandEnded, Backtrack, CancelSchedule, ChildRunEnded, Compact, Contact,
+            Fork, Halt, PluginRolledBack, Reminder, Roam, SessionMessage, SetProfile,
+            SetWorkingDir, UserMessage, WorkCutOff,
         };
         use EventSource::{
             Channel, Child, Cli, ControlPlane, Enco, FormerHolder, Parent, Registry, Scheduler,
@@ -432,6 +349,7 @@ impl Event {
                 | Fork(..)
                 | WorkCutOff { .. }
                 | Contact(..)
+                | BackgroundCommandEnded(..)
                 | Halt(..)
                 | Compact
                 | SetProfile { .. }
@@ -449,6 +367,7 @@ impl Event {
                 | Fork(..)
                 | WorkCutOff { .. }
                 | Contact(..)
+                | BackgroundCommandEnded(..)
                 | Halt(..)
                 | Compact
                 | SetProfile { .. }
@@ -467,6 +386,7 @@ impl Event {
                 | Fork(..)
                 | WorkCutOff { .. }
                 | Contact(..)
+                | BackgroundCommandEnded(..)
                 | Halt(..)
                 | Compact
                 | SetProfile { .. }

@@ -73,6 +73,13 @@ fn render(
                     ..
                 },
         } => eprintln!("! {text}"),
+        EntryBody::EventConsumed {
+            event:
+                Event {
+                    body: EventBody::BackgroundCommandEnded(ended),
+                    ..
+                },
+        } => println!("⏹ {} {}", ended.command.line, ended.end),
         EntryBody::RoundStarted {
             safe_mode: true, ..
         } if !*safe_noted => {
@@ -149,6 +156,9 @@ fn settled(paths: &Paths, result: &StoredOutcome, action: Option<CallAction>) {
         }
         Some(CallAction::Roam { to }) => println!("  ↪ going to {}", to.name),
         Some(CallAction::Schedule(_)) | None => {}
+    }
+    if let Some(background) = &result.background {
+        println!("  ↪ goes on in the background: {}", background.line);
     }
     if let Some(outgoing) = &result.outgoing {
         println!("{}", outgoing_text(paths, outgoing));

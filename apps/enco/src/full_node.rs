@@ -2,17 +2,18 @@
 use crate::{application::Base, paths::Paths};
 use anyhow::{Context, Result};
 use enco_host::{
-    Following, FullNodeStore, LIFELINE, Memories, MemoryContextSource, SystemClock,
+    BackgroundCommands, Following, FullNodeStore, LIFELINE, Memories, MemoryContextSource,
+    SystemClock,
     channel::{ChannelDeps, ChannelSupervisor},
     development::{Development, FactorySources, Manual},
     development_tool_specs, development_tools,
     membership::Membership,
-    memory_tool_specs, memory_tools, native_tools,
+    memory_tool_specs, memory_tools, native_tool_specs, native_tools,
     secrets::Vault,
     self_status_spec, stand_in,
     status::{NodeOverview, StatusTool, give_reports},
 };
-use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, RegistryDeps, Store, Tool};
+use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, RegistryDeps, Store};
 use enco_wasm::{WasmRuntime, plugin_limits};
 use std::sync::Arc;
 
@@ -36,6 +37,8 @@ pub(crate) struct FullNode {
     pub membership: Arc<Membership>,
     /// Hands the nodes that ask to join over the link to `membership`.
     pub membership_following: Following,
+    /// Keeps the commands running that calls wait for no longer.
+    pub background: Arc<BackgroundCommands>,
     pub kernel: Arc<Kernel>,
     /// Answers what the other nodes ask this one about Sessions, and runs the calls they send.
     pub answering: Following,
@@ -60,6 +63,8 @@ impl FullNode {
         let (kernel_result, ()) = tokio::join!(self.kernel.shutdown(), connections);
         let (answering_result, reporting_result) =
             tokio::join!(self.answering.shutdown(), self.reporting.shutdown());
+        // No call, of a Session here or elsewhere, leaves a command running here any more.
+        let background_result = self.background.shutdown().await;
         let registry_result = self.kernel.registry().shutdown().await;
         let vault_result = self.vault_following.shutdown().await;
         let membership_result = self.membership_following.shutdown().await;
@@ -72,6 +77,7 @@ impl FullNode {
         kernel_result?;
         answering_result?;
         reporting_result?;
+        background_result?;
         registry_result?;
         vault_result?;
         membership_result?;
@@ -103,13 +109,15 @@ pub(crate) async fn compose(base: Base, paths: &Paths) -> Result<FullNode> {
     stand_in::place(&paths.home, &program)
         .await
         .context("put the `rm` for the commands of `shell_exec` in the home")?;
-    let mut tools = native_tools(store.node().id, paths.home.clone(), vault.clone())?;
+    let background = BackgroundCommands::start(store.clone(), paths.home.clone(), clock.clone());
+    let node = store.node().id;
+    let mut tools = native_tools(node, paths.home.clone(), vault.clone(), background.clone())?;
     let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
     let development =
         open_development(paths, store.clone(), runtime.clone(), vault.clone()).await?;
     let registry = development
         .open(RegistryDeps {
-            host_tool_names: host_tool_names(&tools)?,
+            host_tool_names: host_tool_names()?,
             lifeline: LIFELINE.iter().map(|s| s.to_string()).collect(),
             store: store.clone(),
             runtime,
@@ -172,6 +180,7 @@ pub(crate) async fn compose(base: Base, paths: &Paths) -> Result<FullNode> {
         vault_following,
         membership,
         membership_following,
+        background,
         kernel,
         answering,
         reporting,
@@ -218,10 +227,9 @@ fn factory() -> Result<Vec<FactoryPlugin>> {
 }
 
 /// Every tool name the host provides, which plugins may not take.
-fn host_tool_names(tools: &[Arc<dyn Tool>]) -> Result<Vec<String>> {
-    Ok(tools
-        .iter()
-        .map(|tool| tool.spec())
+fn host_tool_names() -> Result<Vec<String>> {
+    Ok(native_tool_specs()?
+        .into_iter()
         .chain(memory_tool_specs()?)
         .chain(development_tool_specs()?)
         .chain([self_status_spec()])

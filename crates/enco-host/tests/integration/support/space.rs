@@ -53,6 +53,8 @@ pub struct Node {
     pub following: Following,
     /// Keeps unedited Space units in this node's home in step with accepted registrations.
     pub home_following: Following,
+    /// Holds the commands that go on after the calls that started them.
+    pub background: Arc<BackgroundCommands>,
     /// Answers what the other nodes ask this one about Sessions, and runs the calls they send.
     pub answering: Following,
     /// Gives the other members this node's report.
@@ -92,6 +94,7 @@ impl Node {
         drop(self.kernel);
         self.answering.shutdown().await.unwrap();
         self.reporting.shutdown().await.unwrap();
+        self.background.shutdown().await.unwrap();
         self.following.shutdown().await.unwrap();
         self.link.close().await;
         self.store.close().await.unwrap();
@@ -192,9 +195,18 @@ pub async fn start_on(
     let (development, registry) = open_home(root, store.clone(), deps, configuration()).await;
     let home_following = development.clone().follow(registry.clone());
     let development_tools = Some(development.clone());
+    let background = background_commands(&store, root);
+    let deps = kernel_deps_with(
+        root,
+        store.clone(),
+        registry,
+        None,
+        development_tools,
+        background.clone(),
+    );
     let deps = KernelDeps {
         clock: runtime_clock(),
-        ..kernel_deps(root, store.clone(), registry, None, development_tools).await
+        ..deps.await
     };
     let kernel = Arc::new(Kernel::start(deps).await.unwrap());
     let answering = enco_host::answer_questions(kernel.clone(), &store);
@@ -212,6 +224,7 @@ pub async fn start_on(
         vault,
         following,
         home_following,
+        background,
         answering,
         reporting,
         runtime,

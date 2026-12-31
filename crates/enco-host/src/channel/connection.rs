@@ -12,7 +12,7 @@ mod status;
 mod view_results;
 
 use super::{projection, transport, *};
-use crate::markdown::code;
+use crate::{clock::wait_until, markdown::code};
 use enco_kernel::{
     ConnectionWrite, Elsewhere, Halted, Handled, Place, SessionChange, SessionStatus, StoreError,
 };
@@ -221,12 +221,7 @@ impl Connection {
                     self.activity_completed(completed).await?;
                 }
                 _ = ticks.tick() => self.refresh_activity(true).await?,
-                _ = async {
-                    match self.views.retry_at {
-                        Some(at) => tokio::time::sleep_until(at).await,
-                        None => std::future::pending().await,
-                    }
-                } => self.views.retry_at = None,
+                () = wait_until(self.views.retry_at) => self.views.retry_at = None,
                 Some(result) = self.responses.join_next() => {
                     result.map_err(|error| ChannelError::Task(error.to_string()))??;
                 }

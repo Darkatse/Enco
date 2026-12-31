@@ -6,6 +6,7 @@
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::{
     io,
+    os::fd::OwnedFd,
     process::{ExitStatus, Stdio},
 };
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
@@ -20,35 +21,51 @@ pub(crate) struct ProcessGroup {
 impl ProcessGroup {
     /// Start `command` as the leader, with nothing to read; its output comes on the two pipes.
     pub fn start(mut command: Command) -> io::Result<(Self, ChildStdout, ChildStderr)> {
-        let mut leader = command
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let (stdout, stderr) = (leader.stdout.take(), leader.stderr.take());
-        let group = Self { leader };
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut group = Self::spawn(command)?;
+        let (stdout, stderr) = (group.leader.stdout.take(), group.leader.stderr.take());
         match (stdout, stderr) {
             (Some(stdout), Some(stderr)) => Ok((group, stdout, stderr)),
             _ => Err(io::Error::other("its output is not piped")),
         }
     }
 
-    /// Wait until the leader has ended by itself. What it left in the background goes on.
+    /// Start `command` as the leader, with nothing to read; all it writes comes on one pipe, in the
+    /// order it was written.
+    pub fn start_on_one_pipe(mut command: Command) -> io::Result<(Self, ChildStdout)> {
+        let (output, writer) = io::pipe()?;
+        command.stdout(writer.try_clone()?).stderr(writer);
+        let group = Self::spawn(command)?;
+        let output = std::process::ChildStdout::from(OwnedFd::from(output));
+        Ok((group, ChildStdout::from_std(output)?))
+    }
+
+    /// Start `command`, whose output is set up. Enco keeps none of the ends that the command writes
+    /// to, so a pipe closes once no process of the command has it open.
+    fn spawn(mut command: Command) -> io::Result<Self> {
+        let leader = command.process_group(0).stdin(Stdio::null()).spawn()?;
+        Ok(Self { leader })
+    }
+
+    /// Wait until the leader has ended. What it left in the background goes on.
+    ///
+    /// Dropping the future loses nothing.
     pub async fn ended(&mut self) -> io::Result<ExitStatus> {
         self.leader.wait().await
     }
 
-    /// Kill every process in the group, and wait until the leader has ended.
-    pub async fn kill(mut self) -> io::Result<()> {
-        if let Err(error) = self.signal() {
+    /// Whether the leader has ended by now.
+    pub fn has_ended(&mut self) -> io::Result<bool> {
+        Ok(self.leader.try_wait()?.is_some())
+    }
+
+    /// Kill every process in the group; [`Self::ended`] returns once the leader is gone.
+    pub fn kill(&mut self) -> io::Result<()> {
+        match self.signal() {
             // The signal finds no one either when the leader has just ended by itself.
-            if self.leader.try_wait()?.is_none() {
-                return Err(error);
-            }
+            Err(error) if !self.has_ended()? => Err(error),
+            _ => Ok(()),
         }
-        self.leader.wait().await?;
-        Ok(())
     }
 
     /// Send the group the signal that kills it.
@@ -93,11 +110,12 @@ mod tests {
     #[tokio::test]
     async fn killing_a_command_or_letting_go_of_it_ends_the_programs_it_runs() {
         for let_go in [false, true] {
-            let (group, mut stdout) = waiting_shell().await;
+            let (mut group, mut stdout) = waiting_shell().await;
             if let_go {
                 drop(group);
             } else {
-                group.kill().await.unwrap();
+                group.kill().unwrap();
+                group.ended().await.unwrap();
             }
             let mut rest = String::new();
             let read = stdout.read_to_string(&mut rest);

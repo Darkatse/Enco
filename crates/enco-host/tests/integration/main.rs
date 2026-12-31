@@ -4,6 +4,7 @@
 #![recursion_limit = "256"]
 mod absence;
 mod aligning;
+mod background;
 mod backtrack;
 mod catching_up;
 mod channel;

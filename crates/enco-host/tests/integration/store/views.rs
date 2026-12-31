@@ -276,6 +276,7 @@ async fn delegate(main: &Actor<'_>, parent: &SessionRecord) -> SessionId {
             full: None,
             images: Vec::new(),
             outgoing: None,
+            background: None,
         },
         action: Some(CallAction::Delegated(Delegated {
             target: DelegationTarget::Created(creation.clone()),

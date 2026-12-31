@@ -1,5 +1,6 @@
 //! Plans model requests from recorded history, standing instructions and memories within the
 //! model's window.
+mod background;
 mod compaction;
 mod compose;
 mod contact;

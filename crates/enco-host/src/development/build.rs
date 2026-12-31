@@ -246,7 +246,7 @@ impl Development {
         let directory = tokio::fs::canonicalize(&location)
             .await
             .map_err(|error| io(&location, &error))?;
-        let mut log = Vec::new();
+        let mut log = String::new();
         let mut messages = Vec::new();
         let mut artifact = None;
         for stage in ["clippy", "build"] {
@@ -273,8 +273,8 @@ impl Development {
                 cancel,
             )
             .await?;
-            log.extend_from_slice(&output.stdout);
-            log.extend_from_slice(&output.stderr);
+            log.push_str(&output.stdout);
+            log.push_str(&output.stderr);
             parse_messages(
                 &output.stdout,
                 &directory.join("Cargo.toml"),
@@ -282,7 +282,7 @@ impl Development {
                 &mut artifact,
             );
             if !output.status.success() {
-                let failed = self.stage_failed(name, stage, &log, messages, &output.stderr);
+                let failed = self.stage_failed(name, stage, &log, messages, output.stderr);
                 return Err(failed.await.into());
             }
         }
@@ -333,9 +333,9 @@ impl Development {
         &self,
         name: &PluginName,
         stage: &'static str,
-        log: &[u8],
+        log: &str,
         messages: Vec<(bool, String)>,
-        stderr: &[u8],
+        stderr: String,
     ) -> BuildFailure {
         let log = match self.build_log(name, log).await {
             Ok(path) => path,
@@ -343,7 +343,7 @@ impl Development {
         };
         let mut diagnostics = excerpts(messages);
         if diagnostics.is_empty() {
-            diagnostics.push(String::from_utf8_lossy(stderr).into_owned());
+            diagnostics.push(stderr);
         }
         BuildFailure::Cargo {
             stage,
@@ -352,13 +352,13 @@ impl Development {
         }
     }
 
-    async fn build_log(&self, name: &PluginName, bytes: &[u8]) -> Result<PathBuf, EntryError> {
+    async fn build_log(&self, name: &PluginName, log: &str) -> Result<PathBuf, EntryError> {
         let directory = self.home.data().join(TARGET_DIR).join("logs");
         tokio::fs::create_dir_all(&directory)
             .await
             .map_err(|error| io(&directory, &error))?;
         let path = directory.join(format!("{name}-{}.log", ulid::Ulid::generate()));
-        tokio::fs::write(&path, bytes)
+        tokio::fs::write(&path, log)
             .await
             .map_err(|error| io(&path, &error))?;
         Ok(path)
@@ -372,13 +372,13 @@ fn authored_readme(path: &Path, tree: &FileTree) -> Result<String, EntryError> {
 }
 
 pub(super) fn parse_messages(
-    bytes: &[u8],
+    stdout: &str,
     manifest: &Path,
     diagnostics: &mut Vec<(bool, String)>,
     artifact: &mut Option<PathBuf>,
 ) {
-    for line in bytes.split(|byte| *byte == b'\n') {
-        let Ok(message) = serde_json::from_slice::<Value>(line) else {
+    for line in stdout.lines() {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         match message["reason"].as_str() {

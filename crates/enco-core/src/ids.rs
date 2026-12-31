@@ -189,6 +189,13 @@ impl EventId {
         Self(derived(&hasher))
     }
 
+    /// The identity of the input that tells a Session how the command that `call` left running ended.
+    ///
+    /// It is the call's own: a call leaves at most one command running, and that ends once.
+    pub fn of_background_command_end(call: CallId) -> Self {
+        Self(call.0)
+    }
+
     /// The identity of what `session` is told of a node that is gone in `absence`.
     ///
     /// Every node that tells it derives the same identity, so the Inbox accepts it once.

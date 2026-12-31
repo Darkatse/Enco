@@ -125,13 +125,13 @@ async fn a_round_with_the_owners_context_is_told_its_node_and_its_commands_get_t
                         ..
                     },
                 ..
-            } => Some(serde_json::from_str::<serde_json::Value>(content).unwrap()),
+            } => Some(content),
             _ => None,
         })
         .unwrap();
     assert_eq!(
-        result["stdout"],
-        "registered text|[redacted:FIXTURE_KEY]|none"
+        result,
+        "Exit code 0.\n\nregistered text|[redacted:FIXTURE_KEY]|none"
     );
 
     // Safe mode keeps the description; a Session without the owner's context gets none.

@@ -460,18 +460,13 @@ pub fn registry_deps(
 ) -> RegistryDeps {
     RegistryDeps {
         lifeline: LIFELINE.map(String::from).into(),
-        host_tool_names: native_tools(
-            NodeId::new(),
-            home_at(Path::new("/home/enco")),
-            secrets(&[]),
-        )
-        .unwrap()
-        .iter()
-        .map(|tool| tool.spec())
-        .chain([self_status_spec()])
-        .chain(builtin_tool_specs().unwrap())
-        .map(|spec| spec.name)
-        .collect(),
+        host_tool_names: native_tool_specs()
+            .unwrap()
+            .into_iter()
+            .chain([self_status_spec()])
+            .chain(builtin_tool_specs().unwrap())
+            .map(|spec| spec.name)
+            .collect(),
         store,
         runtime,
         secrets: secrets(&[FIXTURE_SECRET]),
@@ -557,6 +552,11 @@ pub fn home_at(root: &Path) -> Home {
     Home::new(root.to_owned()).unwrap()
 }
 
+/// The owner of the background commands of the node of `store`, whose home is at `root`.
+pub fn background_commands(store: &Arc<FullNodeStore>, root: &Path) -> Arc<BackgroundCommands> {
+    BackgroundCommands::start(store.clone(), home_at(root), Arc::new(SystemClock))
+}
+
 /// The machine every fixture node runs on.
 pub fn machine() -> Machine {
     Machine {
@@ -576,10 +576,24 @@ pub async fn kernel_deps(
     memories: Option<Arc<Memories>>,
     development: Option<Arc<enco_host::development::Development>>,
 ) -> KernelDeps {
+    let background = background_commands(&store, root);
+    kernel_deps_with(root, store, registry, memories, development, background).await
+}
+
+/// As [`kernel_deps`], with `background` as the owner of the commands that go on.
+pub async fn kernel_deps_with(
+    root: &Path,
+    store: Arc<FullNodeStore>,
+    registry: Arc<Registry>,
+    memories: Option<Arc<Memories>>,
+    development: Option<Arc<enco_host::development::Development>>,
+    background: Arc<BackgroundCommands>,
+) -> KernelDeps {
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let node = store.node().id;
-    let mut tools = native_tools(node, home_at(root), secrets(&[FIXTURE_SECRET])).unwrap();
+    let secrets = secrets(&[FIXTURE_SECRET]);
+    let mut tools = native_tools(node, home_at(root), secrets, background).unwrap();
     let offered: Arc<dyn ContextSource> = match memories {
         Some(memories) => {
             tools.extend(memory_tools(memories.clone()).unwrap());
@@ -1031,11 +1045,7 @@ impl Tool for TestStatus {
         _ctx: CallContext,
         _args: serde_json::Map<String, serde_json::Value>,
     ) -> Outcome {
-        Outcome::Ok {
-            images: Vec::new(),
-            outgoing: None,
-            value: serde_json::json!(self.0.status().await.unwrap().plugins),
-        }
+        Outcome::ok(serde_json::json!(self.0.status().await.unwrap().plugins))
     }
 }
 

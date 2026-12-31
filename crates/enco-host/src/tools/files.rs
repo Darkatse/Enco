@@ -79,7 +79,7 @@ fn default_lines() -> u64 {
 }
 
 impl Kind {
-    fn spec(self) -> Result<ToolSpec, SchemaError> {
+    pub(super) fn spec(self) -> Result<ToolSpec, SchemaError> {
         match self {
             Kind::Read => ToolSpec::of::<ReadArguments>(
                 "fs_read",
@@ -185,11 +185,7 @@ impl FileTool {
                 list(&self.resolve(ctx, &path).await?).await
             }
         }?;
-        Ok(Outcome::Ok {
-            value,
-            images: Vec::new(),
-            outgoing: None,
-        })
+        Ok(Outcome::ok(value))
     }
 
     async fn resolve(&self, ctx: &CallContext, path: &str) -> Result<PathBuf, Failure> {
@@ -211,6 +207,7 @@ async fn read(path: &Path, arguments: &ReadArguments, budget: usize) -> Result<O
             value: json!({ "path": path }),
             images: vec![bytes],
             outgoing: None,
+            background: None,
         });
     }
     let text = std::str::from_utf8(&bytes).map_err(|error| {
@@ -222,11 +219,7 @@ async fn read(path: &Path, arguments: &ReadArguments, budget: usize) -> Result<O
             ),
         )
     })?;
-    Ok(Outcome::Ok {
-        value: read_text(text, offset, limit, budget),
-        images: Vec::new(),
-        outgoing: None,
-    })
+    Ok(Outcome::ok(read_text(text, offset, limit, budget)))
 }
 
 fn read_text(text: &str, offset: u64, limit: usize, budget: usize) -> Value {

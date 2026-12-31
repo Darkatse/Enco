@@ -118,11 +118,7 @@ impl Tool for StatusTool {
         )
         .await
         {
-            Ok(status) => Outcome::Ok {
-                value: status.document(ctx.node.as_ref()).into(),
-                images: Vec::new(),
-                outgoing: None,
-            },
+            Ok(status) => Outcome::ok(status.document(ctx.node.as_ref())),
             Err(error) => Outcome::Failed {
                 failure: Failure {
                     code: error.code().into(),

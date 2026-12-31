@@ -364,10 +364,11 @@ How an Event was accepted on this node, whichever node holds its Session.
 - `New` — Accepted for the first time.
 - `Duplicate` — The target Session was given the Event before, by its ID.
 - `Archived` — The target Session is archived and accepts no input.
-- `Inactive` — It names a schedule that is not active in the target Session's effective view.
+- `Inactive` — It names something that the target Session is through with, by the Session's effective view.
 
-  That is a reminder or an owner's cancel of a schedule that is cancelled, of a one-time
-  schedule that has reminded already, or of none the Session created.
+  That is a schedule, in a reminder or an owner's cancel, that is cancelled, that was to remind
+  once and has, or that the Session never created. Or it is a command in the background, whose
+  end this is, when the Session was halted since the call that started it.
 
   The commands and reminders still in the Inbox count.
 - `NothingToGoBackTo` — It goes back to where the target Session's Log on this node has no message and nothing of a
@@ -385,8 +386,8 @@ pub fn refused(self) -> bool
 
 Whether the Session takes the Event neither now nor later.
 
-Only an archived Session refuses an Event that names no schedule and no entry to go back to,
-and is no archive's halt.
+Only an archived Session refuses an Event that names no schedule, no command of its and no
+entry to go back to, and is no archive's halt.
 
 Implements:
 

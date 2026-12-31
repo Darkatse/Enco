@@ -38,6 +38,7 @@ fn created(child: Creation, task: &Event) -> EntryBody {
             full: None,
             images: vec![],
             outgoing: None,
+            background: None,
         },
         action: Some(CallAction::Delegated(Delegated {
             target: DelegationTarget::Created(child),

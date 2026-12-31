@@ -67,8 +67,8 @@ impl Development {
         let mut messages = Vec::new();
         parse_messages(&output.stdout, &manifest, &mut messages, &mut None);
         if !output.status.success() {
-            let log = [output.stdout.as_slice(), &output.stderr].concat();
-            let failed = self.stage_failed(name, "doc", &log, messages, &output.stderr);
+            let log = [output.stdout.as_str(), &output.stderr].concat();
+            let failed = self.stage_failed(name, "doc", &log, messages, output.stderr);
             return Err(failed.await.into());
         }
         let library = library(&output.stdout, &manifest)
@@ -127,10 +127,10 @@ pub(super) async fn stored(
 }
 
 /// The library that Cargo documented for the plugin manifest.
-fn library(stdout: &[u8], manifest: &Path) -> Option<String> {
+fn library(stdout: &str, manifest: &Path) -> Option<String> {
     stdout
-        .split(|byte| *byte == b'\n')
-        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .find(|message| {
             message["reason"] == "compiler-artifact"
                 && message["manifest_path"]

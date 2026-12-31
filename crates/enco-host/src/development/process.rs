@@ -5,18 +5,15 @@
 //! SDK's toolchain, which rustup must not install on the way: an install is a download the owner
 //! decides on. Its output comes back with the secrets it was given masked.
 use super::{CommonError, HostFault};
-use crate::{environment::ChildEnvironment, process_group::ProcessGroup};
+use crate::{environment::ChildEnvironment, output::OutputPipe, process_group::ProcessGroup};
 use std::process::ExitStatus;
-use tokio::{
-    io::{AsyncRead, AsyncReadExt},
-    process::Command,
-};
+use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct Output {
     pub status: ExitStatus,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 /// Run `program` to its end with `environment`; `configure` gives it its directory and
@@ -39,32 +36,26 @@ pub(super) async fn run(
         .env("RUSTUP_TOOLCHAIN", toolchain)
         .env("RUSTUP_AUTO_INSTALL", "0");
     let (mut build, stdout, stderr) = ProcessGroup::start(command).map_err(host)?;
-    let (stdout, stderr) = (tokio::spawn(all(stdout)), tokio::spawn(all(stderr)));
+    let stdout = OutputPipe::new(stdout, environment.text_stream()).read_to_end();
+    let stderr = OutputPipe::new(stderr, environment.text_stream()).read_to_end();
+    let (stdout, stderr) = (tokio::spawn(stdout), tokio::spawn(stderr));
     let status = tokio::select! {
         status = build.ended() => Some(status.map_err(host)?),
         () = cancel.cancelled() => {
-            let killed = build.kill().await;
+            let killed = build.kill();
             killed.map_err(|error| host(format!("cannot stop the build: {error}")))?;
+            build.ended().await.map_err(host)?;
             None
         }
     };
     // The compilers write to the same pipes, so these end only once they are gone as well.
     let (stdout, stderr) = (stdout.await, stderr.await);
-    let stdout = stdout.map_err(host)?.map_err(host)?;
-    let stderr = stderr.map_err(host)?.map_err(host)?;
     let status = status.ok_or(CommonError::Cancelled)?;
     Ok(Output {
         status,
-        stdout: environment.mask(&stdout).into_owned(),
-        stderr: environment.mask(&stderr).into_owned(),
+        stdout: stdout.map_err(host)?.map_err(host)?,
+        stderr: stderr.map_err(host)?.map_err(host)?,
     })
-}
-
-/// Everything that comes on `pipe` until no process holds its other end.
-async fn all(mut pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes).await?;
-    Ok(bytes)
 }
 
 /// The build process is the host's own machinery; its failures are host failures.
@@ -115,12 +106,9 @@ mod tests {
         .unwrap();
         // The secret the process was given comes back by its name, on either stream.
         assert_eq!(
-            String::from_utf8(output.stdout).unwrap(),
+            output.stdout,
             "registered|fixed by the host|pinned|[redacted:token]"
         );
-        assert_eq!(
-            String::from_utf8(output.stderr).unwrap(),
-            "[redacted:token]"
-        );
+        assert_eq!(output.stderr, "[redacted:token]");
     }
 }

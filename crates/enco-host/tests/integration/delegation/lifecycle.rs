@@ -241,11 +241,7 @@ impl Tool for UntilCancelled {
         ctx.cancel.cancelled().await;
         self.cancelled.notify_one();
         self.released.notified().await;
-        Outcome::Ok {
-            images: Vec::new(),
-            outgoing: None,
-            value: serde_json::json!("stopped"),
-        }
+        Outcome::ok(serde_json::json!("stopped"))
     }
 }
 

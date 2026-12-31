@@ -3,48 +3,23 @@
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::{
     sides::*,
-    space::{self, PATIENCE, part},
+    space::{self, part},
     *,
 };
 use enco_core::*;
 use enco_host::status::Asked;
 use enco_kernel::*;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     collections::BTreeSet,
     fs::File,
     io::{BufRead, BufReader, Read},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 use tokio_util::sync::CancellationToken;
 
 const PNG: &[u8] = include_bytes!("../../../enco-kernel/src/image/probe.png");
-
-/// A call of `tool` with `arguments` that names the node `second`.
-fn there(tool: &str, mut arguments: Value) -> ToolCall {
-    arguments["node"] = "second".into();
-    call(tool, &arguments.to_string())
-}
-
-fn workspace(side: &Side) -> PathBuf {
-    side.node.root().join("workspace")
-}
-
-/// How `log` settles `call`: the outcome with the text the model reads.
-fn settled<'a>(log: &'a [Entry], call: &ToolCall) -> (&'a Settlement, &'a str) {
-    let mut settled = log.iter().filter_map(|entry| match &entry.body {
-        EntryBody::ToolCallSettled {
-            call: settled,
-            result: StoredOutcome {
-                outcome, content, ..
-            },
-            ..
-        } if *settled == call.id => Some((outcome, content.as_str())),
-        _ => None,
-    });
-    settled.next().unwrap()
-}
 
 /// Who runs `call`, as `log` has it; none when it did not start.
 fn executor<'a>(log: &'a [Entry], call: &ToolCall) -> Option<&'a Executor> {
@@ -56,31 +31,6 @@ fn executor<'a>(log: &'a [Entry], call: &ToolCall) -> Option<&'a Executor> {
         } if *started == call.id => Some(executor),
         _ => None,
     })
-}
-
-fn settles(call: &ToolCall) -> impl Fn(&EntryBody) -> bool {
-    let id = call.id;
-    move |body| matches!(body, EntryBody::ToolCallSettled { call, .. } if *call == id)
-}
-
-/// Have the next request of `side` with `text` answered by a call that names `node`, which
-/// introduces itself instead of running it; the request after that, whose calls run there.
-async fn introduced(side: &mut Side, node: &str, text: &str) -> Prompt {
-    let look = call("fs_list", &json!({"path": ".", "node": node}).to_string());
-    side.asked(text).await.respond(calls(vec![look]));
-    side.asked(text).await
-}
-
-/// A named pipe at `path`, which a call can hold open.
-fn pipe(path: &Path) {
-    let made = std::process::Command::new("mkfifo").arg(path).status();
-    assert!(made.unwrap().success());
-}
-
-/// Do `blocking` on a thread of its own, within the time a test gives anything.
-async fn within<T: Send + 'static>(blocking: impl FnOnce() -> T + Send + 'static) -> T {
-    let done = tokio::task::spawn_blocking(blocking);
-    tokio::time::timeout(PATIENCE, done).await.unwrap().unwrap()
 }
 
 /// A command that goes on until it is killed, as whoever reads the pipe it holds open sees it.
@@ -396,6 +346,7 @@ async fn calls_can_name_a_node_where_the_session_is_told_of_others() {
         "self_rewind",
         "self_status",
         "shell_exec",
+        "shell_stop",
     ];
     let of_a_child = BTreeSet::from(using_the_machine.map(String::from));
     let mut of_a_root = of_a_child.clone();
@@ -440,10 +391,11 @@ async fn calls_can_name_a_node_where_the_session_is_told_of_others() {
     first.node.stop().await;
 }
 
-/// An image that a call reads on another node and a file it sends from there settle as those of a
-/// call here do: this node holds them, though the file is longer than a message between nodes.
+/// An image that a call reads on another node, a file it sends from there and what a command writes
+/// there settle as those of a call here do: this node holds them, though the file is longer than a
+/// message between nodes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_image_and_a_long_file_come_back_whole() {
+async fn an_image_a_long_file_and_long_output_come_back_whole() {
     let (_mesh, mut first, second) = two_nodes().await;
     let main = first.open("main").await;
     let long: Vec<u8> = (0..17 * 1024 * 1024_u32).map(|at| at as u8).collect();
@@ -452,8 +404,9 @@ async fn an_image_and_a_long_file_come_back_whole() {
     first.say(main.id, "fetch them").await;
     let look = there("fs_read", json!({"path": "picture.png"}));
     let send = there("message_send", json!({"file": "report.bin"}));
+    let build = there("shell_exec", json!({"command": "seq 5000"}));
     let asked = introduced(&mut first, "second", "fetch them").await;
-    asked.respond(calls(vec![look.clone(), send.clone()]));
+    asked.respond(calls(vec![look.clone(), send.clone(), build.clone()]));
     first.asked("fetch them").await.respond(reply("done"));
 
     let log = first.log(main.id).await;
@@ -461,7 +414,10 @@ async fn an_image_and_a_long_file_come_back_whole() {
         let entry = log.iter().find(|entry| settles(call)(&entry.body));
         entry.unwrap().body.blobs()
     };
-    for (call, bytes) in [(&look, PNG), (&send, &long)] {
+    let numbers: String = (1..=5000).map(|number| format!("{number}\n")).collect();
+    let written = format!("Exit code 0.\n\n{numbers}");
+    let whole = [(&look, PNG), (&send, &long), (&build, written.as_bytes())];
+    for (call, bytes) in whole {
         let [content] = named(call)[..] else {
             panic!("a call names one thing: {:?}", named(call))
         };

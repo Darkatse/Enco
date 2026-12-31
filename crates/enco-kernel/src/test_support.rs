@@ -285,6 +285,7 @@ impl History {
                     full: None,
                     images: vec![],
                     outgoing: None,
+                    background: None,
                 },
                 action: None,
             });

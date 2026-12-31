@@ -115,26 +115,13 @@ async fn deepseek_and_gemini_complete_the_personal_assistant_scenario() {
             .trim(),
         "p0-ok"
     );
-    let shell_output = first.iter().find_map(|entry| {
-        let EntryBody::ToolCallSettled {
-            result:
-                StoredOutcome {
-                    outcome: Settlement::Ok,
-                    content,
-                    ..
-                },
-            ..
-        } = &entry.body
-        else {
-            return None;
-        };
-        serde_json::from_str::<serde_json::Value>(content)
-            .ok()?
-            .get("stdout")?
-            .as_str()
-            .map(str::to_owned)
+    let shell_output = first.iter().find_map(|entry| match &entry.body {
+        EntryBody::ToolCallSettled { result, .. } => {
+            result.content.strip_prefix("Exit code 0.\n\n")
+        }
+        _ => None,
     });
-    assert_eq!(shell_output.as_deref().map(str::trim), Some("p0-smoke"));
+    assert_eq!(shell_output.map(str::trim), Some("p0-smoke"));
     let mut admin = daemon.connect().await;
     let state: enco_host::MemoryList =
         serde_json::from_value(admin.request(FullNodeCommand::Memories {}).await.unwrap()).unwrap();

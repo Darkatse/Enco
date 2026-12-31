@@ -78,11 +78,7 @@ impl Tool for GatedTool {
         self.entered.notify_one();
         ctx.cancel.cancelled().await;
         self.finished.store(true, Ordering::SeqCst);
-        Outcome::Ok {
-            images: Vec::new(),
-            outgoing: None,
-            value: serde_json::json!("local write completed"),
-        }
+        Outcome::ok(serde_json::json!("local write completed"))
     }
 }
 

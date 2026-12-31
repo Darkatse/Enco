@@ -94,11 +94,7 @@ impl Tool for DevelopmentHandler {
 /// node when the Session is on another.
 fn outcome(result: Result<Value, Box<Failed>>, node: Option<&NodeName>) -> Outcome {
     match result {
-        Ok(value) => Outcome::Ok {
-            value,
-            images: vec![],
-            outgoing: None,
-        },
+        Ok(value) => Outcome::ok(value),
         Err(failed) => {
             let failure = failure::failure(failed.code(), failed.document(node));
             if failed.decision_unknown() {

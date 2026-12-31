@@ -7,6 +7,7 @@ use super::{
 };
 use enco_host::link::Apart;
 use rusqlite::Connection;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 /// What a model is asked, in order.
@@ -216,6 +217,10 @@ pub fn apart(mesh: &Mesh, [a, b]: [NodeId; 2]) {
     mesh.part(b, a, Apart::Dialing { failed: None });
 }
 
+pub fn is_idle(state: &ActorState) -> bool {
+    matches!(state, ActorState::Idle)
+}
+
 pub fn leaving(state: &ActorState) -> bool {
     matches!(state, ActorState::Leaving { .. })
 }
@@ -290,4 +295,55 @@ pub async fn asked_at<'a>(mut sides: [&'a mut Side; 2], text: &str) -> (&'a mut 
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     panic!("no model was asked {text}")
+}
+
+/// A call of `tool` with `arguments` that names the node `second`.
+pub fn there(tool: &str, mut arguments: Value) -> ToolCall {
+    arguments["node"] = "second".into();
+    call(tool, &arguments.to_string())
+}
+
+pub fn workspace(side: &Side) -> PathBuf {
+    side.node.root().join("workspace")
+}
+
+/// How `log` settles `call`: the outcome with the text the model reads.
+pub fn settled<'a>(log: &'a [Entry], call: &ToolCall) -> (&'a Settlement, &'a str) {
+    let mut settled = log.iter().filter_map(|entry| match &entry.body {
+        EntryBody::ToolCallSettled {
+            call: settled,
+            result: StoredOutcome {
+                outcome, content, ..
+            },
+            ..
+        } if *settled == call.id => Some((outcome, content.as_str())),
+        _ => None,
+    });
+    settled.next().unwrap()
+}
+
+/// Whether an entry settles `call`.
+pub fn settles(call: &ToolCall) -> impl Fn(&EntryBody) -> bool {
+    let id = call.id;
+    move |body| matches!(body, EntryBody::ToolCallSettled { call, .. } if *call == id)
+}
+
+/// Have the next request of `side` with `text` answered by a call that names `node`, which
+/// introduces itself instead of running it; the request after that, whose calls run there.
+pub async fn introduced(side: &mut Side, node: &str, text: &str) -> Prompt {
+    let look = call("fs_list", &json!({"path": ".", "node": node}).to_string());
+    side.asked(text).await.respond(calls(vec![look]));
+    side.asked(text).await
+}
+
+/// A named pipe at `path`, which a call can hold open.
+pub fn pipe(path: &Path) {
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+}
+
+/// Do `blocking` on a thread of its own, within the time a test gives anything.
+pub async fn within<T: Send + 'static>(blocking: impl FnOnce() -> T + Send + 'static) -> T {
+    let done = tokio::task::spawn_blocking(blocking);
+    tokio::time::timeout(PATIENCE, done).await.unwrap().unwrap()
 }

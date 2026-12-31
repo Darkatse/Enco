@@ -10,6 +10,7 @@ use enco_kernel::{
     Store, StoreError,
 };
 use std::{path::Path, sync::Arc};
+mod background;
 mod delegation;
 mod plans;
 mod space;
@@ -87,6 +88,7 @@ impl Actor<'_> {
                 full: None,
                 images: Vec::new(),
                 outgoing: None,
+                background: None,
             },
             action: Some(CallAction::Schedule(change)),
         };
@@ -652,7 +654,7 @@ async fn a_reminder_is_written_once_and_only_while_its_schedule_is_active() {
     let before = store.log(main.session, None).await.unwrap();
     assert!(matches!(
         main.try_append(
-            vec![EntryBody::ToolCallSettled { call: CallId::new(), result: StoredOutcome { outcome: Settlement::Ok, content: String::new(), full: None, images: Vec::new(), outgoing: None }, action: Some(CallAction::Schedule(ScheduleChange::Cancelled { id: unknown })) }],
+            vec![EntryBody::ToolCallSettled { call: CallId::new(), result: StoredOutcome { outcome: Settlement::Ok, content: String::new(), full: None, images: Vec::new(), outgoing: None, background: None }, action: Some(CallAction::Schedule(ScheduleChange::Cancelled { id: unknown })) }],
             Vec::new()
         )
         .await,

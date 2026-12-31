@@ -1,10 +1,12 @@
-//! The host's clocks, and the format of the local times that the model and the owner read.
+//! The host's clocks, waiting for a time that may not be set, and the format of the local times that
+//! the model and the owner read.
 use chrono::SubsecRound;
 use enco_core::{DateTime, Tz, Utc};
 use enco_kernel::Clock;
 use enco_space::Moment;
 use rustix::time::{ClockId, clock_gettime};
 use std::time::Duration;
+use tokio::time::{Instant, sleep_until};
 
 /// Host wall clock; Log order is assigned independently by the Session.
 pub struct SystemClock;
@@ -40,6 +42,14 @@ impl SteadyClock for MachineClock {
         let seconds = u64::try_from(now.tv_sec).unwrap_or_default();
         let nanos = u32::try_from(now.tv_nsec).unwrap_or_default();
         Moment(Duration::new(seconds, nanos))
+    }
+}
+
+/// Wait until `at`, or without end when no time is given.
+pub(crate) async fn wait_until(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 

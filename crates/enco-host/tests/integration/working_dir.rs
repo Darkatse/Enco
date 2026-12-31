@@ -107,11 +107,8 @@ async fn assert_tool_locations(entries: &[Entry], store: &FullNodeStore, next: &
         .collect();
     assert!(results[0].contains("old-directory"));
     assert!(results[1].contains("new-directory"));
-    let shell: serde_json::Value = serde_json::from_str(results[2]).unwrap();
-    assert_eq!(
-        shell["stdout"].as_str().unwrap().trim(),
-        std::fs::canonicalize(next).unwrap().to_str().unwrap()
-    );
+    let next = std::fs::canonicalize(next).unwrap();
+    assert_eq!(*results[2], format!("Exit code 0.\n\n{}\n", next.display()));
     let sent = entries
         .iter()
         .find_map(|entry| match &entry.body {

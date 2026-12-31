@@ -118,7 +118,7 @@ impl KernelTool {
             ),
             Self::Child(ChildCall::Halt) => ToolSpec::of::<ChildArguments>(
                 name,
-                "Halt one of your child Sessions and its children, waiting until their work has stopped. Unanswered messages sent to them before the halt are left unanswered; send another message to continue.",
+                "Halt one of your child Sessions and its children, waiting until their work has stopped. Commands they left running are stopped as well. Unanswered messages sent to them before the halt are left unanswered; send another message to continue.",
                 Effect::Idempotent,
             ),
             Self::Child(ChildCall::Archive) => ToolSpec::of::<ChildArguments>(

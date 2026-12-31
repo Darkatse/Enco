@@ -237,6 +237,7 @@ mod tests {
                 full: None,
                 images: Vec::new(),
                 outgoing: None,
+                background: None,
             },
             action: Some(CallAction::Schedule(change)),
         }

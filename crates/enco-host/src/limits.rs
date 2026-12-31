@@ -3,10 +3,23 @@ pub(crate) const FILE_READ_DEFAULT_LINES: u64 = 2_000;
 pub(crate) const FILE_READ_MAX_LINES: u64 = 10_000;
 // Telegram states its upload limits in MB; decimal bytes stay within either reading.
 pub(crate) const MESSAGE_FILE_MAX_BYTES: u64 = 50_000_000;
-pub(crate) const SHELL_DEFAULT_TIMEOUT_MS: u64 = 120_000;
-pub(crate) const SHELL_MAX_TIMEOUT_MS: u64 = 1_800_000;
-pub(crate) const SHELL_OUTPUT_BYTES: usize = 1024 * 1024;
-pub(crate) const SHELL_EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+// Most commands with a mistake in them fail at once, so waiting this long shows it in the call.
+pub(crate) const SHELL_MIN_WAIT_MS: u64 = 1_000;
+pub(crate) const SHELL_DEFAULT_WAIT_MS: u64 = 120_000;
+pub(crate) const SHELL_MAX_WAIT_MS: u64 = 1_800_000;
+/// How long the pipe of a command that has ended is still read while something keeps it open.
+pub(crate) const COMMAND_EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+/// While a call waits for a command, how much of the beginning of its output is kept in memory, and
+/// as much of the end.
+pub(crate) const COMMAND_OUTPUT_KEPT_BYTES: usize = 1024 * 1024;
+/// How much the Agent is shown of the end of a background command's output.
+pub(crate) const COMMAND_OUTPUT_LAST_BYTES: usize = 4 * 1024;
+/// How much of a background command's output goes to its file; `fs_read` reads a file whole.
+pub(crate) const COMMAND_OUTPUT_FILE_BYTES: usize = 64 * 1024 * 1024;
+/// How much is shown of a command line.
+pub(crate) const COMMAND_LINE_CHARS: usize = 200;
+/// How long to wait before trying again what could not be written about a background command.
+pub(crate) const COMMAND_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 pub(crate) const MEMORY_RECALL_DEFAULT: u64 = 8;
 pub(crate) const MEMORY_RECALL_MAX: u64 = 20;
 pub(crate) const MEMORY_RELEVANCE_THRESHOLD: f64 = 0.5;

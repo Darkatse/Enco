@@ -2,8 +2,10 @@
 #![warn(missing_docs)]
 
 mod answers;
+mod background;
 pub mod channel;
 mod clock;
+mod command_process;
 pub mod development;
 mod environment;
 mod file;
@@ -15,6 +17,7 @@ mod machine;
 mod markdown;
 pub mod membership;
 pub mod memory;
+mod output;
 mod process_group;
 mod questions;
 mod removal;
@@ -24,6 +27,7 @@ pub mod status;
 mod store;
 mod tools;
 
+pub use background::BackgroundCommands;
 pub use clock::{MachineClock, SteadyClock, SystemClock};
 pub use following::Following;
 pub use machine::this_machine;
@@ -38,7 +42,9 @@ pub use store::{
     JoinAs, Joining, KnownNodes, Manifest, OpenStoreError, Opened, Quorums, SourcePath, SpaceStore,
     StorePaths, blob_path,
 };
-pub use tools::{LIFELINE, development_tool_specs, development_tools, native_tools};
+pub use tools::{
+    LIFELINE, development_tool_specs, development_tools, native_tool_specs, native_tools,
+};
 
 /// Configuration ownership for the host components assembled by the application.
 pub const TABLE_OWNERS: [enco_kernel::TableOwner; 2] = [memory::TABLE_OWNER, channel::TABLE_OWNER];

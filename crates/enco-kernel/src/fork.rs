@@ -213,13 +213,9 @@ fn things(part: &ForkPart, who: &Who, plans: &HashMap<ContentHash, ContextPlan>)
                     things.push(call.told(who, "outcome unknown"));
                 }
             }
-            EntryBody::ToolCallSettled {
-                call,
-                result: StoredOutcome { outcome, .. },
-                ..
-            } if is_told => {
+            EntryBody::ToolCallSettled { call, result, .. } if is_told => {
                 let call = calls.get(call).filter(|call| call.executor.is_some());
-                let Some((call, outcome)) = call.zip(own_outcome(outcome)) else {
+                let Some((call, outcome)) = call.zip(own_outcome(result)) else {
                     continue;
                 };
                 let told = call.told(who, &outcome);
@@ -270,8 +266,9 @@ impl Call<'_> {
 
 /// What a call came to; none when its settlement only says that it was cut off, which the Log says
 /// where the tree went on as well.
-fn own_outcome(outcome: &Settlement) -> Option<String> {
-    match outcome {
+fn own_outcome(result: &StoredOutcome) -> Option<String> {
+    match &result.outcome {
+        Settlement::Ok if result.background.is_some() => Some("still running then".into()),
         Settlement::Ok => Some("ok".into()),
         Settlement::Failed { failure } | Settlement::Unknown { failure }
             if [code::INTERRUPTED, code::NOT_DISPATCHED].contains(&failure.code.as_str()) =>
@@ -344,6 +341,10 @@ fn taken(event: &Event, who: &Who) -> Option<String> {
                 ContactChange::Back => "was back in contact",
             }
         ),
+        EventBody::BackgroundCommandEnded(BackgroundCommandEnded { command, end, .. }) => {
+            let command = one_line([command.line.as_str()], FORK_WORDS_CHARS);
+            format!("Enco told {object} that {possessive} command `{command}` {end}.")
+        }
         EventBody::Backtrack { to: Some(_) } => {
             format!("The owner went back in {possessive} conversation.")
         }

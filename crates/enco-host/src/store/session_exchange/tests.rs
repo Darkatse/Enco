@@ -126,6 +126,7 @@ async fn an_outcome_counts_once_its_content_is_here() {
             content,
         }],
         outgoing: None,
+        background: None,
     };
     let lost = || Unreached::Unanswered {
         reason: "the connection was lost".into(),

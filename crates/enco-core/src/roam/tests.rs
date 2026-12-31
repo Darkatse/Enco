@@ -56,6 +56,7 @@ fn decided(to: &NodeRef) -> EntryBody {
             full: None,
             images: Vec::new(),
             outgoing: None,
+            background: None,
         },
         action: Some(CallAction::Roam { to: to.clone() }),
     }
