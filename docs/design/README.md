@@ -97,7 +97,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | Space | 主人全部节点的集合；控制平面（成员、根目录、期望状态、Binding）由共识维护 |
 | Binding | `key → (node, epoch)`，单写者资源的所有权，按租约持有：一棵树的记在它的根上，渠道的记在账号上 |
 
-其余固定的词：Inbox、Run、Attempt、Entry、Transcript、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、树（一个根连同它下面的全部子 Session）、持有者（Holder，执行一棵树的节点，或收发一个渠道账号的节点）、任（hold，一个持有者连续持有的一段，epoch 说的是第几任）、放下（release，持有者不再收发一个渠道账号，让轮到的节点来接）、漫游（roam，一棵树换到别的节点继续）、接管（takeover，持有者够不着时，另一个节点接着它的树，由主人确认，或在它断开期满之后自动进行）、租约（lease，一个节点承诺只在得到控制平面确认之后的一段时间里写它持有的东西）、断开（absence，控制平面记下的一次听不到某个节点，回来时由它自己了结）、常驻的节点与会离线的节点（always on、often offline，由主人写明）、投票的节点、见证者（witness，只投票的成员）、主线与分叉（fork，接管之后旧的持有者多写的那一段，不在主线上）、副本（copy，别的节点持有的树在本节点的一份）、转送（forwarding，接纳了一条输入的节点把它交给持有者）、工作目录、主人上下文（OwnerContext）、常驻说明、角色说明、节点的 README、节点的介绍（introduction，一个节点替别处的 Session 做事之前，先说自己是一台怎样的机器）；草稿、基准、追上、落后；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Secret（密钥）、密钥库；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；Member（成员）、Ticket（票据）、link（两个成员之间的那一条，渠道的才叫连接）、Relay（中继）；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）；出厂代码写明是本宿主的还是另一个宿主的，本节点自己的登记写成节点名加序号（"mac:3"）。
+其余固定的词：Inbox、Run、Attempt、Entry、Transcript、回音、回溯（Backtrack）、委派、子 Session、全名、叫停（Halt）、归档、后台命令（background command，启动它的调用返回之后还在跑的一条命令）、树（一个根连同它下面的全部子 Session）、持有者（Holder，执行一棵树的节点，或收发一个渠道账号的节点）、任（hold，一个持有者连续持有的一段，epoch 说的是第几任）、放下（release，持有者不再收发一个渠道账号，让轮到的节点来接）、漫游（roam，一棵树换到别的节点继续）、接管（takeover，持有者够不着时，另一个节点接着它的树，由主人确认，或在它断开期满之后自动进行）、租约（lease，一个节点承诺只在得到控制平面确认之后的一段时间里写它持有的东西）、断开（absence，控制平面记下的一次听不到某个节点，回来时由它自己了结）、常驻的节点与会离线的节点（always on、often offline，由主人写明）、投票的节点、见证者（witness，只投票的成员）、主线与分叉（fork，接管之后旧的持有者多写的那一段，不在主线上）、副本（copy，别的节点持有的树在本节点的一份）、转送（forwarding，接纳了一条输入的节点把它交给持有者）、工作目录、主人上下文（OwnerContext）、常驻说明、角色说明、节点的 README、节点的介绍（introduction，一个节点替别处的 Session 做事之前，先说自己是一台怎样的机器）；草稿、基准、追上、落后；ContextPlan、Composer、ContextSource、策略点；Outcome、Failure；Provider、Completion、Endpoint、Profile；Artifact、Registry、Registration、Exports、Trial / Healthy / Failed、出厂代码（Factory，宿主的内容，不是代际）、系统代际；Secret（密钥）、密钥库；Memory、Memories、MemoryIndex、recall；Schedule；SafeMode、Lifeline；Commit、Store；Member（成员）、Ticket（票据）、link（两个成员之间的那一条，渠道的才叫连接）、Relay（中继）；外部、Mapper（映射器）、MappingRecord（映射记录）、MappingOrigin（映射出处）、定本；Connection（连接）、Account（账号）、Realm。每个词只指一样东西，代码、日志、错误消息与文档都不另起同义词。Generation 只用于设计与代码：对模型来说，它最先唤起的是文本生成，所以给主人与 Agent 的文字按登记称呼代码（"registration 12"、"factory code"）；出厂代码写明是本宿主的还是另一个宿主的，本节点自己的登记写成节点名加序号（"mac:3"）。
 
 扩展只有两种形态：
 
@@ -115,6 +115,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 本节点的运行、健康与接线，本节点自己的登记 | 注册表，本节点唯一的提交者 | 提交 |
 | home 中各单元的基准 | home 的归属者（宿主的 `development`） | 登记与跟随 |
 | 本节点自己的密钥，本节点打得开的那一组值 | 密钥库（宿主） | 发布 |
+| 还在跑的后台命令：进程与它的输出 | 启动它的节点上的 `BackgroundCommands`（宿主）；还等不等它由 Log 求出 | 命令 |
 | 定时 | Session actor；Scheduler 只读它，产出提醒 | Round |
 | 成员（是哪一种、钥匙、怎样够着、常驻还是会离线、是否投票或已移除）与它们的断开记录、根目录与根的归档、已登记的意图、Space 的密钥、记忆、Binding | 控制平面，由共识排序；每个节点在应用它的事务里让本地事实对齐 | 提交 |
 
@@ -157,7 +158,7 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 每个成员都有的那一层库：控制平面的副本，成员之间的请求，按哈希的内容 | `crates/enco-host/src/store/` 的 `space`、`exchange/`、`content` |
 | 完整节点之间关于 Session 的问答：树的提交，转来的输入，能不能接一棵树，执行一次调用 | `crates/enco-host/src/store/session_exchange/` |
 | 每棵树的提交，别的节点持有的树在本节点的副本，取下分叉，转送给它们的输入，一棵树换到别的节点 | `crates/enco-host/src/store/` 的 `tree_commits`、`copies`、`forks`、`forwarding`、`holder` |
-| 原生工具、给子进程设置登记的环境、拦下误删 | `crates/enco-host/src/` 的 `tools/`、`environment`、`removal/` |
+| 原生工具、后台命令、给子进程设置登记的环境、拦下误删 | `crates/enco-host/src/` 的 `tools/`、`background/`、`environment`、`removal/` |
 | 密钥库：钥匙、上锁与解开、发布 | `crates/enco-host/src/secrets/` |
 | 记忆的召回、索引与工具，渠道连接 | `crates/enco-host/src/` 的 `memory/`、`channel/` |
 | 插件运行时、宿主导入、凭证 | `crates/enco-wasm` |
@@ -175,8 +176,8 @@ Agent 拥有完整的系统权限，可以用 shell 删除任何文件；不设�
 | 专题 | 内容 |
 |---|---|
 | [代际](generations.md) | 自我修改：登记与它的两个作用域、常驻说明、home 的跟随、追上、生效、恢复、出厂代码与宿主例外 |
-| [Session](session.md) | Log、Round、请求的唯一构造路径、Attempt、恢复与取消、定时、委派、叫停与归档 |
-| [上下文与手册](context.md) | 内核、composer 与 Provider 的分工，渐进式披露，一份文档两种读者，手册的三层与投影 |
+| [Session](session.md) | Log、Round、请求的唯一构造路径、Attempt、恢复与取消、定时、后台命令、委派、叫停与归档 |
+| [上下文与手册](context.md) | 内核、composer 与 Provider 的分工，渐进式披露，说给 Agent 的话与工具的参数，一份文档两种读者，手册的三层与投影 |
 | [插件](plugins.md) | 边界与契约、参数 schema、插件只响应调用、Store、命名与身份、接线与准入、外部的映射与定本、配置与密钥、原生能力 |
 | [渠道](channels.md) | 连接 actor、事件的转移、投递的结算 |
 | [记忆](memory.md) | 由控制平面排序的权威与各节点的派生索引、索引提名而权威裁决、相关性过滤 |
