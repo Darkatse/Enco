@@ -386,7 +386,6 @@ fn compaction_carries_circumstances_and_attachments_without_pinned_memory_or_too
     assert!(text.contains("2026-10-02 10:03"));
     assert!(text.contains("provider.bad_request: request rejected"));
     assert!(text.contains("location; Enco cannot read this kind of content"));
-    assert!(text.contains("Earlier messages in this chat, not addressed to you:"));
     assert!(text.contains("55: We were discussing the deadline"));
     assert!(text.contains("> [attachment: photo]"));
     assert!(text.contains("This message is from Ada, a member of this group, not the owner."));

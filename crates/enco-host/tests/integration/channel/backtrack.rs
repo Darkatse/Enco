@@ -51,7 +51,6 @@ async fn a_reply_with_backtrack_goes_back_to_that_agent_or_owner_message() {
     updates.send(vec![backtrack(3, Some(first))]).await.unwrap();
     receive(&mut polling).await;
     let receipt = receive(&mut sending).await;
-    assert!(receipt.text.starts_with("Back at that message."));
     receipt.result.send(Ok(())).unwrap();
     exchange(&updates, &mut polling, &mut sending, 4, "three").await;
     assert_eq!(

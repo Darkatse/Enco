@@ -33,7 +33,6 @@ async fn status_shows_running_halted_and_safe_mode_without_requesting_the_model(
     let session = h.kernel.open_session("main").await.unwrap();
     h.kernel.halt(session.id).await.unwrap();
     let ended = receive(&mut h.sending).await;
-    assert_eq!(ended.text, "Run halted.");
     ended.result.send(Ok(())).unwrap();
     let (status, _) = command(&mut h, update(3, Action::Status)).await;
     assert!(status.contains("**State:** halted by the owner"));

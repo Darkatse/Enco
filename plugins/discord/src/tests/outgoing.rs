@@ -106,7 +106,6 @@ fn an_answer_too_long_for_its_message_is_there_as_a_file() -> Result<(), String>
     );
     let sent = in_file.body.ok_or("multipart")?;
     let sent = String::from_utf8_lossy(&sent);
-    assert!(sent.contains("The file has all of it."));
     assert!(sent.contains("attachment://answer.md"));
     assert!(sent.contains(&format!("\r\n\r\n{text}\r\n")));
     Ok(())

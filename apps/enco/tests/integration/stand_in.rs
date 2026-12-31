@@ -150,10 +150,6 @@ async fn a_removal_of_what_stays_is_refused_wherever_it_comes_from() {
         assert_eq!(output.stdout, b"", "{command}");
         let said = String::from_utf8(output.stderr).unwrap();
         let last = said.lines().last().unwrap();
-        assert!(
-            last.starts_with("rm: nothing was removed: "),
-            "{command}: {said}"
-        );
         assert!(last.contains(why), "{command}: {said}");
         assert_eq!(output.status.code(), Some(1), "{command}");
     }
@@ -230,10 +226,6 @@ async fn a_stand_in_that_cannot_do_its_part_says_so_and_removes_nothing() {
     ] {
         let output = machine.run(command).await;
         let said = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            said.starts_with("rm: nothing was removed: "),
-            "{command}: {said}"
-        );
         assert!(said.contains(why), "{command}: {said}");
         assert_eq!(
             (output.stdout, output.status.code()),

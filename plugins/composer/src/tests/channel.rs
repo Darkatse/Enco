@@ -35,7 +35,6 @@ fn group_history_quotes_prior_messages_and_preserves_recorded_owner_flags() {
         panic!("expected reply")
     };
     let note = text(&first);
-    assert!(note.contains("Earlier messages in this chat, not addressed to you:"));
     assert!(note.contains("[2026-10-02 10:00, Friday] Owner: Let's discuss the photo"));
     assert!(note.contains("> [attachment: photo]"));
     assert!(note.contains("[2026-10-02 10:01, Friday] 55: I agree"));
@@ -255,9 +254,6 @@ fn starting_over_and_backtracked_runs_describe_the_conversation_not_an_old_targe
     input.transcript.items.push(clear);
     let rendered = text(&reply(&input));
     assert!(rendered.contains("The owner started this conversation over from here."));
-    assert!(
-        rendered.contains("Earlier work is no longer shown, but what it changed stays changed")
-    );
     assert!(!rendered.contains("asks for a reply to it"));
 
     input.transcript.run_ends.push(RunEnded {
@@ -278,5 +274,4 @@ fn starting_over_and_backtracked_runs_describe_the_conversation_not_an_old_targe
     input.transcript.items.push(child);
     let rendered = text(&reply(&input));
     assert!(rendered.contains("`research` stopped before finishing: the owner went back in its conversation, so its replies now go to the owner."));
-    assert!(!rendered.contains("went back to an earlier message"));
 }

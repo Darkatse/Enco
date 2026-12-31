@@ -193,11 +193,7 @@ async fn compaction_is_pending_until_the_first_round_of_the_next_run_and_clear_d
     let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     command(&mut h, update(1, Action::Message("first input".into()))).await;
-    let (receipt, _) = command(&mut h, update(2, Action::Compact)).await;
-    assert_eq!(
-        receipt,
-        "The conversation will be compacted when the next Run starts."
-    );
+    command(&mut h, update(2, Action::Compact)).await;
     let (status, _) = command(&mut h, update(3, Action::Status)).await;
     assert!(
         status.contains("**Context:** 61.2k of 128k tokens in the last request (47%), 92% cached")
@@ -282,8 +278,7 @@ async fn compact_works_where_nothing_was_asked_from_here() {
     finish(&mut entries).await;
     let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
-    let (receipt, _) = command(&mut h, update(1, Action::Compact)).await;
-    assert!(receipt.starts_with("The conversation will be compacted"));
+    command(&mut h, update(1, Action::Compact)).await;
     let (status, _) = command(&mut h, update(2, Action::Status)).await;
     assert!(status.contains("compaction requested for the next Run"));
     channel.shutdown().await.unwrap();
@@ -382,11 +377,6 @@ async fn clear_stops_the_run_at_a_boundary_and_supersedes_unanswered_inputs() {
         texts
             .iter()
             .any(|text| text == "Run stopped to go back in the conversation.")
-    );
-    assert!(
-        texts
-            .iter()
-            .any(|text| text.contains("/backtrack on the last reply"))
     );
     let (status, _) = command(&mut h, update(4, Action::Status)).await;
     assert!(

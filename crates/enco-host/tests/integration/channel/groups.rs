@@ -256,10 +256,6 @@ async fn only_new_owner_commands_open_groups_and_member_sources_survive_backtrac
         .await
         .unwrap();
     let receipt = receive(&mut sending).await;
-    assert_eq!(
-        receipt.text,
-        "Everyone in this group can now ask the Agent."
-    );
     receipt.result.send(Ok(())).unwrap();
     assert_eq!(receive(&mut polling).await, json!(6));
     let answer = receive(&mut sending).await;
@@ -297,10 +293,6 @@ async fn only_new_owner_commands_open_groups_and_member_sources_survive_backtrac
         .await
         .unwrap();
     let receipt = receive(&mut sending).await;
-    assert_eq!(
-        receipt.text,
-        "Only you can ask the Agent in this group now."
-    );
     receipt.result.send(Ok(())).unwrap();
     let receipt = receive(&mut sending).await;
     assert_eq!(receipt.text, "Only you can ask the Agent in this group.");

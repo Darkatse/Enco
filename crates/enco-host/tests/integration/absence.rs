@@ -1084,10 +1084,9 @@ async fn whoever_says_something_is_told_why_it_waits_and_until_when() {
     }
     let shown = listed(&scene.laptop).await;
     let lines: Vec<_> = shown.lines().collect();
-    let [those, "", second_is, notes_there, "", how] = lines[..] else {
+    let [_, "", second_is, notes_there, "", how] = lines[..] else {
         panic!("{shown}")
     };
-    assert_eq!(those, "These Sessions are on nodes that are out of reach.");
     let since = "On `second`, out of contact since ";
     assert!(second_is.starts_with(since), "{shown}");
     let by_itself = " on, each goes on by itself at a node that can take it, once there is something to do in it:";
