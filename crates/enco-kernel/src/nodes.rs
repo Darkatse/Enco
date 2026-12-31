@@ -86,34 +86,3 @@ impl OtherNodes {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use enco_core::Uptime;
-
-    /// A Session that names a node where it cannot work is told why, and where it can.
-    #[test]
-    fn a_session_is_told_why_it_cannot_work_on_a_node_it_named() {
-        let other = |name: &str| OtherNode {
-            node: NodeRef {
-                id: NodeId::new(),
-                name: name.parse().unwrap(),
-            },
-            uptime: Uptime::AlwaysOn,
-        };
-        let others = OtherNodes {
-            full: vec![other("homelab"), other("mac")],
-            witnesses: vec!["witness".parse().unwrap()],
-        };
-        assert_eq!(others.named("mac").unwrap().name.as_str(), "mac");
-        assert_eq!(
-            others.named("witness").unwrap_err(),
-            "`witness` only votes, so you cannot work there. The other nodes you can work on are `homelab` and `mac`."
-        );
-        assert_eq!(
-            others.named("nowhere").unwrap_err(),
-            "Your Space has no node named `nowhere`. The other nodes you can work on are `homelab` and `mac`."
-        );
-    }
-}

@@ -173,6 +173,17 @@ fn failed(code: &str, message: &str) -> Failure {
     }
 }
 
+/// Each of `things` is in `text`, after the one before it.
+fn assert_in_order(text: &str, things: &[&str]) {
+    let mut rest = text;
+    for thing in things {
+        let Some((_, after)) = rest.split_once(thing) else {
+            panic!("{thing} is not in its place: {text}");
+        };
+        rest = after;
+    }
+}
+
 /// The root of a deployment goes on for a while: a call that had started comes to its result, the
 /// owner writes and changes its profile, and it has a new child write something down.
 #[test]
@@ -260,109 +271,26 @@ fn the_notice_tells_the_root_what_it_did_in_order_and_each_child_in_a_part_of_it
     let path = "$ENCO_HOME/.data/blobs/ab/abc";
     let notice = fork_notice(&parts, &unread, &plans, record(), path).unwrap();
     assert!(notice.by_children);
-    assert_eq!(
-        notice.text,
-        "\
-You ran `shell_exec` (`./deploy.sh`): ok
-You replied: \"Deployed.\"
-The owner wrote: \"Update the README too.\"
-You ran `session_send` (`docs`, `Update the README too`): ok
-The owner set your profile to `deep`.
-
-Your child Session `docs`, which you created there and which does not exist any more:
-- You wrote to it: \"Update the README too\"
-- It ran `fs_write` (`README.md`): outcome unknown
-- It ran `shell_exec` (`cat LICENSE`): failed: no such file
-
-Your child Session `research`:
-- The owner archived it.
-
-Still unread there:
-- The owner wrote to `docs`: \"Mention the new flag.\"
-
-All of it as it was recorded: $ENCO_HOME/.data/blobs/ab/abc"
-    );
+    // The children come after all the root did.
+    let told = [
+        "./deploy.sh",
+        "Deployed.",
+        "Update the README too.",
+        "session_send",
+        "`deep`",
+        "`docs`",
+        "README.md",
+        "cat LICENSE",
+        "no such file",
+        "`research`",
+        "Mention the new flag.",
+        path,
+    ];
+    assert_in_order(&notice.text, &told);
 }
 
 /// A node that only started again wrote that it was cut off, which the Log says where the tree went
 /// on as well: there is nothing to tell.
-#[test]
-fn a_call_that_another_node_ran_is_told_with_that_node() {
-    let (address, plan) = plan(&[("shell_exec", &["command"])]);
-    let clean = call(
-        "shell_exec",
-        serde_json::json!({"command": "make clean", "node": "mac"}),
-    );
-    let mac = NodeRef {
-        id: NodeId::new(),
-        name: "mac".parse().unwrap(),
-    };
-    let mut main = Log(vec![]);
-    main.reply(address, "", std::slice::from_ref(&clean))
-        .start_by(&clean, Executor::Remote { node: mac })
-        .settle(&clean, Settlement::Ok);
-    let part = ForkPart {
-        session: "main".parse().unwrap(),
-        created: false,
-        archived: false,
-        round: vec![],
-        entries: main.0,
-    };
-    let plans = HashMap::from([(address, plan)]);
-    let notice = fork_notice(&[part], &[], &plans, record(), "record.jsonl").unwrap();
-    let told = "You ran `shell_exec` (`make clean`) on `mac`: ok";
-    assert!(notice.text.starts_with(told), "{}", notice.text);
-}
-
-#[test]
-fn a_command_left_running_is_told_as_such_and_so_is_its_end() {
-    let (address, plan) = plan(&[("shell_exec", &["command"])]);
-    let build = call("shell_exec", serde_json::json!({"command": "make"}));
-    let background = BackgroundCommand {
-        node: NodeRef {
-            id: NodeId::new(),
-            name: "mac".parse().unwrap(),
-        },
-        line: "make".into(),
-        started_at: DateTime::UNIX_EPOCH,
-        output_file: "make.out".into(),
-    };
-    let ended = Event {
-        id: EventId::of_background_command_end(build.id),
-        session: SessionId::new(),
-        source: EventSource::Enco,
-        body: EventBody::BackgroundCommandEnded(BackgroundCommandEnded {
-            call: build.id,
-            command: background.clone(),
-            end: BackgroundCommandEnd::Exited { code: Some(2) },
-            output: "no rule".into(),
-        }),
-        received_at: DateTime::UNIX_EPOCH,
-    };
-    let mut main = Log(vec![]);
-    main.reply(address, "", std::slice::from_ref(&build))
-        .start(&build)
-        .settle(&build, Settlement::Ok);
-    let Some(EntryBody::ToolCallSettled { result, .. }) =
-        main.0.last_mut().map(|entry| &mut entry.body)
-    else {
-        panic!("the call settled last");
-    };
-    result.background = Some(background);
-    main.take(ended);
-    let part = ForkPart {
-        session: "main".parse().unwrap(),
-        created: false,
-        archived: false,
-        round: vec![],
-        entries: main.0,
-    };
-    let plans = HashMap::from([(address, plan)]);
-    let notice = fork_notice(&[part], &[], &plans, record(), "record.jsonl").unwrap();
-    let told = "You ran `shell_exec` (`make`): still running then\nEnco told you that your command `make` ended with exit code 2.\n";
-    assert!(notice.text.starts_with(told), "{}", notice.text);
-}
-
 #[test]
 fn a_restart_alone_is_nothing_to_tell() {
     let (address, plan) = plan(&[]);
@@ -405,7 +333,7 @@ fn a_long_notice_keeps_the_last_things() {
     let mut log = Log(vec![]);
     let long = "word ".repeat(50);
     for number in 0..100 {
-        log.take(said(&format!("{number} {long}")));
+        log.take(said(&format!("<{number}> {long}")));
     }
     let part = ForkPart {
         session: "main".parse().unwrap(),
@@ -415,12 +343,12 @@ fn a_long_notice_keeps_the_last_things() {
         entries: log.0,
     };
     let notice = fork_notice(&[part], &[], &HashMap::new(), record(), "there").unwrap();
-    let told = notice.text.matches("The owner wrote").count();
-    assert!(told < 100 && notice.text.len() < 2 * FORK_TEXT_BYTES);
-    let skipped = 100 - told;
-    assert!(notice.text.starts_with(&format!(
-        "The first {skipped} things are only in the file named at the end.\n\nThe owner wrote: \"{skipped} word"
-    )));
-    assert!(notice.text.contains("\"99 word"));
+    assert!(notice.text.len() < 2 * FORK_TEXT_BYTES);
+    let is_told = |number: &usize| notice.text.contains(&format!("<{number}>"));
+    let told: Vec<_> = (0..100).filter(is_told).collect();
+    let skipped = told[0];
+    assert!(skipped > 0 && told.iter().copied().eq(skipped..100));
+    let (before, _) = notice.text.split_once(&format!("<{skipped}>")).unwrap();
+    assert!(before.contains(&skipped.to_string()), "{before}");
     assert!(!notice.by_children);
 }

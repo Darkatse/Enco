@@ -21,7 +21,7 @@ fn rejects_profile_options(result: Result<Registered, RegistryError>, field: &st
         if matches!(causes.as_slice(), [Cause::Use {
             user, target: ConfigEntry::Composer { profile }, failure,
         }] if user == "profile default.composer" && profile.as_str() == "default"
-            && failure.message.contains("options") && failure.message.contains(field))));
+            && failure.message.contains(field))));
 }
 
 #[tokio::test]

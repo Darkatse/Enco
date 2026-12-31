@@ -207,7 +207,9 @@ async fn what_a_removed_node_leaves_is_listed_until_it_is_dealt_with() {
         )
         .await;
     let refused = refused.err().unwrap().to_string();
-    assert!(refused.contains("unknown to this Space"), "{refused}");
+    for fact in ["endpoint.local", "second"] {
+        assert!(refused.contains(fact), "{refused}");
+    }
 
     // Dealt with, nothing is left.
     document["endpoint"]

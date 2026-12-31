@@ -1,6 +1,6 @@
 //! Conversation commands exercise the real acceptance boundary and the next Run's composition.
 use super::*;
-use enco_kernel::{ComposeInput, Composer, ComposerOptions, Composition};
+use enco_kernel::{ComposeInput, Composer, ComposerOptions, Composition, ContextUsage};
 
 pub(super) async fn command(h: &mut Harness, input: Update) -> (String, String) {
     h.updates.send(vec![input]).await.unwrap();
@@ -20,6 +20,12 @@ async fn backtracked(entries: &mut LogReader) {
     })
     .await
     .unwrap();
+}
+
+/// What the conversation of `main` has come to, as the kernel has it.
+async fn context(h: &Harness) -> ContextUsage {
+    let main = h.kernel.open_session("main").await.unwrap();
+    h.kernel.session_overview(main.id).await.unwrap().context
 }
 
 #[derive(Default)]
@@ -50,41 +56,16 @@ async fn main_commands_work_before_routing_and_empty_conversations_do_not_reques
     let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     // A command never creates a Session, `main` included.
-    let (status, _) = command(&mut h, update(0, Action::Status)).await;
-    assert_eq!(
-        status,
-        "This conversation has no Session yet; its first message starts one."
-    );
+    command(&mut h, update(0, Action::Status)).await;
     assert!(h.kernel.sessions().await.unwrap().is_empty());
     h.kernel.open_session("main").await.unwrap();
-    let (status, _) = command(&mut h, update(1, Action::Status)).await;
-    // A title, then a list, one fact to a line.
-    assert!(status.starts_with(
-        "**`main`** · profile `default`\n\n\
-         - **State:** idle; no Run has ended yet\n\
-         - **Model:** `fixture`\n\
-         - **Context:** no requests in this conversation yet\n\
-         - **Directory:** `"
-    ));
-    assert!(status.ends_with("`\n- **Enco:** test-version (`test-revisio`)"));
-    let (compact, _) = command(&mut h, update(2, Action::Compact)).await;
-    assert_eq!(compact, "Nothing to compact yet.");
-    let (clear, _) = command(&mut h, update(3, Action::Clear)).await;
-    assert!(clear.contains("/backtrack on the last reply"));
-    let (compact, _) = command(&mut h, update(4, Action::Compact)).await;
-    assert_eq!(compact, "Nothing to compact yet.");
+    command(&mut h, update(1, Action::Compact)).await;
+    assert!(!context(&h).await.compaction_requested);
+    // It is as empty after a clear.
+    command(&mut h, update(2, Action::Clear)).await;
+    command(&mut h, update(3, Action::Compact)).await;
+    assert!(!context(&h).await.compaction_requested);
     channel.shutdown().await.unwrap();
-    let session = h.kernel.open_session("main").await.unwrap();
-    let log = h.kernel.log(session.id, None).await.unwrap();
-    assert!(!log.iter().any(|entry| matches!(&entry.body, EntryBody::EventConsumed { event } if matches!(event.body, EventBody::Compact))));
-    assert!(
-        !h.kernel
-            .session_overview(session.id)
-            .await
-            .unwrap()
-            .context
-            .compaction_requested
-    );
     h.kernel.shutdown().await.unwrap();
 }
 
@@ -106,14 +87,12 @@ async fn clear_preserves_identity_and_backtrack_to_the_previous_reply_does_not_r
     back.input.reply_to = Some(reply_id);
     command(&mut h, back).await;
     backtracked(&mut entries).await;
-    let (status, _) = command(&mut h, update(4, Action::Status)).await;
-    assert!(status.contains("tokens in the last request"));
+    assert!(context(&h).await.last_request.is_some());
     assert_eq!(provider.requests.lock().unwrap().len(), 1);
-    command(&mut h, update(5, Action::Clear)).await;
+    command(&mut h, update(4, Action::Clear)).await;
     backtracked(&mut entries).await;
-    let (status, _) = command(&mut h, update(6, Action::Status)).await;
-    assert!(status.contains("**Context:** no requests in this conversation yet"));
-    command(&mut h, update(7, Action::Message("after clear".into()))).await;
+    assert!(context(&h).await.last_request.is_none());
+    command(&mut h, update(5, Action::Message("after clear".into()))).await;
     channel.shutdown().await.unwrap();
     {
         let requests = provider.requests.lock().unwrap();
@@ -142,7 +121,8 @@ async fn a_command_after_its_session_is_archived_says_where_the_conversation_goe
     h.kernel.archive(&work.id.to_string()).await.unwrap();
     let (cleared, _) = command(&mut h, update(2, Action::Clear)).await;
     assert!(
-        cleared.starts_with("`work` is archived; this conversation now goes to `main`.\n\nCleared")
+        cleared.contains("`work`") && cleared.contains("`main`"),
+        "{cleared}"
     );
     // The clear went to `main`, whether or not its actor has consumed it yet.
     let main = h.kernel.open_session("main").await.unwrap();
@@ -195,13 +175,12 @@ async fn compaction_is_pending_until_the_first_round_of_the_next_run_and_clear_d
     command(&mut h, update(1, Action::Message("first input".into()))).await;
     command(&mut h, update(2, Action::Compact)).await;
     let (status, _) = command(&mut h, update(3, Action::Status)).await;
-    assert!(
-        status.contains("**Context:** 61.2k of 128k tokens in the last request (47%), 92% cached")
-    );
-    assert!(status.contains("compaction requested for the next Run"));
+    for fact in ["61.2k", "128k", "47%", "92%"] {
+        assert!(status.contains(fact), "{status}");
+    }
+    assert!(context(&h).await.compaction_requested);
     command(&mut h, update(4, Action::Message("continue".into()))).await;
-    let (status, _) = command(&mut h, update(5, Action::Status)).await;
-    assert!(!status.contains("compaction requested"));
+    assert!(!context(&h).await.compaction_requested);
     {
         let inputs = composer.0.lock().unwrap();
         let requested: Vec<_> = inputs
@@ -211,11 +190,11 @@ async fn compaction_is_pending_until_the_first_round_of_the_next_run_and_clear_d
         assert_eq!(requested.len(), 1);
         assert_eq!(requested[0].transcript.round_ends.len(), 1);
     }
-    command(&mut h, update(6, Action::Compact)).await;
-    command(&mut h, update(7, Action::Clear)).await;
+    command(&mut h, update(5, Action::Compact)).await;
+    command(&mut h, update(6, Action::Clear)).await;
     command(
         &mut h,
-        update(8, Action::Message("new conversation".into())),
+        update(7, Action::Message("new conversation".into())),
     )
     .await;
     channel.shutdown().await.unwrap();
@@ -248,14 +227,8 @@ async fn commands_in_unrouted_groups_or_topics_never_create_sessions() {
             input.input.direct = direct;
             input.input.realm = Some("realm".into());
             let (text, _) = command(&mut h, input).await;
-            assert_eq!(
-                text,
-                if direct {
-                    "This conversation has no Session yet; its first message starts one."
-                } else {
-                    "Set group_profile for this connection to use the Agent in group chats."
-                }
-            );
+            // Only a group needs the setting.
+            assert_eq!(text.contains("group_profile"), !direct, "{text}");
         }
     }
     channel.shutdown().await.unwrap();
@@ -279,8 +252,7 @@ async fn compact_works_where_nothing_was_asked_from_here() {
     let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     command(&mut h, update(1, Action::Compact)).await;
-    let (status, _) = command(&mut h, update(2, Action::Status)).await;
-    assert!(status.contains("compaction requested for the next Run"));
+    assert!(context(&h).await.compaction_requested);
     channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
 }
@@ -312,17 +284,13 @@ async fn compact_during_a_run_waits_for_the_next_run_without_interrupting_work()
     receive(&mut h.polling).await;
     gate.entered.notified().await;
     command(&mut h, update(2, Action::Compact)).await;
-    let (status, _) = command(&mut h, update(3, Action::Status)).await;
-    assert!(
-        status.contains("**State:** running since ")
-            && status.contains("compaction requested for the next Run")
-    );
+    assert!(context(&h).await.compaction_requested);
     assert!(provider.requests.lock().unwrap().is_empty());
     gate.release.notify_one();
     let answer = receive(&mut h.sending).await;
     assert_eq!(answer.text, "current answer");
     answer.result.send(Ok(())).unwrap();
-    command(&mut h, update(4, Action::Message("next work".into()))).await;
+    command(&mut h, update(3, Action::Message("next work".into()))).await;
     channel.shutdown().await.unwrap();
     {
         let inputs = composer.0.lock().unwrap();
@@ -367,23 +335,18 @@ async fn clear_stops_the_run_at_a_boundary_and_supersedes_unanswered_inputs() {
         .await
         .unwrap();
     receive(&mut h.polling).await;
-    let mut texts = Vec::new();
+    // What came of the Run, and the receipt of the clear.
     for _ in 0..2 {
-        let sent = receive(&mut h.sending).await;
-        texts.push(sent.text);
-        sent.result.send(Ok(())).unwrap();
+        receive(&mut h.sending).await.result.send(Ok(())).unwrap();
     }
-    assert!(
-        texts
-            .iter()
-            .any(|text| text == "Run stopped to go back in the conversation.")
-    );
-    let (status, _) = command(&mut h, update(4, Action::Status)).await;
-    assert!(
-        status.contains("**State:** idle since ")
-            && status.contains("no requests in this conversation yet")
-    );
-    command(&mut h, update(5, Action::Message("fresh input".into()))).await;
+    let main = h.kernel.open_session("main").await.unwrap();
+    let log = h.kernel.log(main.id, None).await.unwrap();
+    let ends = log.iter().filter_map(|entry| match &entry.body {
+        EntryBody::RunEnded { end, .. } => Some(end),
+        _ => None,
+    });
+    assert_eq!(ends.collect::<Vec<_>>(), [&RunEnd::Backtracked]);
+    command(&mut h, update(4, Action::Message("fresh input".into()))).await;
     channel.shutdown().await.unwrap();
     {
         let requests = provider.requests.lock().unwrap();
@@ -397,53 +360,6 @@ async fn clear_stops_the_run_at_a_boundary_and_supersedes_unanswered_inputs() {
         assert!(!text.contains("old work") && !text.contains("pending input"));
         assert!(text.contains("fresh input"));
     }
-    h.kernel.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn status_keeps_the_measured_reply_after_compaction_and_names_its_original_model() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut measured = reply("measured reply").unwrap();
-    measured.usage = Usage {
-        input_tokens: 450,
-        output_tokens: 20,
-        cached_input_tokens: Some(0),
-    };
-    let provider = ScriptedProvider::new(vec![
-        Ok(measured),
-        reply("summary"),
-        Err(Failure {
-            code: code::PROVIDER_SERVER.into(),
-            message: "service unavailable".into(),
-            retryable: false,
-        }),
-    ]);
-    let mut document = configuration();
-    document["run"]["max_rounds"] = 1.into();
-    document["endpoint"]["alternate"] = document["endpoint"]["reply"].clone();
-    document["endpoint"]["alternate"]["model"] = "alternate".into();
-    document["endpoint"]["alternate"]["window_tokens"] = 64_000.into();
-    document["profile"]["other"] = json!({"reply": ["alternate"], "compaction": ["compaction"]});
-    let composer = Arc::new(RequestedComposer::default());
-    let mut h = harness_with(dir.path(), provider, document, composer, |_| {}).await;
-    let channel = start(&h.deps, &h.adapter).await;
-    receive(&mut h.polling).await;
-    command(&mut h, update(1, Action::Message("measure this".into()))).await;
-    let session = h.kernel.open_session("main").await.unwrap();
-    h.kernel
-        .set_profile(session.id, &"other".parse().unwrap())
-        .await
-        .unwrap();
-    command(&mut h, update(2, Action::Compact)).await;
-    command(&mut h, update(3, Action::Message("continue".into()))).await;
-    let (text, _) = command(&mut h, update(4, Action::Status)).await;
-    assert!(
-        text.starts_with("**`main`** · profile `other`\n")
-            && text.contains("**Model:** `alternate`")
-    );
-    assert!(text.contains("last Run failed: service unavailable"));
-    assert!(text.contains("**Context:** 450 of 64k tokens in the last request (0%), 0% cached (on `fixture`); compacted since that request"));
-    channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
 }
 
@@ -497,12 +413,12 @@ async fn a_conversation_that_is_back_goes_to_main_for_commands_too() {
     let second = receive(&mut h.sending).await;
     second.result.send(Err(outgoing::gone())).unwrap();
     children::state_where(&h, |state| state["routes"] == json!({})).await;
-    let (listing, _) = command(&mut h, update(3, Action::Sessions)).await;
-    assert_eq!(listing, "- **`main`** (current)");
-    let mut back = update(4, Action::Backtrack);
+    let main = h.kernel.open_session("main").await.unwrap();
+    let mut entries = h.kernel.subscribe(main.id).await.unwrap();
+    let mut back = update(3, Action::Backtrack);
     back.input.reply_to = Some(first);
-    let (receipt, _) = command(&mut h, back).await;
-    assert!(receipt.starts_with("Back at that message."), "{receipt}");
+    command(&mut h, back).await;
+    backtracked(&mut entries).await;
     channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
 }

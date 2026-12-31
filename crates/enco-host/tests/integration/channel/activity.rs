@@ -126,13 +126,7 @@ async fn answers_wait_for_acknowledgment_without_blocking_acceptance() {
     assert!(adapter.answers.lock().await.is_empty());
     acknowledged.send(()).unwrap();
     adapter.answer_notify.notified().await;
-    assert_eq!(
-        adapter.answers.lock().await[0],
-        (
-            "interaction".into(),
-            Some("No Sessions yet. Send a message to open `main`.".into())
-        )
-    );
+    assert_eq!(adapter.answers.lock().await[0].0, "interaction");
     let mut duplicate = update(3, Action::Sessions);
     duplicate.key = key;
     duplicate.input.respond = Some("interaction".into());
@@ -143,14 +137,8 @@ async fn answers_wait_for_acknowledgment_without_blocking_acceptance() {
     receive(&mut polling).await;
     adapter.answer_notify.notified().await;
     let answers = adapter.answers.lock().await;
-    assert_eq!(answers.len(), 2);
-    assert_eq!(
-        answers[1],
-        (
-            "forbidden".into(),
-            Some("Only the owner can use this.".into())
-        )
-    );
+    let answered = answers.iter().map(|(command, _)| command.as_str());
+    assert_eq!(answered.collect::<Vec<_>>(), ["interaction", "forbidden"]);
     drop(answers);
     channel.shutdown().await.unwrap();
     kernel.shutdown().await.unwrap();

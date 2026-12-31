@@ -749,7 +749,7 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
     assert_eq!(receive(&mut h.polling).await, json!(2));
     first.result.send(Err(lost_response())).unwrap();
     let switched = receive(&mut h.sending).await;
-    assert_eq!(switched.text, "Switched to `work`.");
+    assert!(switched.text.contains("`work`"), "{}", switched.text);
     switched.result.send(Ok(())).unwrap();
     let second = receive(&mut h.sending).await;
     assert_eq!(second.text, format!("[main]\n\n{markdown}"));
@@ -798,7 +798,9 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
         .unwrap();
     assert_eq!(receive(&mut h.polling).await, json!(4));
     let receipt = receive(&mut h.sending).await;
-    assert_eq!(receipt.text, "- `main`\n- **`work`** (current)");
+    for name in ["`main`", "`work`"] {
+        assert!(receipt.text.contains(name), "{}", receipt.text);
+    }
     receipt.result.send(Ok(())).unwrap();
     channel.shutdown().await.unwrap();
     assert_eq!(

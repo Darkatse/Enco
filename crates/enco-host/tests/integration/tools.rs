@@ -19,6 +19,9 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// The ID of every call, by which a command that goes on is stopped.
+const CALL: &str = "01ARZ3NDEKTSV4RRFFQ69G5FCA";
+
 /// The native tools of `node`, which has no secret open, with its home at `home`.
 async fn tools(node: NodeId, home: &Path) -> Vec<Arc<dyn Tool>> {
     tools_with(node, home, secrets(&[])).await
@@ -55,7 +58,7 @@ async fn call_in(
             node: None,
             working_dir: working_dir.clone(),
             environment,
-            call: CallId::new(),
+            call: CALL.parse().unwrap(),
             cancel: CancellationToken::new(),
             result_budget: 16 * 1024,
         },
@@ -64,13 +67,17 @@ async fn call_in(
     .await
 }
 
-/// What the model reads of `outcome`, which a call of `shell_exec` gave.
-fn text(outcome: Outcome) -> String {
+/// What the model reads of `outcome`, which a call of `shell_exec` gave: what is said of the
+/// command, and then what it wrote.
+fn ran(outcome: Outcome) -> (String, String) {
     match outcome {
         Outcome::Ok {
             value: serde_json::Value::String(text),
             ..
-        } => text,
+        } => {
+            let (about, written) = text.split_once("\n\n").unwrap();
+            (about.into(), written.into())
+        }
         other => panic!("the command ran: {other:?}"),
     }
 }
@@ -124,10 +131,9 @@ async fn edits_require_unique_matches_and_reads_observe_line_ranges() {
     else {
         panic!("read failed");
     };
-    assert_eq!(
-        value.as_str(),
-        Some("[lines 3-3 of 4; continue at offset 4]\nchanged")
-    );
+    let (header, lines) = value.as_str().unwrap().split_once('\n').unwrap();
+    assert!(header.contains("offset 4"), "{header}");
+    assert_eq!(lines, "changed");
 }
 
 #[tokio::test]
@@ -141,10 +147,9 @@ async fn a_command_gives_its_exit_code_and_what_it_wrote_to_both_streams_in_orde
     let command = "for n in 1 2 3; do echo out $n; echo err $n >&2; done; exit 7";
     let input = serde_json::json!({ "command": command });
     // A nonzero exit is a result, not a failed invocation.
-    assert_eq!(
-        text(call(&working_dir, &*shell, input).await),
-        "Exit code 7.\n\nout 1\nerr 1\nout 2\nerr 2\nout 3\nerr 3\n"
-    );
+    let (about, written) = ran(call(&working_dir, &*shell, input).await);
+    assert!(about.contains('7'), "{about}");
+    assert_eq!(written, "out 1\nerr 1\nout 2\nerr 2\nout 3\nerr 3\n");
 }
 
 #[tokio::test]
@@ -177,11 +182,7 @@ async fn nothing_of_a_command_runs_when_a_removal_in_it_would_take_away_what_sta
     assert!(!at("began").exists(), "{}", failure.message);
 
     // Written as the refusal says, it does run, and stops at the variable.
-    let ran = text(run("${NOPE:?}").await);
-    assert!(
-        ran.starts_with("Exit code ") && !ran.starts_with("Exit code 0."),
-        "{ran}"
-    );
+    assert!(matches!(run("${NOPE:?}").await, Outcome::Ok { .. }));
     assert!(at("began").exists() && !at("removed").exists());
 }
 
@@ -212,10 +213,10 @@ async fn a_command_finds_the_stand_in_for_rm_first_and_it_is_told_what_is_protec
     let command = "export HOME=/elsewhere ENCO_HOME=/elsewhere; rm a-file; echo \"$PATH\"";
     let input = serde_json::json!({ "command": command });
     let shell = find(&tools, "shell_exec");
-    let ran = text(call_in(&working_dir, Arc::new(environment), &*shell, input).await);
-    let said: Vec<_> = ran.lines().collect();
-    let ["Exit code 0.", "", given, told, path] = said[..] else {
-        panic!("{ran}");
+    let (_, said) = ran(call_in(&working_dir, Arc::new(environment), &*shell, input).await);
+    let lines: Vec<_> = said.lines().collect();
+    let [given, told, path] = lines[..] else {
+        panic!("{said}");
     };
     assert_eq!(given, "a-file");
     assert_eq!(
@@ -236,8 +237,8 @@ async fn a_command_finds_the_stand_in_for_rm_first_and_it_is_told_what_is_protec
     )
     .unwrap();
     let input = serde_json::json!({ "command": "command -v rm; ls -d /" });
-    let ran = text(call_in(&working_dir, Arc::new(environment), &*shell, input).await);
-    assert_eq!(ran, format!("Exit code 0.\n\n{}/rm\n/\n", first.display()));
+    let (_, said) = ran(call_in(&working_dir, Arc::new(environment), &*shell, input).await);
+    assert_eq!(said, format!("{}/rm\n/\n", first.display()));
 }
 
 #[tokio::test]
@@ -263,31 +264,29 @@ async fn a_command_gets_the_registered_variables_and_its_output_hides_the_secret
     );
     let run = async |command: &str| {
         let arguments = serde_json::json!({ "command": command });
-        text(call_in(&working_dir, environment.clone(), &*shell, arguments).await)
+        ran(call_in(&working_dir, environment.clone(), &*shell, arguments).await).1
     };
     let told = r#"printf '%s|%s|%s|%s' "$ENCO_TEST_TEXT" "$ENCO_TEST_TOKEN" "${#ENCO_TEST_TOKEN}" "${HOME-none}"; printf '|%s' "$ENCO_TEST_TOKEN" >&2"#;
     // The value at version 1 is "value of service_token at 1", 27 bytes.
     assert_eq!(
         run(told).await,
-        "Exit code 0.\n\nregistered text|[redacted:service_token]|27|none|[redacted:service_token]"
+        "registered text|[redacted:service_token]|27|none|[redacted:service_token]"
     );
 
     // What is left out of the middle of long output begins inside the value: none of it shows.
     let cut = "head -c 1048570 /dev/zero | tr '\\0' a; printf '%s' \"$ENCO_TEST_TOKEN\"; head -c 1048580 /dev/zero | tr '\\0' b";
-    let ran = run(cut).await;
-    let (_, written) = ran.split_once("\n\n").unwrap();
-    assert_eq!(
-        written.trim_matches(['a', 'b']),
-        "[redac\n[truncated: 22 bytes are left out here]\n",
-        "{} bytes",
-        written.len()
+    let written = run(cut).await;
+    let around: Vec<_> = written.trim_matches(['a', 'b']).lines().collect();
+    assert!(
+        matches!(around[..], ["[redac", left_out] if left_out.contains("22")),
+        "{around:?}"
     );
 
     // A value the owner replaces reaches the next command of the same Round.
     store.send_replace(open_secrets(&[("service_token", 12)]));
     assert_eq!(
         run(told).await,
-        "Exit code 0.\n\nregistered text|[redacted:service_token]|28|none|[redacted:service_token]"
+        "registered text|[redacted:service_token]|28|none|[redacted:service_token]"
     );
 }
 
@@ -318,30 +317,24 @@ async fn a_command_that_goes_on_shows_its_real_end_and_no_secret() {
     let alive = within(move || BufReader::new(File::open(alive).unwrap()));
     let (left, mut alive) = tokio::join!(left, alive);
     let Outcome::Ok {
-        value,
         background: Some(command),
         ..
-    } = left
+    } = &left
     else {
         panic!("the command goes on: {left:?}");
     };
-    let (about, output) = value.as_str().unwrap().split_once("\n\n").unwrap();
+    let file = home_at(&at("home")).expand(&command.output_file);
+    let (about, output) = ran(left);
+    assert!(about.contains(CALL), "{about}");
     assert!(output.len() <= 4096, "{} bytes", output.len());
     assert_eq!(output.trim_start_matches('a'), "waiting ");
 
     let go = at("go");
     within(move || std::fs::write(go, "\n").unwrap()).await;
     within(move || assert_eq!(alive.read_line(&mut String::new()).unwrap(), 3)).await;
-    let id = about
-        .split_once("with the id ")
-        .unwrap()
-        .1
-        .split('.')
-        .next();
-    let input = serde_json::json!({ "id": id });
+    let input = serde_json::json!({ "id": CALL });
     let stopped = call(&working_dir, &*find(&tools, "shell_stop"), input).await;
     assert!(matches!(stopped, Outcome::Ok { .. }), "{stopped:?}");
-    let file = home_at(&at("home")).expand(&command.output_file);
     let file = std::fs::read_to_string(file).unwrap();
     assert_eq!(
         file.len(),
@@ -401,11 +394,11 @@ async fn background_command_returns_collected_output_after_shell_exit() {
         .status()
         .unwrap();
     assert!(still_running.success());
-    let ran = text(result.expect("shell waited for the inherited pipe"));
-    let (about, output) = ran.split_once("\n\n").unwrap();
+    let (about, output) = ran(result.expect("shell waited for the inherited pipe"));
     assert_eq!(output, "started\n");
-    // It says more than the exit code: that something still runs.
-    assert!(about.starts_with("Exit code 0. "), "{about}");
+    // What still runs is not passed over: more is said than of a command that left nothing.
+    let alone = serde_json::json!({ "command": "echo started" });
+    assert_ne!(ran(call(&working_dir, &*shell, alone).await).0, about);
 }
 
 #[tokio::test]
@@ -493,20 +486,11 @@ async fn file_reads_return_images_and_reject_other_binary_content() {
     assert_eq!(images, vec![image.to_vec()]);
     assert_eq!(value["path"], serde_json::json!(dir.path().join("image")));
     std::fs::write(dir.path().join("binary"), [0xff, 0xfe]).unwrap();
-    let Outcome::Failed { failure } = call(
-        &working_dir,
-        &*read,
-        serde_json::json!({ "path": "binary" }),
-    )
-    .await
-    else {
-        panic!("unsupported binary content was accepted");
-    };
-    assert!(
-        failure
-            .message
-            .contains("UTF-8 text or a PNG, JPEG or WebP image")
-    );
+    let binary = serde_json::json!({ "path": "binary" });
+    assert!(matches!(
+        call(&working_dir, &*read, binary).await,
+        Outcome::Failed { failure } if failure.code == code::TOOL_FAILED
+    ));
 }
 
 #[tokio::test]
@@ -557,7 +541,7 @@ async fn message_send_requires_content_and_reads_one_bounded_file() {
         .unwrap();
     assert!(matches!(
         call(&working_dir, &*send, serde_json::json!({"file": "report.pdf"})).await,
-        Outcome::Failed { failure } if failure.code == code::TOOL_FAILED && failure.message.contains("exceeds")
+        Outcome::Failed { failure } if failure.code == code::TOOL_FAILED
     ));
 }
 

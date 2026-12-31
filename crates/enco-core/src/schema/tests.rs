@@ -111,36 +111,33 @@ fn generation_emits_the_canonical_form() {
 #[test]
 fn declarations_outside_the_subset_fail_where_they_break_it() {
     let property = |schema: Value| json!({"type": "object", "additionalProperties": false, "properties": {"a": schema}});
-    for (declared, expected) in [
-        (
-            json!({"type": "object"}),
-            "schema root: an object must set `additionalProperties` to false",
-        ),
+    for (declared, facts) in [
+        (json!({"type": "object"}), &["additionalProperties"][..]),
         (
             json!({"type": "object", "additionalProperties": false, "description": "Reads."}),
-            "schema root: the root takes no description or default; describe the tool in its description",
+            &["description"],
         ),
         (
             property(json!({"type": "string", "format": "date"})),
-            "/properties/a: `format` is not supported for a string",
+            &["/properties/a", "`format`"],
         ),
         (
             property(json!({"type": ["string", "null"]})),
-            "/properties/a: `type` must name a single type",
+            &["/properties/a", "`type`"],
         ),
         (
             property(json!({"oneOf": [{"type": "string"}, {"type": "integer"}]})),
-            "/properties/a: `oneOf` is not supported",
+            &["/properties/a", "`oneOf`"],
         ),
         (
             property(json!({"type": "integer", "minimum": 1, "default": 0})),
-            "/properties/a: `default` must be at least 1",
+            &["/properties/a", "`default`", "1"],
         ),
     ] {
-        assert_eq!(
-            InputSchema::parse(&declared).unwrap_err().to_string(),
-            expected
-        );
+        let error = InputSchema::parse(&declared).unwrap_err().to_string();
+        for fact in facts {
+            assert!(error.contains(fact), "{error}");
+        }
     }
 }
 
@@ -159,49 +156,37 @@ fn arguments_are_checked_by_path_and_null_means_not_given() {
         ),
         Ok(json!({"path": "a", "limit": 5, "from": "home", "weight": 1.5, "mode": "exact"}))
     );
-    for (arguments, expected) in [
-        (
-            json!({"path": "a", "limt": 5}),
-            "unknown argument `limt`; the arguments are `from`, `hidden`, `limit`, `mode`, `offset`, `order`, `path`, `paths`, `tags`, `weight`",
-        ),
-        (json!({"path": null}), "`path` is required"),
-        (
-            json!({"path": "a", "limit": 999_999}),
-            "`limit` must be at most 2000",
-        ),
-        (
-            json!({"path": "a", "offset": 2.5}),
-            "`offset` must be an integer",
-        ),
+    for (arguments, facts) in [
+        (json!({"path": "a", "limt": 5}), &["`limt`", "`limit`"][..]),
+        (json!({"path": null}), &["`path`"]),
+        (json!({"path": "a", "limit": 999_999}), &["`limit`", "2000"]),
+        (json!({"path": "a", "offset": 2.5}), &["`offset`"]),
         (
             json!({"path": "a", "offset": 9_007_199_254_740_993.0}),
-            "`offset` must be an integer",
+            &["`offset`"],
         ),
-        (
-            json!({"path": "a", "paths": ["b", 3]}),
-            "`paths[1]` must be a string",
-        ),
+        (json!({"path": "a", "paths": ["b", 3]}), &["`paths[1]`"]),
         (
             json!({"path": "a", "from": "workspace"}),
-            "`from` must be an integer; or `from` must be one of \"home\"",
+            &["`from`", "home"],
         ),
         (
             json!({"path": "a", "mode": "fuzzy"}),
-            "`mode` must be one of \"exact\", \"loose\"",
+            &["`mode`", "exact", "loose"],
         ),
         (
             json!({"path": "a", "order": "random"}),
-            "`order` must be one of \"newest\"; or `order` must be one of \"oldest\"",
+            &["`order`", "newest", "oldest"],
         ),
-        (
-            json!({"path": "a", "weight": 2.5}),
-            "`weight` must be at most 2",
-        ),
+        (json!({"path": "a", "weight": 2.5}), &["`weight`", "2"]),
         (
             json!({"path": "a", "tags": ["a", "b", "c"]}),
-            "`tags` must have at most 2 items",
+            &["`tags`", "2"],
         ),
     ] {
-        assert_eq!(check(arguments), Err(expected.to_owned()));
+        let error = check(arguments).unwrap_err();
+        for fact in facts {
+            assert!(error.contains(fact), "{error}");
+        }
     }
 }

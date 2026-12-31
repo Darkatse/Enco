@@ -239,21 +239,15 @@ fn malformed_segments_are_local_while_identity_and_format_fail_the_read() -> Res
             .ok_or("error")?
             .contains("messageFormat")
     );
-    for (segments, context) in [
-        (json!([{"type":"text","data":{}}]), "text segment data.text"),
-        (
-            json!([{"type":"reply","data":{"id":"no"}}]),
-            "reply segment data.id",
-        ),
-        (
-            json!([{"type":"at","data":{"qq":"no"}}]),
-            "at segment data.qq",
-        ),
+    for (segments, field) in [
+        (json!([{"type":"text","data":{}}]), "data.text"),
+        (json!([{"type":"reply","data":{"id":"no"}}]), "data.id"),
+        (json!([{"type":"at","data":{"qq":"no"}}]), "data.qq"),
     ] {
         let reading = received(frame(segments, true))?;
         assert!(
             matches!(&reading.messages[0].action, Action::Message(content)
-            if matches!(&content.unviewable[0].reason, enco_sdk::types::UnviewableReason::Unavailable(reason) if reason.contains(context)))
+            if matches!(&content.unviewable[0].reason, enco_sdk::types::UnviewableReason::Unavailable(reason) if reason.contains(field)))
         );
     }
     let mut malformed = frame(json!([]), false);

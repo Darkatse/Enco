@@ -108,7 +108,7 @@ async fn assert_tool_locations(entries: &[Entry], store: &FullNodeStore, next: &
     assert!(results[0].contains("old-directory"));
     assert!(results[1].contains("new-directory"));
     let next = std::fs::canonicalize(next).unwrap();
-    assert_eq!(*results[2], format!("Exit code 0.\n\n{}\n", next.display()));
+    assert!(results[2].ends_with(&format!("\n{}\n", next.display())));
     let sent = entries
         .iter()
         .find_map(|entry| match &entry.body {

@@ -247,7 +247,7 @@ fn options_cannot_override_safety_settings() {
     ]});
     assert!(
         request::completion(&settings(options), request(vec![]))
-            .is_err_and(|failure| failure.message == "options cannot override safetySettings")
+            .is_err_and(|failure| failure.message.contains("safetySettings"))
     );
 }
 

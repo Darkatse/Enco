@@ -278,9 +278,7 @@ async fn only_new_owner_commands_open_groups_and_member_sources_survive_backtrac
         .unwrap();
     assert_eq!(receive(&mut polling).await, json!(8));
     // A member's command expects no answer, so it is ignored rather than refused.
-    let receipt = receive(&mut sending).await;
-    assert_eq!(receipt.text, "A group chat always uses its own Session.");
-    receipt.result.send(Ok(())).unwrap();
+    receive(&mut sending).await.result.send(Ok(())).unwrap();
     let mut replay = group(10, "owner", true, Action::Everyone(Some(true)));
     replay.key = "open".into();
     updates
@@ -292,21 +290,21 @@ async fn only_new_owner_commands_open_groups_and_member_sources_survive_backtrac
         ])
         .await
         .unwrap();
-    let receipt = receive(&mut sending).await;
-    receipt.result.send(Ok(())).unwrap();
-    let receipt = receive(&mut sending).await;
-    assert_eq!(receipt.text, "Only you can ask the Agent in this group.");
-    receipt.result.send(Ok(())).unwrap();
+    for _ in 0..2 {
+        receive(&mut sending).await.result.send(Ok(())).unwrap();
+    }
     assert_eq!(receive(&mut polling).await, json!(12));
+    let state = store.connection_state(&bot()).await.unwrap().unwrap();
+    assert_eq!(state["everyone"], json!([]));
     assert_eq!(provider.requests.lock().unwrap().len(), 1);
     let mut back = group(13, "owner", true, Action::Backtrack);
     back.input.reply_to = Some("6".into());
     updates.send(vec![back]).await.unwrap();
     receive(&mut polling).await;
-    let receipt = receive(&mut sending).await;
-    assert_eq!(receipt.text, "Back at that message; replying again.");
-    receipt.result.send(Ok(())).unwrap();
     receive(&mut sending).await.result.send(Ok(())).unwrap();
+    let again = receive(&mut sending).await;
+    assert_eq!(again.text, "back again");
+    again.result.send(Ok(())).unwrap();
     channel.shutdown().await.unwrap();
 
     kernel.shutdown().await.unwrap();
@@ -340,10 +338,7 @@ async fn shutdown_cancels_an_attachment_read_and_groups_without_a_profile_explai
         .unwrap();
     receive(&mut polling).await;
     let receipt = receive(&mut sending).await;
-    assert_eq!(
-        receipt.text,
-        "Set group_profile for this connection to use the Agent in group chats."
-    );
+    assert!(receipt.text.contains("group_profile"), "{}", receipt.text);
     receipt.result.send(Ok(())).unwrap();
     updates.send(vec![update(2, photo())]).await.unwrap();
     let fetch = receive(&mut fetching).await;
@@ -533,12 +528,26 @@ async fn a_group_has_its_session_though_the_state_does_not_say_so() {
     receive(&mut h.polling).await;
     let mut back = group(2, "owner", true, Action::Backtrack);
     back.input.reply_to = Some(again.id);
-    let (receipt, _) = conversation::command(&mut h, back).await;
-    assert!(receipt.starts_with("Back at that message."), "{receipt}");
+    conversation::command(&mut h, back).await;
     let next = group(3, "owner", true, Action::Message("and now".into()));
     let (answer, _) = conversation::command(&mut h, next).await;
     assert_eq!(answer, "two");
-    assert_eq!(records_here(&h.store).await.len(), 1);
+    let sessions = records_here(&h.store).await;
+    let [session] = &sessions[..] else {
+        panic!("one Session expected")
+    };
+    let heard = consumed(&h.kernel, session.id).await;
+    assert!(matches!(
+        heard[..],
+        [
+            _,
+            Event {
+                body: EventBody::Backtrack { .. },
+                ..
+            },
+            _
+        ]
+    ));
     channel.shutdown().await.unwrap();
     h.kernel.shutdown().await.unwrap();
 }

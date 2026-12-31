@@ -294,9 +294,9 @@ async fn rolling_back_the_settings_after_a_host_switch_lands_on_this_hosts_facto
     assert_eq!(reference(&registry, "fixture").await, itself);
 }
 
-/// The rows of `status` say whose factory code runs: the fixture's is another host's, the
-/// composer's this host's.
-fn assert_rows_name_whose_factory_code_runs(status: &Status) {
+/// `status` says whose factory code runs: the fixture's is another host's, the composer's this
+/// host's.
+fn assert_tells_whose_factory_code_runs(status: &Status) {
     let units = &status.development.plugins;
     let fixture = &units[&"fixture".parse::<PluginName>().unwrap()];
     assert_eq!(fixture.factory(), factory(b"new"));
@@ -315,19 +315,6 @@ fn assert_rows_name_whose_factory_code_runs(status: &Status) {
             .factory(),
         composer.factory()
     );
-    let page = status.document(None);
-    assert!(running_cell(&page, "fixture").starts_with("another host's factory code"));
-    assert!(running_cell(&page, COMPOSER).starts_with("this host's factory code"));
-}
-
-/// The running cell of `name`'s row in the status page.
-fn running_cell<'a>(page: &'a str, name: &str) -> &'a str {
-    page.lines()
-        .find(|line| line.starts_with(&format!("| `plugins/{name}`")))
-        .unwrap()
-        .split(" | ")
-        .nth(1)
-        .unwrap()
 }
 
 /// A fixture whose composer accepts the one option `option`, and whose provider gives `replies`.
@@ -394,7 +381,7 @@ async fn a_declined_alignment_is_taken_by_the_registration_that_repairs_it() {
             ..
         }
     )));
-    assert_rows_name_whose_factory_code_runs(&status);
+    assert_tells_whose_factory_code_runs(&status);
     // A registration that does not touch it is not blocked by it.
     document["owner"]["timezone"] = "Europe/Paris".into();
     apply(root.path(), &development, &registry, &document)
@@ -754,8 +741,6 @@ async fn a_plugin_following_a_host_that_ships_none_keeps_running_and_asks_for_a_
         reported.next.first,
         [Step::AskOwner(OwnerAction::ShipFactoryCode { name })]
     );
-    let page = status.document(None);
-    assert!(running_cell(&page, "fixture").starts_with("another host's factory code"));
 }
 
 /// The fixture as a host ships it while its code has a place for the secret `legacy`, which

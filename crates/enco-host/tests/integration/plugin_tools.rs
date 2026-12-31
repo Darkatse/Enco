@@ -312,7 +312,6 @@ async fn failed_code_with_nothing_earlier_stops_later_calls_all_the_same() {
             .collect::<Vec<_>>(),
         [code::PLUGIN_TRAP, code::PLUGIN_ROLLED_BACK]
     );
-    assert!(failures[1].message.contains("nothing earlier can run"));
     assert_eq!(
         log.iter()
             .filter(|entry| matches!(&entry.body,

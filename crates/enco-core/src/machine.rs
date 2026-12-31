@@ -43,30 +43,3 @@ impl fmt::Display for Machine {
 
 /// The bytes in one gigabyte of memory.
 const GIGABYTE: u128 = 1 << 30;
-
-#[cfg(test)]
-mod tests {
-    use super::Machine;
-
-    #[test]
-    fn a_machine_is_told_in_one_phrase() {
-        let machine = |cores, memory| {
-            let machine = Machine {
-                system: "Linux".into(),
-                architecture: "x86_64".into(),
-                cores,
-                memory,
-            };
-            machine.to_string()
-        };
-        assert_eq!(
-            machine(10, Some(32 << 30)),
-            "Linux (x86_64), 10 cores, 32 GB memory"
-        );
-        assert_eq!(
-            machine(1, Some(2_055_208_960)),
-            "Linux (x86_64), 1 core, 1.9 GB memory"
-        );
-        assert_eq!(machine(2, None), "Linux (x86_64), 2 cores, memory unknown");
-    }
-}

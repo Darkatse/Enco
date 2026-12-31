@@ -254,11 +254,11 @@ async fn an_input_its_holder_refuses_leaves_the_node_that_accepted_it() {
     first.follows(&second).await;
     followed(&first, &second).await;
     // A child is archived where its name was given out.
-    let archived = first.kernel.archive("main/research").await.unwrap_err();
-    assert_eq!(
-        archived.to_string(),
-        "session main/research is on second: archive it there"
-    );
+    assert!(matches!(
+        first.kernel.archive("main/research").await,
+        Err(KernelError::Lookup(SessionLookupError::ChildHeldElsewhere { holder, .. }))
+            if holder.name.as_str() == "second"
+    ));
 
     part(&mesh, &first, &second);
     for node in [&first, &second] {
@@ -288,7 +288,7 @@ async fn an_input_its_holder_refuses_leaves_the_node_that_accepted_it() {
     first.stop().await;
 }
 
-/// An input whose file the node that accepted it cannot read stays there and the status says why,
+/// An input whose file the node that accepted it cannot read stays there and the status says so,
 /// while those for other trees arrive. It goes on once the file is readable.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_input_its_holder_cannot_take_yet_keeps_no_other_tree_waiting() {
@@ -310,8 +310,10 @@ async fn an_input_its_holder_cannot_take_yet_keeps_no_other_tree_waiting() {
     until(&first, main.id, |held_up| {
         matches!(
             held_up,
-            Some(HeldUp { inputs: 1, cause: HeldUpCause::Failed { reason } })
-                if reason.starts_with("the content it names could not be read")
+            Some(HeldUp {
+                inputs: 1,
+                cause: HeldUpCause::Failed { .. },
+            })
         )
     })
     .await;

@@ -40,7 +40,7 @@ fn images_stop_at_the_first_entry_that_does_not_fit_and_text_targets_keep_descri
             .iter()
             .all(|item| !matches!(item, PlanItem::Log(reference) if reference.images))
     );
-    assert!(text(&text_only).contains("at /images/9437184.png"));
+    assert!(text(&text_only).contains("/images/9437184.png"));
     assert_eq!(text_only.omitted.len(), 6);
 }
 

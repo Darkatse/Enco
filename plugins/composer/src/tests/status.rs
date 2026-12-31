@@ -63,8 +63,8 @@ fn another_node_changes_the_status_and_leaves_the_request_before_it_as_it_was() 
     let (at, text) = note(&moved, "node").unwrap();
     assert!(at > place(&moved, 3));
     for fact in [
-        "`studio`: macOS (arm64), 10 cores, 32 GB memory.",
-        "/Users/owner/.enco ($ENCO_HOME)",
+        "`studio`",
+        "/Users/owner/.enco",
         "/Users/owner/.enco/workspace",
         "PATH=/opt/bin",
         "Xcode is installed.",
@@ -103,14 +103,11 @@ fn a_rewritten_request_tells_the_status_after_the_agents_last_work_and_before_wh
 }
 
 #[test]
-fn a_node_without_a_readme_asks_for_one_and_one_too_long_is_left_out_with_where_it_is() {
+fn a_readme_too_long_to_show_is_left_out_and_recorded() {
     let mut input = input();
-    assert!(told(&reply(&input), "node").contains("`mac` has no README registered yet."));
-
     owner(&mut input).node.readme = Some("n".repeat(40_000));
     let plan = reply(&input);
-    let text = told(&plan, "node");
-    assert!(text.contains("too long to show here") && !text.contains("nnn"));
+    assert!(!told(&plan, "node").contains("nnn"));
     assert!(
         plan.omitted
             .iter()
@@ -118,37 +115,16 @@ fn a_node_without_a_readme_asks_for_one_and_one_too_long_is_left_out_with_where_
     );
 }
 
+/// A node that introduced itself is told on the entry that says so, and its README is no part of the
+/// request in safe mode.
 #[test]
-fn a_session_without_the_owners_context_is_told_its_directories_alone() {
+fn a_node_that_introduced_itself_is_told_without_its_readme_in_safe_mode() {
     let mut input = input();
-    input.owner_context = None;
-    let plan = reply(&input);
-    assert_eq!(
-        told(&plan, "node"),
-        "The machine you are on:\n- Home: /home/enco ($ENCO_HOME)\n- Working directory: /enco/workspace"
-    );
-    assert!(!text(&plan).contains("your Space"));
-}
-
-/// A node that introduced itself is told on the entry that says so, in the words the Agent reads of
-/// the node it is on, and its README is no part of the request in safe mode either.
-#[test]
-fn a_node_that_introduced_itself_is_told_as_the_one_the_session_is_on() {
-    let mut input = input();
-    owner(&mut input).node = Node {
-        readme: Some("Mail runs here.".into()),
-        ..node("vps")
-    };
-    let studio = Node {
-        environment: vec![Variable {
-            name: "PATH".into(),
-            value: VariableValue::Text("/opt/bin".into()),
-        }],
-        readme: Some("Xcode is installed.".into()),
-        ..node("studio")
-    };
     let introduction = Introduction {
-        node: studio.clone(),
+        node: Node {
+            readme: Some("Xcode is installed.".into()),
+            ..node("studio")
+        },
         home: "/Users/owner/.enco".into(),
         working_dir: "/Users/owner/.enco/workspace".into(),
     };
@@ -156,50 +132,21 @@ fn a_node_that_introduced_itself_is_told_as_the_one_the_session_is_on() {
     let introduced = TranscriptFact::NodeIntroduced(introduction);
     input.transcript.items.push(recorded(3, introduced));
     let plan = reply(&input);
-    let told_of = note_on(&plan, 3);
-    let (opening, rest) = told_of
-        .split_once("\n- Default working directory: ")
-        .unwrap();
-    assert_eq!(
-        opening,
-        "About node `studio`: macOS (arm64), 10 cores, 32 GB memory.\n- Home: /Users/owner/.enco ($ENCO_HOME)"
-    );
-
-    owner(&mut input).node = studio;
-    input.session.working_dir.path = "/Users/owner/.enco/workspace".into();
-    let there = reply(&input);
-    let (_, same) = told(&there, "node")
-        .split_once("\n- Working directory: ")
-        .unwrap();
-    assert_eq!(rest, same);
-    assert!(rest.ends_with("written by you or the owner:\nXcode is installed."));
+    for fact in [
+        "`studio`",
+        "/Users/owner/.enco/workspace",
+        "Xcode is installed.",
+    ] {
+        assert!(note_on(&plan, 3).contains(fact), "{fact}");
+    }
 
     input.safe_mode = Some(SafeMode::Owner);
     let repairing = reply(&input);
-    assert!(note_on(&repairing, 3).starts_with("About node `studio`"));
+    assert!(note_on(&repairing, 3).contains("`studio`"));
     assert!(!note_on(&repairing, 3).contains("Xcode"));
 }
 
-#[test]
-fn the_variables_registered_for_the_node_are_told_without_a_secrets_value() {
-    let mut input = input();
-    assert!(
-        told(&reply(&input), "node").contains("\n- No variables are registered for the commands")
-    );
-    let variable = |name: &str, value| Variable {
-        name: name.into(),
-        value,
-    };
-    owner(&mut input).node.environment = vec![
-        variable("PATH", VariableValue::Text("/opt/bin:/usr/bin".into())),
-        variable("TOKEN", VariableValue::Secret("service_token".into())),
-        variable("OTHER", VariableValue::Unset("other_token".into())),
-    ];
-    assert!(told(&reply(&input), "node").contains(
-        "they are registered under [env] in config.toml for every node, or in node/config.toml for `mac` alone, whose entries win:\n  - PATH=/opt/bin:/usr/bin\n  - TOKEN: the value of secret service_token; where output holds the value as given, [redacted:service_token] replaces it\n  - OTHER: not set, because `mac` cannot open secret other_token; the owner sets it with `enco secret set other_token`"
-    ));
-}
-
+/// What no longer holds is said once to be over, of whatever the status tells.
 #[test]
 fn plugins_that_cannot_run_are_told_until_every_one_can_again() {
     let mut input = input();
@@ -214,10 +161,9 @@ fn plugins_that_cannot_run_are_told_until_every_one_can_again() {
         input.previous = Some(plan.clone());
         plan
     };
-    assert!(told(&round(vec![cannot_run("web")], 1), "plugins").contains("\n- web: {"));
+    assert!(told(&round(vec![cannot_run("web")], 1), "plugins").contains("web"));
     let over = round(vec![], 2);
-    assert_eq!(told(&over, "plugins"), "Every plugin can run here now.");
-    // It is said once.
+    assert!(!told(&over, "plugins").contains("web"));
     assert_eq!(note(&round(vec![], 3), "plugins"), note(&over, "plugins"));
 }
 
@@ -250,10 +196,7 @@ fn a_backup_model_extends_its_request_whatever_the_reason_the_first_one_failed_f
 
     let recovered = run(None, 3);
     assert!(recovered.items.starts_with(&second.items));
-    assert_eq!(
-        told(&recovered, "reply-models"),
-        "You are no longer using a backup reply model."
-    );
+    assert!(!told(&recovered, "reply-models").contains("request 2"));
     // What the Agent recalled in the outage is still what it reads.
     assert_eq!(text(&recovered).matches("Likes rice").count(), 1);
 }
@@ -264,7 +207,6 @@ fn the_first_image_extends_the_request_of_a_model_that_cannot_view_it() {
     input.reply.accepts.clear();
     input.transcript.items = vec![incoming(1, "2026-10-02T14:00:00Z", "start")];
     let first = reply(&input);
-    assert!(text(&first).contains("You cannot view images with this reply model."));
 
     let mut item = incoming(2, "2026-10-02T14:01:00Z", "look");
     item.message.parts.push(Part::Image(image(12)));

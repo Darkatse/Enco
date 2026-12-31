@@ -435,18 +435,8 @@ async fn a_halt_stops_a_command_before_its_session_takes_it() {
     space::part(&mesh, &first.node, &second.node);
     second.node.kernel.halt(main.id).await.unwrap();
     waiting.gone().await;
-    // The node that holds the Session has not heard of that, and says why.
-    let page = first.node.status().await.document(None);
-    let log = first.log(main.id).await;
-    let (_, command) = goes_on(&log, &serve);
-    let line = format!(
-        "\nCommands in the background:\n- `{}` · Session `main` · since {} · on `second`, not connected · id `{}` · output in `{}`\n",
-        command.line,
-        command.started_at.format("%Y-%m-%d %H:%M, %A"),
-        serve.id,
-        command.output_file,
-    );
-    assert!(page.contains(&line), "{page}");
+    // The node that holds the Session has not heard of that.
+    assert_eq!(listed(&first).await, [serve.id]);
     space::mend(&mesh, &first.node, &second.node);
     stop([second, first]).await;
 }

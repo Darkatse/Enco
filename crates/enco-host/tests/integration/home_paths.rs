@@ -70,7 +70,7 @@ async fn every_argument_that_takes_a_path_reads_the_home_from_its_variable() {
         ("message_send", json!({"file": "$ENCO_HOME/written.md"})),
         (
             "shell_exec",
-            json!({"command": "test \"$(pwd -P)\" = \"$(cd ~ && pwd -P)\"", "cwd": "~"}),
+            json!({"command": "test \"$(pwd -P)\" = \"$(cd ~ && pwd -P)\" && echo same", "cwd": "~"}),
         ),
         ("session_send", child),
     ];
@@ -100,7 +100,7 @@ async fn every_argument_that_takes_a_path_reads_the_home_from_its_variable() {
         .find(|session| session.parent.is_some())
         .unwrap();
     assert_eq!(child.working_dir.path(), root.path().join("plugins"));
-    assert!(results[7].1.starts_with("Exit code 0."), "{}", results[7].1);
+    assert!(results[7].1.contains("same"), "{}", results[7].1);
     // Nothing took the variable for the name of a directory.
     assert!(!root.path().join("workspace/$ENCO_HOME").exists());
     kernel.shutdown().await.unwrap();
@@ -132,8 +132,9 @@ async fn an_overlong_result_and_an_image_are_named_by_a_path_that_every_node_can
     };
     assert!(named(printed).len() > 60_000);
     assert_eq!(named(picture), png);
+    let data = root.path().join(".data").display().to_string();
     for content in [printed, picture] {
-        assert!(!content.contains(&format!("at {}", root.path().display())));
+        assert!(!content.contains(&data), "{content}");
     }
     kernel.shutdown().await.unwrap();
 }

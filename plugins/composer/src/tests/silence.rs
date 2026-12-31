@@ -101,3 +101,18 @@ fn only_noninteractive_inputs_offer_silence_when_the_tool_is_available() {
         }
     }
 }
+
+/// Work that was cut off is there to go on with, so nothing says that the turn may just end.
+#[test]
+fn work_that_was_cut_off_does_not_offer_silence() {
+    let mut input = input();
+    input.tools.push(tool("reply_skip"));
+    let mut item = incoming(1, "2026-10-02T14:05:00Z", "");
+    let event = event_of(&mut item);
+    event.source = EventSource::Enco;
+    event.body = EventBody::WorkCutOff(Some("mac".into()));
+    event.interactive = false;
+    item.message.parts.clear();
+    input.transcript.items = vec![item];
+    assert!(!note_on(&reply(&input), 1).contains("reply_skip"));
+}

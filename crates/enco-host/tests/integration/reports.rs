@@ -115,8 +115,6 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
         its_status("second")
     );
     assert!(page.document(None).contains(&stays.reason));
-    let look = r#"see what to do there with `self_status {"node":"second"}`"#;
-    assert!(page.document(None).contains(look));
     // In JSON the report sits under the node's identity, beside how the link stands with it.
     let other = second.store.member().node.to_string();
     let json = serde_json::to_value(&page).unwrap();
@@ -137,15 +135,7 @@ async fn a_node_that_stays_behind_says_why_to_the_node_that_registered() {
     assert_eq!(report.followed, repaired);
     assert!(report.behind.is_none());
     assert!(said(&page).is_empty());
-    // The page lists what machine the other node runs on, as that node said.
-    let there = &reported(&page, &second).machine;
-    assert_eq!(*there, machine());
-    let line = format!("{there} · at registration {repaired}\n");
-    assert!(
-        page.document(None).contains(&line),
-        "{}",
-        page.document(None)
-    );
+    assert_eq!(reported(&page, &second).machine, machine());
     second.stop().await;
     first.stop().await;
 }

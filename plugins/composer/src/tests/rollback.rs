@@ -26,10 +26,13 @@ fn factory(settings: Option<u64>, this_host: bool) -> PluginCode {
     })
 }
 
+/// Editing source and registering again does not change the host's own code, so what is told then
+/// differs from every rollback that the Agent can mend itself.
 #[test]
-fn only_a_failed_host_switch_points_past_editing_source() {
+fn only_a_failed_host_switch_is_told_apart() {
+    let registration = note(PluginCode::Registration(7), Some(factory(Some(7), false)));
     let switched = note(factory(Some(7), true), Some(factory(Some(7), false)));
-    assert!(switched.contains("Ask the owner"));
+    assert_ne!(switched, registration);
     // New settings that failed on this host's factory code are the Agent's to fix.
     for replacement in [
         Some(factory(Some(7), true)),
@@ -38,10 +41,8 @@ fn only_a_failed_host_switch_points_past_editing_source() {
         Some(PluginCode::Registration(7)),
         None,
     ] {
-        assert!(!note(factory(Some(8), true), replacement).contains("Ask the owner"));
+        assert_eq!(note(factory(Some(8), true), replacement), registration);
     }
     let other_host = note(factory(Some(7), false), Some(factory(Some(7), false)));
-    assert!(!other_host.contains("Ask the owner"));
-    let registration = note(PluginCode::Registration(7), Some(factory(Some(7), false)));
-    assert!(!registration.contains("Ask the owner"));
+    assert_eq!(other_host, registration);
 }

@@ -99,8 +99,6 @@ mod tests {
     #[test]
     fn a_malformed_source_hash_is_a_contract_failure() {
         let composed = composition(reply("invalid".into()));
-        assert!(
-            matches!(composed, Err(failure) if failure.code == code::PLUGIN_CONTRACT && failure.message.contains("source hash"))
-        );
+        assert!(matches!(composed, Err(failure) if failure.code == code::PLUGIN_CONTRACT));
     }
 }

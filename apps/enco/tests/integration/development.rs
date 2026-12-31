@@ -685,12 +685,10 @@ async fn check_build_rejection(daemon: &Daemon, document: &Value) {
         error.contains("broken") && error.contains("src/lib.rs:"),
         "{error}"
     );
-    let full = error
-        .lines()
-        .find_map(|line| line.strip_prefix("Full log: "))
-        .unwrap()
-        .trim_matches('`');
-    assert!(Path::new(full).starts_with(home.join(".data/target")));
+    // The whole log is where the error says.
+    let logs = home.join(".data/target");
+    let mut paths = error.split('`').map(Path::new);
+    let full = paths.find(|path| path.starts_with(&logs)).unwrap();
     assert!(std::fs::read_to_string(full).unwrap().contains("error"));
     let after = daemon
         .connect()

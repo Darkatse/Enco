@@ -1,5 +1,5 @@
 //! A witness beside a full node: it holds the control plane and nothing else, nothing is asked of
-//! it that only a full node can do, and whoever names it as a place to work is told why it is none.
+//! it that only a full node can do, and naming it as a place to work is refused.
 #![expect(clippy::unwrap_used, reason = "test helpers fail by panicking")]
 use crate::support::{
     space::{self, PATIENCE, apply, write_configuration},
@@ -96,28 +96,16 @@ async fn a_witness_holds_the_control_plane_and_nothing_else() {
     let refused = FullNodeStore::over(witness.space.clone(), home.path().join("workspace")).await;
     assert!(refused.is_err());
 
-    // It reports that it runs nothing, and each side lists the other for what it is.
+    // It reports that it runs nothing, and nothing needs attention there.
     let page = first.status().await;
     let node = witness.space.member().node;
     let Some(Asked::Reported(report)) = page.node.member.reports.get(&node) else {
         panic!("the witness gave a report: {:?}", page.node.member.reports);
     };
     assert_eq!(report.runs, None);
-    let line = format!(
-        "- `witness` · only votes · declares `127.0.0.1:21000` · connected · {}\n",
-        machine()
-    );
-    let document = page.document(None);
-    assert!(document.contains(&line), "{document}");
     let host = &page.node.member.host;
     let status = WitnessStatus::read(host, &witness.space).await.unwrap();
-    let document = status.document(Tz::UTC);
-    assert!(document.contains("Nothing needs attention."), "{document}");
-    assert!(
-        document.contains("- `witness` (this node) · only votes"),
-        "{document}"
-    );
-    assert!(document.contains("- `first` · declares"), "{document}");
+    assert!(status.attention().is_empty());
 
     // Removed, it leaves no secret for the owner to replace.
     let removed = first.membership.remove(&"witness".parse().unwrap()).await;
@@ -132,10 +120,13 @@ async fn nothing_is_to_work_on_a_witness() {
     let main = first.kernel.find_session("main").await.unwrap();
     let to = "witness".parse().unwrap();
     let refused = first.kernel.roam(&main, &to, EventId::new()).await;
-    assert_eq!(
-        refused.unwrap_err().to_string(),
-        "`witness` only votes, so no Session can go there; the nodes to choose from are `first`"
-    );
+    assert!(matches!(
+        refused,
+        Err(KernelError::NotFullNode {
+            why: NotFullNode::Witness,
+            ..
+        })
+    ));
 
     let mut document = configuration();
     document["endpoint"]["reply"]["nodes"] = serde_json::json!(["first", "witness", "nowhere"]);
@@ -145,8 +136,9 @@ async fn nothing_is_to_work_on_a_witness() {
     let registry = first.kernel.registry();
     let refused = first.development.apply(registry, owner, &never).await;
     let refused = refused.err().unwrap().to_string();
-    let reason = "nodes names witness (only votes), nowhere (unknown to this Space); the nodes to choose from are first";
-    assert!(refused.contains(reason), "{refused}");
+    for fact in ["endpoint.reply", "witness", "nowhere"] {
+        assert!(refused.contains(fact), "{refused}");
+    }
     document["endpoint"]["reply"]["nodes"] = serde_json::json!(["first"]);
     write_configuration(&first, &document);
     apply(&first).await;

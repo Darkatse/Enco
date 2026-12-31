@@ -146,6 +146,13 @@ impl Service {
         shown.collect()
     }
 
+    /// What the owner was shown but for what Enco said itself, which names a Session or a node.
+    pub fn answers(&self) -> Vec<String> {
+        let mut shown = self.shown();
+        shown.retain(|text| !text.contains('`'));
+        shown
+    }
+
     /// Which nodes spoke for the account, in turn.
     pub fn speakers(&self) -> Vec<&'static str> {
         let mut speakers: Vec<_> = self.0.borrow().requests.iter().map(|(by, _)| *by).collect();
@@ -193,6 +200,27 @@ impl Service {
                 .requests
                 .iter()
                 .any(|(_, shown)| shown.as_deref() == Some(text))
+        })
+        .await;
+    }
+
+    /// Wait until the owner was told of `what`, a Session's name or a command.
+    pub async fn until_told_of(&self, what: &str) {
+        self.until(|state| {
+            let mut shown = state
+                .requests
+                .iter()
+                .filter_map(|(_, shown)| shown.as_ref());
+            shown.any(|shown| shown.contains(&format!("`{what}`")))
+        })
+        .await;
+    }
+
+    /// Wait until `node` has shown the owner something.
+    pub async fn until_shows(&self, node: &'static str) {
+        self.until(|state| {
+            let mut requests = state.requests.iter();
+            requests.any(|(by, shown)| *by == node && shown.is_some())
         })
         .await;
     }

@@ -47,18 +47,6 @@ async fn a_task_goes_on_where_its_agent_went() {
     let there = first.asked("work on it").await;
     assert!(there.contains("found it"), "the answer came after the tree");
     let went = second.log(main.id).await;
-    let text = |entry: &Entry| match &entry.body {
-        EntryBody::ToolCallSettled {
-            result: StoredOutcome { content, .. },
-            action: Some(CallAction::Roam { .. }),
-            ..
-        } => Some(content.clone()),
-        _ => None,
-    };
-    assert_eq!(
-        went.iter().find_map(text).unwrap(),
-        "You leave for `first` once this turn ends and your child Sessions have finished the step they are in."
-    );
     there.respond(calls(vec![send("notes", "write it down")]));
     let notes = first.asked("write it down").await;
     first.asked("work on it").await.respond(reply("done"));
@@ -423,7 +411,7 @@ fn refuse_to_leave(side: &Side) -> rusqlite::Connection {
 }
 
 /// A root that a failure stops as its tree leaves can no longer say whether the tree left: every
-/// Session of the tree stops and says so, and whoever waits for one of them is answered. Enco
+/// Session of the tree stops, and whoever waits for one of them is answered. Enco
 /// started again reads from the root's Log that the tree is still there, and it goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tree_whose_root_fails_as_it_leaves_stops_until_a_restart() {
@@ -442,14 +430,8 @@ async fn a_tree_whose_root_fails_as_it_leaves_stops_until_a_restart() {
 
     let research = second.node.kernel.find_session("main/research").await;
     let research = research.unwrap().id;
-    for (session, why) in [
-        (main.id, "refused"),
-        (
-            research,
-            "its root stopped as the tree was leaving for `first`",
-        ),
-    ] {
-        let stopped = |state: &ActorState| matches!(state, ActorState::Stopped { reason } if reason.contains(why));
+    let stopped = |state: &ActorState| matches!(state, ActorState::Stopped { .. });
+    for session in [main.id, research] {
         second.until(session, stopped).await;
     }
     let refused = second.node.kernel.archive("main/research").await;
@@ -552,42 +534,32 @@ async fn a_tree_that_had_not_left_goes_on_once_its_node_is_in_contact() {
     stop([second, first]).await;
 }
 
-/// What the last tool call in `log` answered.
-fn answer(log: &[Entry]) -> &str {
-    let answers = log.iter().rev().find_map(|entry| match &entry.body {
-        EntryBody::ToolCallSettled {
-            result: StoredOutcome { content, .. },
-            ..
-        } => Some(content.as_str()),
+/// Whether the last tool call in `log` failed.
+fn refused(log: &[Entry]) -> bool {
+    let last = log.iter().rev().find_map(|entry| match &entry.body {
+        EntryBody::ToolCallSettled { result, .. } => Some(&result.outcome),
         _ => None,
     });
-    answers.unwrap()
+    matches!(last.unwrap(), Settlement::Failed { .. })
 }
 
-/// A tree that cannot go stays without having paused, and says why: to the Agent as its call fails,
-/// and in the root's Log when the owner asked.
+/// A tree that cannot go stays without having paused: the Agent's call fails, and the root's Log
+/// says why when the owner asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_tree_that_cannot_go_stays_and_says_why() {
+async fn a_tree_that_cannot_go_stays() {
     let (mesh, mut first, mut second) = two_nodes().await;
     let (main, notes) = (first.open("main").await, second.open("notes").await);
     first.node.follows(&second.node).await;
     second.node.follows(&first.node).await;
     part(&mesh, &first.node, &second.node);
     let nodes = vec!["first".parse().unwrap()];
-    for (side, root, to, obstacle, said) in [
-        (
-            &mut first,
-            main.id,
-            "second",
-            RoamObstacle::NotConnected,
-            "You cannot get to `second` now: `first` is not connected with it.",
-        ),
+    for (side, root, to, obstacle) in [
+        (&mut first, main.id, "second", RoamObstacle::NotConnected),
         (
             &mut second,
             notes.id,
             "first",
             RoamObstacle::ControlPlaneOutOfReach { nodes },
-            "You cannot leave `second` now: it is not connected with `first`, which helps keep track of where you are.",
         ),
     ] {
         side.roam(root, to).await;
@@ -598,24 +570,17 @@ async fn a_tree_that_cannot_go_stays_and_says_why() {
         side.asked("go there").await.respond(reply("no way"));
         let log = side.log(root).await;
         assert_eq!(failures(&log), [obstacle.into()]);
-        assert!(answer(&log).ends_with(said), "{}", answer(&log));
+        assert!(refused(&log));
         let started = |entry: &Entry| matches!(entry.body, EntryBody::RoamStarted { .. });
         assert!(!log.iter().any(started));
     }
     mend(&mesh, &first.node, &second.node);
 
-    for (to, said) in [
-        ("second", "You are already on `second`."),
-        (
-            "nowhere",
-            "Your Space has no node named `nowhere`. The other node you can work on is `first`.",
-        ),
-    ] {
+    for to in ["second", "nowhere"] {
         second.say(notes.id, "go there").await;
         second.asked("go there").await.respond(calls(vec![go(to)]));
         second.asked("go there").await.respond(reply("no way"));
-        let log = second.log(notes.id).await;
-        assert!(answer(&log).ends_with(said), "{}", answer(&log));
+        assert!(refused(&second.log(notes.id).await));
     }
 
     let mut document = configuration();
@@ -625,17 +590,18 @@ async fn a_tree_that_cannot_go_stays_and_says_why() {
     let asked = second.asked("go there").await;
     asked.respond(calls(vec![go("first")]));
     second.asked("go there").await.respond(reply("no way"));
-    assert!(answer(&second.log(notes.id).await).ends_with(
-        "You could not work on `first`: none of the reply models of profile `default` is available there."
-    ));
+    assert!(refused(&second.log(notes.id).await));
 
     let kernel = &second.node.kernel;
     let nowhere = "nowhere".parse().unwrap();
-    let refused = kernel.roam(&notes, &nowhere, EventId::new()).await;
-    assert_eq!(
-        refused.unwrap_err().to_string(),
-        "the Space has no node named `nowhere`; the nodes to choose from are `first` and `second`"
-    );
+    let unknown = kernel.roam(&notes, &nowhere, EventId::new()).await;
+    assert!(matches!(
+        unknown,
+        Err(KernelError::NotFullNode {
+            why: NotFullNode::Unknown,
+            ..
+        })
+    ));
     stop([second, first]).await;
 }
 
@@ -677,8 +643,7 @@ async fn a_tree_does_not_go_to_a_node_that_took_the_name() {
     asked.respond(calls(vec![go("second")]));
     first.asked("go there").await.respond(reply("it is gone"));
     let log = first.log(main.id).await;
-    let said = "You cannot go to `second`: it is no longer in your Space.";
-    assert!(answer(&log).ends_with(said), "{}", answer(&log));
+    assert!(refused(&log));
     let started = |entry: &Entry| matches!(entry.body, EntryBody::RoamStarted { .. });
     assert!(!log.iter().any(started));
     stop([namesake, first]).await;

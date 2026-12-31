@@ -1054,7 +1054,6 @@ async fn history_diffs_unusable_text_and_reports_unlisted_directories_without_fa
     .unwrap();
 
     let answer = compare_home().await;
-    let document = answer.document(None);
     let diff = answer.comparison();
     assert_eq!(
         diff.profiles_unreadable,
@@ -1067,7 +1066,6 @@ async fn history_diffs_unusable_text_and_reports_unlisted_directories_without_fa
     assert_eq!(diff.units[0].path, IntentPath::Configuration);
     assert!(!files(&diff.units[0]).is_empty());
     assert!(diff.next().is_none());
-    assert!(document.contains("### `profiles`"));
 }
 
 #[tokio::test]

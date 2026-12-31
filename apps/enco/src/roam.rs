@@ -289,11 +289,10 @@ mod tests {
             went(from, to, cause)
         };
         let archived = EventId::halt_at(EventId::archive_halt(main.id), main.id, main.id);
-        for (log, said) in [
-            (
-                vec![asked(&mac), changed(&vps, &mac)],
-                Ok("`main` is on `mac` now."),
-            ),
+        // Whether the request came to what the owner asked for, and the node or Session that the
+        // answer is about.
+        for (log, arrived, about) in [
+            (vec![asked(&mac), changed(&vps, &mac)], true, "`mac`"),
             // Another node took it over, before the root took the request and after.
             (
                 vec![
@@ -301,31 +300,19 @@ mod tests {
                     asked(&mac),
                     taken_over(&homelab, &vps),
                 ],
-                Err("`main` did not get to `mac`: it was taken over on `vps`."),
+                false,
+                "`vps`",
             ),
             // An earlier request brought it there first.
-            (
-                vec![changed(&vps, &mac), asked(&mac)],
-                Ok("`main` is already on `mac`."),
-            ),
+            (vec![changed(&vps, &mac), asked(&mac)], true, "`mac`"),
             (
                 vec![failed.clone(), halt(EventId::new()), asked(&mac), failed],
-                Err(
-                    "`main` did not get to `mac`: it was not connected with `vps`. `main` is still on `vps`.",
-                ),
+                false,
+                "`vps`",
             ),
-            (
-                vec![asked(&mac), halt(EventId::new())],
-                Err("`main` is still on `vps`: a halt came before it left."),
-            ),
-            (
-                vec![asked(&mac), later],
-                Err("`main` does not go to `mac`: a later request sends it to `homelab`."),
-            ),
-            (
-                vec![halt(archived)],
-                Err("`main` was archived before it left."),
-            ),
+            (vec![asked(&mac), halt(EventId::new())], false, "`vps`"),
+            (vec![asked(&mac), later], false, "`homelab`"),
+            (vec![halt(archived)], false, "`main`"),
         ] {
             let asked = Asked {
                 session: main.name.clone(),
@@ -333,9 +320,14 @@ mod tests {
                 to: mac.clone(),
             };
             let mut request = Request::new(event, asked);
-            let mut outcomes = log.iter().map(|entry| request.step(entry));
-            let outcome = outcomes.by_ref().last().unwrap();
-            assert_eq!(outcome, Some(said.map(Into::into).map_err(Into::into)));
+            let outcomes: Vec<_> = log.iter().map(|entry| request.step(entry)).collect();
+            let (Some(settled), before) = outcomes.split_last().unwrap() else {
+                panic!("{log:?} settles nothing");
+            };
+            assert!(before.iter().all(Option::is_none), "{before:?}");
+            assert_eq!(settled.is_ok(), arrived, "{settled:?}");
+            let (Ok(told) | Err(told)) = settled;
+            assert!(told.contains(about), "{told}");
         }
     }
 }

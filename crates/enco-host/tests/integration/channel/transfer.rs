@@ -217,7 +217,7 @@ impl Scene {
         let [first, third] = [&self.first, &self.third].map(|host| &host.side.node);
         mend(&self.mesh, first, third);
         self.service.select("main");
-        self.service.until_shown("Switched to `main`.").await;
+        self.service.until_told_of("main").await;
         self.exchange("welcome back", "four").await;
         self.others_know().await;
         self.service.shown()
@@ -325,7 +325,7 @@ async fn an_account_goes_on_while_its_node_is_away_and_comes_back() {
     let other = scene.first.side.open("other").await;
     scene.second.side.node.follows(&scene.first.side.node).await;
     scene.service.select("other");
-    scene.service.until_shown("Switched to `other`.").await;
+    scene.service.until_told_of("other").await;
     assert_eq!(scene.service.speakers(), ["second"]);
 
     scene.others_know().await;
@@ -347,8 +347,10 @@ async fn an_account_goes_on_while_its_node_is_away_and_comes_back() {
     scene.service.until_speaks("second").await;
     scene.exchange("welcome back", "four").await;
     assert_eq!(scene.service.speakers(), ["second", "third", "second"]);
-    let answers = ["one", "Switched to `other`.", "two", "three", "four"];
-    assert_eq!(scene.service.shown(), answers);
+    let answers = scene.service.answers();
+    assert_eq!(answers, ["one", "two", "three", "four"]);
+    // The owner's choice of `other` was not answered twice either.
+    assert_eq!(scene.service.shown().len(), answers.len() + 1);
     scene.stop().await;
 }
 
@@ -359,7 +361,7 @@ async fn work_that_goes_on_elsewhere_still_owes_its_answer() {
     let mut scene = Scene::new(&listing(&["second", "third"])).await;
     scene.second.side.open("work").await;
     scene.service.select("work");
-    scene.service.until_shown("Switched to `work`.").await;
+    scene.service.until_told_of("work").await;
     scene.service.write("write the report");
     let _writing = scene.second.side.asked("write the report").await;
     scene.others_know().await;
@@ -374,8 +376,8 @@ async fn work_that_goes_on_elsewhere_still_owes_its_answer() {
     let refused = there.asked("nothing to say").await;
     refused.respond(reply("Here it is."));
     scene.service.until_shown("Here it is.").await;
-    let shown = ["Switched to `work`.", "Here it is."];
-    assert_eq!(scene.service.shown(), shown);
+    // Nothing was said since the owner chose the Session.
+    assert_eq!(scene.service.shown()[1..], ["Here it is."]);
     scene.stop().await;
 }
 
@@ -390,10 +392,8 @@ async fn a_group_stays_open_as_its_account_changes_nodes() {
     });
     document["channel"]["service"]["group_profile"] = json!("group");
     let mut scene = Scene::new(&document).await;
-    let opened = "Everyone in this group can now ask the Agent.";
     scene.service.open_to_everyone("group");
-    scene.service.until_shown(opened).await;
-    let mut shown = vec![opened.to_owned()];
+    let mut answers = Vec::new();
     for (round, nodes) in [
         ["second", "third"],
         ["third", "second"],
@@ -414,9 +414,10 @@ async fn a_group_stays_open_as_its_account_changes_nodes() {
         asked.respond(reply(&answer));
         scene.service.until_shown(&answer).await;
         assert_eq!(scene.service.speakers().last(), Some(&nodes[0]));
-        shown.push(answer);
+        answers.push(answer);
     }
-    assert_eq!(scene.service.shown(), shown);
+    // The receipt came first.
+    assert_eq!(scene.service.shown()[1..], answers);
     scene.until_alike().await;
     // `main` and the group's.
     assert_eq!(space::known(&scene.first.side.node).await.len(), 2);
@@ -548,10 +549,7 @@ async fn a_node_with_a_part_of_what_was_accepted_passes_over_nothing() {
     }
     scene.service.until_shown("noted").await;
     assert_eq!(scene.service.speakers(), ["second", "third"]);
-    let mut shown = scene.service.shown();
-    // The second told the owner where the messages waited.
-    shown.retain(|text| !text.contains("is not connected now"));
-    assert_eq!(shown[..3], ["one", "two", "noted"]);
+    assert_eq!(scene.service.answers()[..3], ["one", "two", "noted"]);
     let failures = scene.third.failures().await;
     assert!(matches!(failures[..], [Settlement::Unknown { .. }]));
     // What the second hands over once it is back is known by then.
@@ -591,11 +589,9 @@ async fn what_was_asked_in_a_part_is_answered() {
     let waited = scene.first.side.asked("and by train").await;
     waited.respond(reply("four"));
     scene.service.until_shown("four").await;
-    let mut shown = scene.service.shown();
-    // The second told the owner where the messages waited.
-    shown.retain(|text| !text.contains("is not connected now") && !text.starts_with("Switched"));
     let [three, four] = ["three", "four"].map(|answer| ["[other]", "", answer]);
-    assert_eq!(shown, [&["one", "two"][..], &three, &four].concat());
+    let answers = [&["one", "two"][..], &three, &four].concat();
+    assert_eq!(scene.service.answers(), answers);
     assert!(scene.third.failures().await.is_empty());
     scene.stop().await;
 }
@@ -627,8 +623,9 @@ async fn an_answer_that_came_meanwhile_is_shown() {
         let session = scene.first.side.open(session).await;
         assert_eq!(scene.first.heard(session.id).await, heard);
     }
-    let shown = ["one", "Switched to `other`.", "[other]", "", "two", "three"];
-    assert_eq!(scene.service.shown(), shown);
+    let answers = scene.service.answers();
+    assert_eq!(answers, ["one", "[other]", "", "two", "three"]);
+    assert_eq!(scene.service.shown().len(), answers.len() + 1);
     assert_eq!(scene.service.speakers(), ["second", "third"]);
     scene.stop().await;
 }
@@ -709,8 +706,7 @@ async fn a_takeover_that_another_node_reads_again_is_not_done_again() {
     allow(&refused);
     assert!(scene.service.keeps_anything());
 
-    let not_again = "`work` is on `second` now: that came first";
-    scene.service.until_shown(not_again).await;
+    scene.service.until_shows("first").await;
     assert!(first.has(1).await);
     assert_eq!(scene.service.speakers(), ["second", "first"]);
     assert_eq!(holder().await.as_deref(), Some("second"));
@@ -742,10 +738,7 @@ async fn what_a_node_reads_while_it_is_out_of_contact_stays_with_the_service() {
     scene.second_is_back();
     tokio::time::sleep(Duration::from_mins(1)).await;
     assert!(!scene.first.side.is_asked());
-    let mut shown = scene.service.shown();
-    // The second told the owner where the message waited.
-    shown.retain(|text| !text.contains("is not connected now"));
-    assert_eq!(shown, ["one", "two"]);
+    assert_eq!(scene.service.answers(), ["one", "two"]);
     scene.stop().await;
 }
 
@@ -1102,11 +1095,10 @@ async fn work_on_another_node_is_stopped_from_here_and_shown_while_it_is_in_sigh
     let work = scene.second.side.open("work").await;
     scene.third.side.node.follows(&scene.second.side.node).await;
     scene.service.select("work");
-    scene.service.until_shown("Switched to `work`.").await;
+    scene.service.until_told_of("work").await;
     scene.service.write("look into it");
     let _looking = scene.second.side.asked("look into it").await;
     scene.service.cancel();
-    scene.service.until_shown("Cancellation requested.").await;
     let ended = |body: &EntryBody| matches!(body, EntryBody::RunEnded { end, .. } if *end == RunEnd::Cancelled);
     scene.second.side.until_logged(work.id, ended).await;
 
@@ -1119,8 +1111,7 @@ async fn work_on_another_node_is_stopped_from_here_and_shown_while_it_is_in_sigh
     tokio::time::sleep(GONE).await;
     let signs = scene.service.signs();
     scene.service.cancel();
-    let goes_on = "`work` is on `second`, which is out of contact, so what it does there may go on. To have it go on here now, send `/takeover work`.";
-    scene.service.until_shown(goes_on).await;
+    scene.service.until_told_of("/takeover work").await;
     tokio::time::sleep(Duration::from_mins(1)).await;
     assert_eq!(scene.service.signs(), signs);
 

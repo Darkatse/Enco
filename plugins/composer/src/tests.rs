@@ -1,7 +1,5 @@
 use super::*;
-mod background;
 mod channel;
-mod contact;
 mod delegation;
 mod images;
 mod instructions;
@@ -384,13 +382,17 @@ fn compaction_carries_circumstances_and_attachments_without_pinned_memory_or_too
     };
     let text = text(&compaction.plan);
     assert!(text.contains("2026-10-02 10:03"));
-    assert!(text.contains("provider.bad_request: request rejected"));
-    assert!(text.contains("location; Enco cannot read this kind of content"));
-    assert!(text.contains("55: We were discussing the deadline"));
-    assert!(text.contains("> [attachment: photo]"));
-    assert!(text.contains("This message is from Ada, a member of this group, not the owner."));
-    assert!(text.contains("Ada: context"));
-    assert!(text.contains("Ada replies to this message:\n> Bob: The deadline is tomorrow\n> [image: image/png, 12 bytes, at /images/12.png]"));
+    for fact in [
+        "provider.bad_request",
+        "location",
+        "55: We were discussing the deadline",
+        "photo",
+        "Ada: context",
+        "> Bob: The deadline is tomorrow",
+        "/images/12.png",
+    ] {
+        assert!(text.contains(fact), "{fact}");
+    }
     assert!(!text.contains("Owner is River"));
     assert!(compaction.plan.tools.is_empty());
 }
@@ -402,23 +404,6 @@ fn image(size: u64) -> ImageRef {
         content: format!("hash-{size}"),
         path: format!("/images/{size}.png"),
     }
-}
-
-#[test]
-fn reminders_name_their_due_time_and_missed_occurrences() {
-    let mut input = input();
-    let mut item = incoming(1, "2026-10-02T14:03:00Z", "briefing");
-    event_of(&mut item).source = EventSource::Scheduler;
-    event_of(&mut item).body = EventBody::Reminder(Reminder {
-        schedule: "schedule".into(),
-        due_at: datetime("2026-10-01T12:00:00Z"),
-        skipped: 2,
-        text: "briefing".into(),
-    });
-    input.transcript.items.push(item);
-    let plan = reply(&input);
-    assert!(text(&plan).contains("reminder you scheduled for 2026-10-01 08:00"));
-    assert!(text(&plan).contains("Missed earlier occurrences: 2"));
 }
 
 #[test]

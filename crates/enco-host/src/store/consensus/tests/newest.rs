@@ -7,8 +7,8 @@ use crate::{
 use enco_space::{MemberRecord, MemberState};
 use std::collections::BTreeMap;
 
-/// The list of the nodes, who votes and whether a command can be decided are told by the same
-/// records as the link goes by, so no two of them contradict each other.
+/// The nodes, who votes and whether a command can be decided are told by the same records as the
+/// link goes by, so no two of them contradict each other.
 #[tokio::test]
 async fn how_a_node_stands_with_the_others_is_told_by_the_newest_records_it_has_seen() {
     let dir = tempfile::tempdir().unwrap();
@@ -60,6 +60,7 @@ async fn how_a_node_stands_with_the_others_is_told_by_the_newest_records_it_has_
         addresses: Addresses::default(),
         ..vps
     };
+    let votes = vps.node;
     let quorums = Quorums::of(&[[ReplicaId::of(vps.node)].into()]);
     let mut records =
         [(own, MemberState::Following), (vps, MemberState::Voting)].map(|(member, state)| {
@@ -74,18 +75,9 @@ async fn how_a_node_stands_with_the_others_is_told_by_the_newest_records_it_has_
     store.published.offer_nodes(Arc::new(nodes));
 
     let view = SpaceView::read(&store).await.unwrap();
-    let document = view.document(Tz::UTC);
-    let mut lines: Vec<_> = document.lines().collect();
-    lines.sort_unstable();
-    assert_eq!(
-        lines,
-        [
-            "",
-            "- `mac` (this node) · declares no address",
-            "- `vps` · declares no address · not connected; neither node declares an address, and the Space runs no relay this node can use",
-            "`vps` votes.",
-        ]
-    );
+    let listed = view.members.iter().find(|member| member.node == votes);
+    assert_eq!(listed.unwrap().addresses, Addresses::default());
+    assert_eq!(view.voters, [votes].into());
     let refused = store.decide(
         CommandBody::Found {
             founder: founder(NodeId::new()),

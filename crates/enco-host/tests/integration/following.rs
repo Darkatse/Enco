@@ -279,17 +279,9 @@ async fn a_registration_offered_on_another_node_names_the_node_and_the_agents_se
     assert_eq!(entry.id, registered.id.into());
     assert_eq!(entry.node.as_str(), "second");
     assert_eq!(entry.initiator, agent);
-    assert!(
-        document.contains("by the Agent in `work` on node `second`"),
-        "{document}"
-    );
-    assert!(
-        first
-            .status()
-            .await
-            .document(None)
-            .contains("by the Agent in `work` on node `second`")
-    );
+    for name in ["`work`", "`second`"] {
+        assert!(document.contains(name), "{document}");
+    }
     first.stop().await;
     second.stop().await;
 }

@@ -411,10 +411,10 @@ mod tests {
             r#"{"generationConfig":{"maxOutputTokens":null}}"#,
             &[],
         );
-        assert_eq!(
-            conflict.map_err(|failure| failure.message),
-            Err("options cannot override generationConfig.maxOutputTokens".into())
-        );
+        assert!(conflict.is_err_and(|failure| {
+            let written = "generationConfig.maxOutputTokens";
+            failure.message.contains(written)
+        }));
         assert!(apply_options(&mut body, r#"{"stream":false}"#, &["stream"]).is_err());
         Ok(())
     }

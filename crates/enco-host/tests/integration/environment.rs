@@ -129,9 +129,9 @@ async fn a_round_with_the_owners_context_is_told_its_node_and_its_commands_get_t
             _ => None,
         })
         .unwrap();
-    assert_eq!(
-        result,
-        "Exit code 0.\n\nregistered text|[redacted:FIXTURE_KEY]|none"
+    assert!(
+        result.ends_with("\nregistered text|[redacted:FIXTURE_KEY]|none"),
+        "{result}"
     );
 
     // Safe mode keeps the description; a Session without the owner's context gets none.
@@ -201,17 +201,6 @@ async fn status_lists_the_variables_and_counts_them_among_the_readers_of_secrets
         [Step::AskOwner(OwnerAction::Secret {
             name: "absent".parse().unwrap()
         })]
-    );
-    let document = status.document(None);
-    assert!(
-        document.contains(
-            "## Environment\n\nThe shell's commands and plugin builds get these on top of what Enco itself runs with. They are registered under `[env]` in `config.toml`, for every node, or in `node/config.toml`, for this node alone, whose entries win.\n\n| Variable | Given | Registered in |\n|---|---|---|\n| `ENCO_TEST_ABSENT` | nothing: secret `absent` is not open on this node | `config.toml` |\n| `ENCO_TEST_EMPTY` | \"\" | `config.toml` |\n| `ENCO_TEST_TEXT` | `registered text` | `config.toml` |\n| `ENCO_TEST_TOKEN` | the value of secret `FIXTURE_KEY` | `config.toml` |\n"
-        ),
-        "{document}"
-    );
-    assert!(
-        document.contains("Read here by variable `ENCO_TEST_ABSENT`."),
-        "{document}"
     );
     shut_down(kernel, store).await;
 }

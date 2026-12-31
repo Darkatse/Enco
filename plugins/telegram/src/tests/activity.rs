@@ -32,18 +32,11 @@ fn a_view_is_a_silent_card_with_cancel_and_presence_is_typing_in_every_chat() ->
         assert_eq!(payload["message_thread_id"], 7);
         assert_eq!(payload["disable_notification"], true);
         // Blocks hold text as it is: the argument's Markdown characters show as written.
-        let cancel = json!({"text": "Cancel", "callback_data": "cancel"});
-        assert_eq!(
-            payload["rich_message"]["blocks"],
-            json!([
-                {"type": "paragraph", "text": [
-                    {"type": "bold", "text": "Working 0:03"},
-                    "\n▸ ", {"type": "bold", "text": "read_file on mac"},
-                    " ", {"type": "code", "text": "[a]*.rs"},
-                ]},
-                {"type": "buttons", "align": "left", "buttons": [cancel]},
-            ])
-        );
+        let blocks = &payload["rich_message"]["blocks"];
+        let argument = json!({"type": "code", "text": "[a]*.rs"});
+        let shown = blocks[0]["text"].as_array().ok_or("text")?;
+        assert!(shown.contains(&argument), "{blocks}");
+        assert_eq!(blocks[1]["buttons"][0]["callback_data"], "cancel");
         let typing = Plugin::presence(id).ok_or("typing")?;
         assert_eq!(typing.url, "/bot/sendChatAction");
         assert_eq!(
@@ -75,10 +68,11 @@ fn a_card_sets_running_tools_in_bold_and_links_only_whole_addresses() -> Result<
     };
     let card = Plugin::activity("42".into(), None, ActivityUpdate::View(view)).ok_or("card")?;
     let payload = body(&card)?;
+    let shown = payload["rich_message"]["blocks"][0]["text"].as_array();
+    // The time worked stands before the tools.
     assert_eq!(
-        payload["rich_message"]["blocks"][0]["text"],
+        json!(shown.ok_or("text")?[1..]),
         json!([
-            {"type": "bold", "text": "Working 0:03"},
             "\n✓ ", "fs_read", " ", {"type": "code", "text": "notes.md"},
             "\n✗ ", "web_fetch", " ", "https://example.com/a",
             "\n? ", "web_fetch", " ", {"type": "code", "text": "https://example.com/lo…"},
@@ -106,8 +100,10 @@ fn epilogues_remove_cancel_controls_and_only_new_cards_notify_silently() -> Resu
     assert_eq!(edit.url, "/bot/editMessageText");
     let payload = body(&edit)?;
     assert_eq!(payload["message_id"], "8");
-    let line = json!([{"type": "paragraph", "text": "✓ 7m, 6 rounds · Papers found"}]);
-    assert_eq!(payload["rich_message"]["blocks"], line);
+    let shown = payload["rich_message"]["blocks"].clone();
+    assert_eq!(shown.as_array().ok_or("blocks")?.len(), 1);
+    assert_eq!(shown[0]["type"], "paragraph");
+    assert!(shown.to_string().contains("Papers found"));
     assert!(payload.get("disable_notification").is_none());
     let create = Plugin::activity("42:7".into(), None, ActivityUpdate::Epilogue(epilogue))
         .ok_or("create")?;
@@ -115,7 +111,7 @@ fn epilogues_remove_cancel_controls_and_only_new_cards_notify_silently() -> Resu
     let payload = body(&create)?;
     assert_eq!(payload["message_thread_id"], 7);
     assert_eq!(payload["disable_notification"], true);
-    assert_eq!(payload["rich_message"]["blocks"], line);
+    assert_eq!(payload["rich_message"]["blocks"], shown);
     assert!(Plugin::activity("42:7".into(), None, ActivityUpdate::Remove).is_none());
     Ok(())
 }

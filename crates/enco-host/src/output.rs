@@ -319,8 +319,11 @@ mod tests {
         };
         assert_eq!(shown(&["ab", "cde", "密"]), "abcde密");
         assert_eq!(shown(&["abcde密"]), "abcde密");
-        let long = "ab\n[truncated: 5 bytes are left out here]\n钥f";
-        assert_eq!(shown(&["ab", "密", "cd", "钥f"]), long);
-        assert_eq!(shown(&["ab密cd钥f"]), long);
+        // Then a line between the two says how many bytes are left out.
+        for parts in [&["ab", "密", "cd", "钥f"][..], &["ab密cd钥f"]] {
+            let long = shown(parts);
+            let lines: Vec<_> = long.lines().collect();
+            assert!(matches!(lines[..], ["ab", left_out, "钥f"] if left_out.contains('5')));
+        }
     }
 }

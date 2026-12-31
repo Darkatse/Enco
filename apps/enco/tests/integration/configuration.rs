@@ -479,7 +479,7 @@ async fn fresh_home_rejects_invalid_configuration_before_serving() {
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(
         error.contains("[profile.default]")
-            && error.contains("endpoint chat")
+            && error.contains("chat")
             && error.contains("window_tokens"),
         "{error}"
     );

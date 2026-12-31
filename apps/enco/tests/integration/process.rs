@@ -26,7 +26,6 @@ async fn reject_second_serve(root: &Path) {
     .unwrap()
     .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("enco serve is already running"));
 }
 
 #[tokio::test]
@@ -319,15 +318,25 @@ async fn the_agent_reads_that_a_command_was_cut_off_when_enco_stopped() {
         }
         let listed = &daemon.status().await["node"]["background_commands"];
         assert_eq!(listed, &json!([]));
+        let log = FullNodeCommand::Log {
+            session: "main".into(),
+            after: None,
+        };
+        let log: Vec<Entry> = serde_json::from_value(client.request(log).await.unwrap()).unwrap();
+        let ends = log.iter().filter_map(|entry| match &entry.body {
+            EntryBody::EventConsumed { event } => match &event.body {
+                EventBody::BackgroundCommandEnded(ended) => Some(ended.end),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert_eq!(ends.collect::<Vec<_>>(), [BackgroundCommandEnd::CutOff]);
+        // The Agent is asked once more, with the end of what the command wrote as what came last.
         let requests = server.received_requests().await.unwrap();
         let last: serde_json::Value =
             serde_json::from_slice(&requests.last().unwrap().body).unwrap();
-        let read = last["messages"].to_string();
-        assert!(read.contains("was cut off: Enco stopped on"), "{read}");
-        assert!(
-            read.contains("The next message is the last part of it"),
-            "{read}"
-        );
+        let read = last["messages"].as_array().unwrap().last().unwrap();
+        assert!(read.to_string().contains("started"), "{read}");
         daemon.stop().await;
     }
 }

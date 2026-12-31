@@ -56,8 +56,8 @@ async fn channel_declarations_require_a_public_group_profile_and_a_mapper() {
     )
     .await;
     assert!(matches!(result, Err(RegistryError::Rejected(causes))
-        if matches!(causes.as_slice(), [Cause::Use { target: ConfigEntry::Channel { name }, failure, .. }]
-            if name == "chat" && failure.message.contains("requires channel"))));
+        if matches!(causes.as_slice(), [Cause::Use { target: ConfigEntry::Channel { name }, .. }]
+            if name == "chat")));
     kernel.shutdown().await.unwrap();
 }
 

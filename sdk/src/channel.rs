@@ -429,15 +429,12 @@ mod activity_tests {
             .map(|end| epilogue(end, false, "").text())
             .collect();
         assert_eq!(lines.len(), 7);
-        let sent = epilogue(RunEnd::Completed, false, "找到三篇相关论文").text();
-        assert!(sent.ends_with("找到三篇相关论文") && !sent.contains("not sent"));
-        let unsent = epilogue(RunEnd::Completed, true, "暂时没有新消息").text();
-        assert!(unsent.contains("not sent") && unsent.ends_with("暂时没有新消息"));
-        assert!(
-            epilogue(RunEnd::Completed, true, "")
-                .text()
-                .contains("not sent")
-        );
+        for excerpt in ["找到三篇相关论文", ""] {
+            let [sent, unsent] =
+                [false, true].map(|unsent| epilogue(RunEnd::Completed, unsent, excerpt).text());
+            assert_ne!(sent, unsent);
+            assert!(sent.ends_with(excerpt) && unsent.ends_with(excerpt));
+        }
     }
 
     #[test]

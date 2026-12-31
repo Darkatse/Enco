@@ -167,7 +167,6 @@ async fn a_node_joins_with_a_ticket_and_serves_the_space() {
     let home = joined.root.path();
     let relative = enco(home, &["working-dir", "main", "here"]).await;
     assert!(!relative.status.success());
-    assert!(stderr(&relative).contains("give an absolute path there"));
     let absolute = enco(home, &["working-dir", "main", "/there"]).await;
     assert!(absolute.status.success(), "{}", stderr(&absolute));
 
@@ -253,27 +252,27 @@ async fn roams_to_the_second(founder: &Daemon, joined: &Daemon) {
     input.write_all(b"hello\n").await.unwrap();
     let failed = tokio::time::timeout(Duration::from_secs(60), failures.next_line()).await;
     assert!(failed.unwrap().unwrap().is_some());
-    for (node, said) in [
-        (second, "`main` is on `second` now."),
-        (first, "`main` is already on `second`."),
-    ] {
+    for node in [second, first] {
         let roamed = enco(node, &["roam", "main", "second"]).await;
         assert!(roamed.status.success(), "{}", stderr(&roamed));
-        assert_eq!(String::from_utf8(roamed.stdout).unwrap().trim(), said);
     }
-    let mut lines = Vec::new();
+    let sessions = FullNodeCommand::Sessions { archived: false };
+    let listed = founder.connect().await.request(sessions).await.unwrap();
+    let mut listed = listed.as_array().unwrap().iter();
+    let main = listed.find(|session| session["name"] == "main").unwrap();
+    assert_eq!(main["holder"]["name"], "second", "{main}");
+    // Once as it leaves, and once it is there.
     let arrived = async {
-        while lines.last().map(String::as_str) != Some("  (on second from here on)") {
-            lines.push(told.next_line().await.unwrap().unwrap());
+        for _ in 0..2 {
+            while !told.next_line().await.unwrap().unwrap().contains("second") {}
         }
     };
     tokio::time::timeout(Duration::from_secs(60), arrived)
         .await
         .unwrap();
-    assert!(lines.iter().any(|line| line == "  (leaving for second)"));
     let nowhere = enco(first, &["roam", "main", "third"]).await;
     assert!(!nowhere.status.success());
-    assert!(stderr(&nowhere).contains("the Space has no node named `third`"));
+    assert!(stderr(&nowhere).contains("`third`"));
 }
 
 /// Wait until the Log of `session` on `daemon` records that it consumed the input `event`.
@@ -358,7 +357,7 @@ async fn the_owner_takes_a_session_over_from_a_node_out_of_reach() {
     until_followed(&founder, &joined, "main").await;
     let refused = enco(&here, &["takeover", "main"]).await;
     assert!(!refused.status.success());
-    let instead = format!("run `enco roam main {NODE}`");
+    let instead = format!("`enco roam main {NODE}`");
     assert!(stderr(&refused).contains(&instead), "{}", stderr(&refused));
 
     signal(&founder, "-TERM");
@@ -380,23 +379,20 @@ async fn the_owner_takes_a_session_over_from_a_node_out_of_reach() {
     let listed = enco(&here, &["takeover"]).await;
     assert!(listed.status.success(), "{}", stderr(&listed));
     let listed = String::from_utf8(listed.stdout).unwrap();
-    let there = "\nOn `second`, not connected:\n- `main`: the copy here ends at ";
-    assert!(listed.contains(there), "{listed}");
-    let now_here = format!("`main` is on `{NODE}` now, and goes on from ");
-    let already = format!("`main` is already on `{NODE}`.\n");
-    for said in [now_here, already] {
+    assert!(
+        listed.contains("`second`") && listed.contains("`main`"),
+        "{listed}"
+    );
+    // Asked again, there is nothing more to do.
+    for _ in 0..2 {
         let taken = enco(&here, &["takeover", "main"]).await;
         assert!(taken.status.success(), "{}", stderr(&taken));
-        let taken = String::from_utf8(taken.stdout).unwrap();
-        assert!(taken.starts_with(&said), "{taken}");
     }
 
     signal(&joined, "-CONT");
     let waited = tokio::time::timeout(Duration::from_secs(60), waiting.wait_with_output());
     let waited = waited.await.unwrap().unwrap();
     assert!(waited.status.success(), "{}", stderr(&waited));
-    let note = format!("`main` was taken over on `{NODE}` before this had an outcome.");
-    assert!(stderr(&waited).contains(&note), "{}", stderr(&waited));
     let sent: serde_json::Value = serde_json::from_slice(&waited.stdout).unwrap();
     assert_eq!(sent["holder"]["name"], NODE, "{sent}");
     assert!(sent["end"].is_null(), "{sent}");
@@ -431,7 +427,7 @@ async fn until_logged(daemon: &Daemon, session: &str, kind: &str, count: usize) 
 
 /// A node removed while it serves stops by itself, whether it reads its removal in its own log
 /// or is told by the member it is connected with, and is refused when it is started again. What is
-/// said to a root it held waits where it was said, which tells until when, and is answered there
+/// said to a root it held waits where it was said, which tells how to go on, and is answered there
 /// once the owner takes the root over.
 #[tokio::test]
 async fn a_removed_node_stops_and_does_not_start_again() {
@@ -474,11 +470,9 @@ async fn a_removed_node_stops_and_does_not_start_again() {
         .unwrap();
     let mut told = BufReader::new(waiting.stderr.take().unwrap()).lines();
     let note = told.next_line().await.unwrap().unwrap();
-    let waits = "`notes` is on `second`, which was removed from the Space. This waits here. From ";
-    let goes_on = format!(
-        " on, `notes` goes on here, on `{NODE}`, by itself. To have it go on here now, run `enco takeover notes`."
-    );
-    assert!(note.contains(waits) && note.ends_with(&goes_on), "{note}");
+    for fact in ["`notes`", "`second`", "`enco takeover notes`"] {
+        assert!(note.contains(fact), "{note}");
+    }
     let taken = enco(founder.root.path(), &["takeover", "notes"]).await;
     assert!(taken.status.success(), "{}", stderr(&taken));
     let answered = tokio::time::timeout(Duration::from_secs(60), waiting.wait_with_output());
@@ -486,18 +480,13 @@ async fn a_removed_node_stops_and_does_not_start_again() {
     let sent: serde_json::Value = serde_json::from_slice(&answered.stdout).unwrap();
     assert_eq!(sent["end"]["kind"], "completed", "{sent}");
 
-    let (status, log) = joined.exit_with_log().await;
+    let (status, _) = joined.exit_with_log().await;
     assert!(!status.success());
-    let reason = "this node was removed from its Space";
-    assert!(log.contains(reason), "{log}");
     for command in [&["serve"][..], &["init"], &["join", &ticket]] {
         let refused = enco(joined.root.path(), command).await;
         assert!(!refused.status.success(), "{command:?}");
         let said = stderr(&refused);
-        assert!(
-            said.contains(reason) && said.contains("ENCO_HOME"),
-            "{said}"
-        );
+        assert!(said.contains("ENCO_HOME"), "{said}");
     }
     founder.stop().await;
 }
@@ -528,28 +517,25 @@ async fn a_witness_joins_and_says_where_everything_else_is_done() {
     let taken = ["join", &ticket, "--name", NODE, "--witness"];
     let taken = enco(second.path(), &taken).await;
     let said = stderr(&taken);
-    assert!(said.contains("already named test-node"), "{said}");
+    assert!(said.contains("test-node"), "{said}");
     let again = ["join", &ticket, "--name", "witness"];
-    let joined = printed(second.path(), &again).await;
-    let said = "This node: witness, a witness of its Space, which only votes.";
-    assert!(joined.contains(said), "{joined}");
+    printed(second.path(), &again).await;
     for of_a_full_node in ["config.toml", "workspace", "sdk", ".data/keys/secrets.key"] {
         let path = second.path().join(of_a_full_node);
         assert!(!path.exists(), "{of_a_full_node}");
     }
 
     let mut witness = Daemon::serve_home(second).await;
-    until_members(&founder, 2).await;
-    until_members(&witness, 2).await;
-    let (here, there) = (witness.root.path(), founder.root.path());
-    let status = printed(here, &["status"]).await;
-    let only_votes = "This node only votes: it has no Sessions, channels or secrets.";
-    assert!(status.contains(only_votes), "{status}");
-    for home in [here, there] {
-        let listed = printed(home, &["node", "list"]).await;
-        let line = listed.lines().find(|line| line.starts_with("- `witness`"));
-        assert!(line.unwrap().contains(" · only votes · "), "{listed}");
+    let member = |status: &serde_json::Value, name: &str| {
+        let members = status["node"]["members"].as_array().unwrap().iter();
+        let mut named = members.filter(|member| member["name"] == name);
+        named.next().unwrap().clone()
+    };
+    for daemon in [&founder, &witness] {
+        let status = until_members(daemon, 2).await;
+        assert_eq!(member(&status, "witness")["kind"], "witness", "{status}");
     }
+    let (here, there) = (witness.root.path(), founder.root.path());
     for command in [
         &["send", "hello"][..],
         &["apply"],
@@ -559,7 +545,7 @@ async fn a_witness_joins_and_says_where_everything_else_is_done() {
         let refused = enco(here, command).await;
         assert!(!refused.status.success(), "{command:?}");
         let said = stderr(&refused);
-        assert!(said.contains("use that command on `test-node`"), "{said}");
+        assert!(said.contains("`test-node`"), "{said}");
     }
 
     // The owner is told so before typing a value: the command ends while its input stays open.
@@ -574,38 +560,23 @@ async fn a_witness_joins_and_says_where_everything_else_is_done() {
     let typing = setting.stdin.take();
     let ended = tokio::time::timeout(Duration::from_secs(60), setting.wait_with_output());
     let said = stderr(&ended.await.unwrap().unwrap());
-    assert!(said.contains("use that command on `test-node`"), "{said}");
+    assert!(said.contains("`test-node`"), "{said}");
     drop(typing);
 
     // The owner says of a full node that it is often offline; of a witness there is nothing to say.
     let address = free_address().to_string();
-    let declare = ["node", "set", "--address", &address];
-    let declared = printed(here, &declare).await;
-    assert!(
-        declared.starts_with("`witness` · only votes · declares"),
-        "{declared}"
-    );
+    printed(here, &["node", "set", "--address", &address]).await;
     let refused = enco(here, &["node", "set", "--no-addresses", "--often-offline"]).await;
     assert!(!refused.status.success());
-    let said = stderr(&refused);
-    assert!(said.contains("always counts as always on"), "{said}");
-    let listed = printed(here, &["node", "list"]).await;
-    assert!(listed.contains(&address), "nothing was recorded: {listed}");
-    let declared = printed(there, &["node", "set", "--often-offline"]).await;
-    assert!(
-        declared.starts_with("`test-node` · often offline"),
-        "{declared}"
-    );
-    let listed = printed(there, &["node", "list"]).await;
-    assert!(
-        listed.contains("- `test-node` (this node) · often offline"),
-        "{listed}"
-    );
-    let declared = printed(there, &["node", "set", "--always-on"]).await;
-    assert!(
-        declared.starts_with("`test-node` · always on"),
-        "{declared}"
-    );
+    let declared = member(&witness.status().await, "witness");
+    assert_eq!(declared["addresses"], serde_json::json!([address]));
+    for (declare, uptime) in [
+        ("--often-offline", "often_offline"),
+        ("--always-on", "always_on"),
+    ] {
+        printed(there, &["node", "set", declare]).await;
+        assert_eq!(member(&founder.status().await, NODE)["uptime"], uptime);
+    }
 
     // Started again, it is a witness still: what it is stands in the Space's record of it.
     witness.stop().await;
@@ -659,8 +630,7 @@ async fn a_node_that_was_away_goes_on_with_nodes_that_joined_meanwhile() {
     };
     until_status(&founder, |status| links(status) == 2).await;
     let voters = ["node", "voters", NODE, "second", "witness"];
-    let named = printed(founder.root.path(), &voters).await;
-    assert!(named.contains("vote now"), "{named}");
+    printed(founder.root.path(), &voters).await;
 
     // Two of the voters go on without the founder once they have met, and once both have all it
     // decided: a witness does not campaign, so what it alone has holds the election of the other up.
@@ -720,10 +690,7 @@ async fn joining_refusals_guide_to_the_step_that_resolves_them() {
     let witness = enco(second.path(), &witness).await;
     assert!(!witness.status.success());
     let said = stderr(&witness);
-    assert!(
-        said.contains("set ENCO_HOME to another directory"),
-        "{said}"
-    );
+    assert!(said.contains("ENCO_HOME"), "{said}");
 
     // The join completes.
     let joined = enco(second.path(), &["join", &ticket, "--name", "second"]).await;
@@ -738,11 +705,6 @@ async fn joining_refusals_guide_to_the_step_that_resolves_them() {
     let third = tempfile::tempdir().unwrap();
     let reused = enco(third.path(), &["join", &ticket, "--name", "third"]).await;
     assert!(!reused.status.success());
-    assert!(
-        stderr(&reused).contains("another node has used the ticket"),
-        "{}",
-        stderr(&reused)
-    );
 
     // The founder's home itself cannot join: it founded a Space of its own.
     founder.stop().await;

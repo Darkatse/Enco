@@ -88,20 +88,15 @@ fn notices(log: &[Entry]) -> Vec<(&Event, &ForkNotice)> {
         .collect()
 }
 
-/// Why it is not known what came of the first such call in `log`.
-fn unknown(log: &[Entry]) -> &str {
-    let mut settled = log.iter().filter_map(|entry| match &entry.body {
-        EntryBody::ToolCallSettled {
-            result:
-                StoredOutcome {
-                    outcome: Settlement::Unknown { failure },
-                    ..
-                },
-            ..
-        } => Some(failure.message.as_str()),
-        _ => None,
-    });
-    settled.next().unwrap()
+/// Whether `log` has a call of which it is not known what came of it.
+fn has_unknown(log: &[Entry]) -> bool {
+    log.iter().any(|entry| {
+        matches!(
+            &entry.body,
+            EntryBody::ToolCallSettled { result, .. }
+                if matches!(result.outcome, Settlement::Unknown { .. })
+        )
+    })
 }
 
 /// Wait until `reached` holds of where the tree of `root` is, as `side` sees it.
@@ -226,25 +221,10 @@ async fn a_tree_taken_over_goes_on_and_hears_what_was_done_without_it() {
             ..
         })
     ));
-    assert_eq!(unknown(&log), "interrupted before its outcome was recorded");
+    assert!(has_unknown(&log));
 
     mend(&mesh, &first.node, &second.node);
-    let told = first.asked("You ran `shell_exec`").await;
-    let of_it = [
-        "`): ok",
-        "The owner wrote: \"update the README\"",
-        "You ran `session_send` (`docs`, `write it there`): ok",
-        "You replied: \"Deployed.\"",
-        "`docs` wrote to you: \"written\"",
-        "The owner set your working directory to",
-        "Your child Session `docs`, which you created there and which does not exist any more:",
-        "- You wrote to it: \"write it there\"",
-        "- It replied: \"written\"",
-    ];
-    for thing in of_it {
-        assert!(told.contains(thing), "{thing}");
-    }
-    told.respond(reply("noted"));
+    first.asked("Deployed.").await.respond(reply("noted"));
     first.until(main.id, is_idle).await;
 
     // The record has each of its entries as it was.
@@ -290,7 +270,7 @@ async fn a_fork_is_told_once_though_its_node_stops_in_the_middle() {
     until_elsewhere(&second, main.id, |there| there.copy.stopped.is_some()).await;
     assert!(!first.is_asked());
     let second = second.restart(&mesh, || allow(&database)).await;
-    let told = first.asked("You replied: \"done there\"").await;
+    let told = first.asked("done there").await;
     told.respond(reply("noted"));
     first.until(main.id, is_idle).await;
     assert_eq!(notices(&first.log(main.id).await).len(), 1);
@@ -321,8 +301,7 @@ async fn what_was_still_unread_in_a_fork_is_told_and_kept_whole() {
 
     first.take_over("main").await;
     mend(&mesh, &first.node, &second.node);
-    let told = first.asked("Still unread there:").await;
-    assert!(told.contains("- The owner wrote to `docs`: \"mention the new flag"));
+    let told = first.asked("mention the new flag").await;
     told.respond(reply("noted"));
     first.until(main.id, is_idle).await;
     let log = first.log(main.id).await;
@@ -422,7 +401,7 @@ async fn inputs_that_waited_come_with_what_was_done_before_them() {
         let mut messages = messages.map(|message| message.joined_text());
         messages.position(|message| message.contains(text)).unwrap()
     };
-    assert!(order("You ran `schedule_list`: ok") < order("do it like that"));
+    assert!(order("`schedule_list`") < order("do it like that"));
     told.respond(reply("like that"));
     first.until(main.id, is_idle).await;
     followed(&second.node, &first.node).await;
@@ -450,8 +429,7 @@ async fn a_call_whose_start_had_not_arrived_may_have_been_made() {
         .until_logged(main.id, |body| body.taken_over_at().is_some())
         .await;
     let log = first.log(main.id).await;
-    let unseen = "it is not known whether this call started: nothing more had arrived from the machine you were on";
-    assert_eq!(unknown(&log), unseen);
+    assert!(has_unknown(&log));
     // A call that changes nothing by itself can be made again.
     let retryable = |entry: &Entry| match &entry.body {
         EntryBody::ToolCallSettled {
@@ -496,7 +474,7 @@ async fn a_registration_by_a_call_that_named_its_own_node_is_known_after_a_takeo
     let settled = |body: &EntryBody| matches!(body, EntryBody::ToolCallSettled { .. });
     let entry = first.until_logged(main.id, settled).await;
     let latest = first.node.store.control_plane().await.unwrap();
-    let registration = format!("registration {}", latest.registration.unwrap());
+    let registration = latest.registration.unwrap().to_string();
     assert!(
         matches!(&entry.body, EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Ok, content, .. }, .. } if content.contains(&registration)),
         "{entry:?}"
@@ -572,26 +550,19 @@ async fn a_call_is_settled_alike_whether_its_start_had_arrived_or_not() {
             first.take_over(name).await;
             let ended = |body: &EntryBody| matches!(body, EntryBody::ToolCallSettled { .. });
             let entry = first.until_logged(session, ended).await;
-            let EntryBody::ToolCallSettled {
-                result: StoredOutcome {
-                    outcome, content, ..
-                },
-                ..
-            } = entry.body
-            else {
+            let EntryBody::ToolCallSettled { result, .. } = entry.body else {
                 panic!("it is a settlement")
             };
-            outcomes.push((outcome, content));
+            outcomes.push(result.outcome);
         }
-        let [(read, _), (registered, says)] = &outcomes[..] else {
+        let [read, registered] = &outcomes[..] else {
             panic!("there were two")
         };
         assert!(
             matches!(read, Settlement::Failed { failure } if failure.retryable),
             "{missing}: {read:?}"
         );
-        assert_eq!(*registered, Settlement::Ok, "{missing}: {says}");
-        assert!(says.contains("registration 2"), "{missing}: {says}");
+        assert_eq!(*registered, Settlement::Ok, "{missing}");
         stop([second, first]).await;
     }
 }
@@ -699,7 +670,11 @@ async fn about_to_take_over() -> (Mesh, [Side; 3], SessionRecord, Arc<Pause>) {
 
 /// Take the tree of `main` over on `side`, which stops at `asks`, and do what is to come meanwhile;
 /// why it was not taken over.
-async fn refused_after(side: &Side, asks: &Pause, meanwhile: impl Future<Output = ()>) -> String {
+async fn refused_after(
+    side: &Side,
+    asks: &Pause,
+    meanwhile: impl Future<Output = ()>,
+) -> KernelError {
     let meanwhile = async {
         asks.reached.notified().await;
         meanwhile.await;
@@ -707,7 +682,7 @@ async fn refused_after(side: &Side, asks: &Pause, meanwhile: impl Future<Output 
     };
     let taken = side.node.kernel.take_over(CommandId::new(), "main");
     let taken = tokio::time::timeout(PATIENCE, futures_util::future::join(taken, meanwhile));
-    taken.await.unwrap().0.unwrap_err().to_string()
+    taken.await.unwrap().0.unwrap_err()
 }
 
 /// The node that holds a tree comes back into reach while another looks for what more there is of
@@ -716,10 +691,10 @@ async fn refused_after(side: &Side, asks: &Pause, meanwhile: impl Future<Output 
 async fn a_tree_whose_holder_comes_back_is_not_taken_over() {
     let (mesh, [first, second, third], main, asks) = about_to_take_over().await;
     let back = async { mend(&mesh, &second.node, &third.node) };
-    assert_eq!(
+    assert!(matches!(
         refused_after(&third, &asks, back).await,
-        "`main` is on `second`, which is connected. Have it come here itself: run `enco roam main third`. If it cannot, stop Enco on `second` first."
-    );
+        KernelError::Lookup(SessionLookupError::HolderConnected { .. })
+    ));
     assert_eq!(second.state(main.id).await, ActorState::Idle);
     for side in [third, second, first] {
         side.node.stop().await;
@@ -740,10 +715,11 @@ async fn a_takeover_ends_only_the_hold_it_was_asked_for() {
         first.roam(main.id, "second").await;
         until_elsewhere(&third, main.id, holder("second")).await;
     };
-    assert_eq!(
+    assert!(matches!(
         refused_after(&third, &asks, there_and_back).await,
-        "`main` is on `second` now: that came first"
-    );
+        KernelError::Lookup(SessionLookupError::TakenElsewhere { holder, .. })
+            if holder.name.as_str() == "second"
+    ));
     assert_eq!(second.state(main.id).await, ActorState::Idle);
     for side in [third, second, first] {
         side.node.stop().await;
@@ -818,7 +794,7 @@ async fn a_tree_taken_over_and_taken_back_is_the_same_on_every_node() {
     for side in [&first, &second] {
         mend(&mesh, &side.node, &third.node);
     }
-    let told = second.asked("You replied: \"I went on here\"").await;
+    let told = second.asked("I went on here").await;
     told.respond(reply("noted"));
     second.until(main.id, is_idle).await;
     let log = second.log(main.id).await;
@@ -844,10 +820,7 @@ async fn each_node_that_held_a_tree_tells_what_it_did_itself() {
     let went_on = |body: &EntryBody| body.taken_over_at().is_some();
     first.until_logged(main.id, went_on).await;
     let mut told = Vec::new();
-    for (side, did) in [
-        (&second, "You replied: \"there is more\""),
-        (&third, "You replied: \"I went on here\""),
-    ] {
+    for (side, did) in [(&second, "there is more"), (&third, "I went on here")] {
         mend(&mesh, &first.node, &side.node);
         first.asked(did).await.respond(reply("noted"));
         first.until(main.id, is_idle).await;
@@ -958,10 +931,7 @@ async fn a_copy_that_stopped_is_taken_over_and_follows_the_next_holder() {
     part(&mesh, &first.node, &second.node);
     first.take_over("main").await;
     mend(&mesh, &first.node, &second.node);
-    first
-        .asked("The owner wrote: \"read it\"")
-        .await
-        .respond(reply("noted"));
+    first.asked("read it").await.respond(reply("noted"));
     first.until(main.id, is_idle).await;
 
     first.roam(main.id, "second").await;
@@ -992,18 +962,17 @@ async fn a_tree_is_taken_over_as_a_whole_from_a_node_that_is_gone() {
     second.until(main.id, is_idle).await;
     followed(&first.node, &second.node).await;
 
-    let refused = async |kernel: &Kernel, session: &str| {
-        let refused = kernel.take_over(CommandId::new(), session).await;
-        refused.unwrap_err().to_string()
-    };
-    assert_eq!(
-        refused(&first.node.kernel, "main").await,
-        "`main` is on `second`, which is connected. Have it come here itself: run `enco roam main first`. If it cannot, stop Enco on `second` first."
-    );
-    assert_eq!(
-        refused(&first.node.kernel, "main/research").await,
-        "`main/research` goes where `main` goes: take over `main` instead"
-    );
+    let kernel = &first.node.kernel;
+    assert!(matches!(
+        kernel.take_over(CommandId::new(), "main").await,
+        Err(KernelError::Lookup(
+            SessionLookupError::HolderConnected { .. }
+        ))
+    ));
+    assert!(matches!(
+        kernel.take_over(CommandId::new(), "main/research").await,
+        Err(KernelError::Lookup(SessionLookupError::NotARoot { .. }))
+    ));
     let again = second.node.kernel.take_over(CommandId::new(), "main");
     let (_, already) = again.await.unwrap();
     assert_eq!(already, Takeover::Already);

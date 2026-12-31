@@ -579,9 +579,9 @@ async fn a_rewind_that_fails_after_writing_names_what_it_wrote() {
     ));
 }
 
-/// Everything the home holds is registered, so a start that fails says nothing of registering it.
+/// Everything the home holds is registered, so a start that fails does not have it registered.
 #[tokio::test]
-async fn a_start_that_fails_does_not_say_the_home_is_unregistered() {
+async fn a_start_that_fails_does_not_suggest_to_register() {
     let root = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![]);
     let runtime = factory_runtime(fixture(provider.clone(), provider));
@@ -599,5 +599,6 @@ async fn a_start_that_fails_does_not_say_the_home_is_unregistered() {
         &*failed,
         Failed::Start(CommonError::Host(HostFault::Store(_)))
     ));
-    assert!(!failed.to_string().contains("registered"), "{failed}");
+    let next = failed.next();
+    assert!(!next.first.contains(&CallStep::Register.into()));
 }

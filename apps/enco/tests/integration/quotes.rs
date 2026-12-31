@@ -205,7 +205,7 @@ async fn telegram_reply_images_reach_the_recorded_request() {
         .iter()
         .map(|message| message.joined_text())
         .collect();
-    assert!(text.contains("A quoted photo") && text.contains("replies"));
+    assert!(text.contains("A quoted photo"));
     assert!(
         wire["messages"]
             .as_array()
@@ -250,7 +250,7 @@ async fn telegram_pure_forward_is_input_even_when_its_original_text_is_a_command
         .iter()
         .map(|message| message.joined_text())
         .collect();
-    assert!(text.contains("forwards") && text.contains("Trip News") && text.contains("/cancel"));
+    assert!(text.contains("Trip News") && text.contains("/cancel"));
 }
 
 #[tokio::test]

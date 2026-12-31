@@ -392,13 +392,14 @@ mod tests {
                 &mut calls,
             )
             .unwrap();
-        assert_eq!(
-            transcript,
-            "## owner\nPrepare a report.\n\n\
-             ## assistant message to owner\nPreparing the report.\n\n\
-             ## assistant message to owner\n\n[Attached file: report.pdf]\n\n\
-             ## assistant\nDone.\n\n"
-        );
+        let said = [
+            "Prepare a report.",
+            "Preparing the report.",
+            "report.pdf",
+            "Done.",
+        ];
+        let places = said.map(|said| transcript.find(said).expect(said));
+        assert!(places.is_sorted(), "{transcript}");
         assert_eq!(calls.len(), 2);
     }
 

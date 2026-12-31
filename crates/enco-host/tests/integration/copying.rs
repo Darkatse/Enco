@@ -243,11 +243,7 @@ async fn content_a_holder_cannot_read_stops_only_the_copy_that_needs_it() {
         .await
         .unwrap();
     let copy = async |id| first.store.elsewhere(id).await.unwrap().unwrap().copy;
-    let reason = copy(main.id).await.stopped.unwrap();
-    assert!(
-        reason.starts_with("its holder could not give what comes next"),
-        "{reason}"
-    );
+    assert!(copy(main.id).await.stopped.is_some());
     assert_eq!(copy(work.id).await.stopped, None);
 
     std::fs::remove_dir(&kept).unwrap();

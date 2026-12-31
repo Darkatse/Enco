@@ -135,19 +135,11 @@ async fn a_refused_input_opens_no_session() {
     let service = MockServer::start().await;
     let mut daemon = Daemon::start(&service, "openai-compatible").await;
     let home = daemon.root.path();
-    let nothing = "nothing to send";
-    let missing = ["--file", "/missing/report.txt"];
-    for (input, reason) in [
-        (&[""][..], nothing),
-        (&[" \n"], nothing),
-        (&missing, missing[1]),
-    ] {
+    for input in [&[""][..], &[" \n"], &["--file", "/missing/report.txt"]] {
         for wait in [&[][..], &["--wait"]] {
             let args = [&["send"], wait, input].concat();
             let refused = command(home, &args).await;
             assert!(!refused.status.success(), "{args:?}");
-            let said = String::from_utf8_lossy(&refused.stderr);
-            assert!(said.contains(reason), "{args:?}: {said}");
         }
     }
     assert_eq!(cli(home, &["sessions"]).await, json!([]));

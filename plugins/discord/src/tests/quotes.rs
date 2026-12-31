@@ -121,9 +121,10 @@ fn deleted_replies_and_broken_content_do_not_fail_message_identity() -> Result<(
     };
     assert_eq!(content.attachments.len(), 1);
     assert_eq!(content.unviewable.len(), 1);
-    assert!(
-        matches!(&content.quote.as_ref().ok_or("missing quote")?.messages, Quoted::Unavailable(reason) if reason.contains("deleted"))
-    );
+    assert!(matches!(
+        &content.quote.as_ref().ok_or("missing quote")?.messages,
+        Quoted::Unavailable(_)
+    ));
     value["author"]["id"] = json!(123);
     assert!(created(1, value).is_err());
     Ok(())

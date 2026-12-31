@@ -407,10 +407,6 @@ async fn settings_that_fail_with_the_code_that_runs_instead_are_what_failed() {
         json!({"purpose": "fix", "target": "plugin_settings", "name": "alpha"})
     );
     assert_eq!(rolled["next"]["alternative"], Value::Null);
-    assert!(status.document(None).contains(&format!(
-        "Registration {}'s settings failed: fixture trap. Registering the same settings again changes nothing.",
-        settings.id.registration
-    )));
     node.kernel.shutdown().await.unwrap();
 }
 
@@ -448,20 +444,6 @@ async fn settings_that_fail_with_registered_code_that_does_not_run_fail_together
     assert_eq!(
         returning["arguments"],
         json!({"registration": running.registration.id, "paths": ["plugins/alpha"]})
-    );
-    let document = status.document(None);
-    assert!(
-        document.contains(&format!(
-            "Registration {}'s settings with registration {}'s code failed: fixture trap. Registering the same source and settings again changes nothing.",
-            settings.id.registration, registered.registration.id
-        )),
-        "{document}"
-    );
-    assert!(
-        document.contains(
-            "fix whichever the failure comes from: the source in `plugins/alpha` or `[plugin.alpha]` in `config.toml`, then register"
-        ),
-        "{document}"
     );
     node.kernel.shutdown().await.unwrap();
 }

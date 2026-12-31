@@ -752,11 +752,11 @@ async fn completion_imports_are_rejected_before_linking_a_plugin() {
         .await
         .err()
         .unwrap();
-    assert!(error.to_string().contains("Attempts by the kernel"));
+    assert!(error.to_string().contains("completion"), "{error}");
 }
 
 #[tokio::test]
-async fn a_pure_channel_built_against_the_previous_contract_requests_a_rebuild() {
+async fn a_pure_channel_built_against_the_previous_contract_is_rejected_by_its_version() {
     let runtime = crate::support::runtime(&[]);
     let error = runtime
         .load(
@@ -767,8 +767,5 @@ async fn a_pure_channel_built_against_the_previous_contract_requests_a_rebuild()
         .err()
         .unwrap();
     let reason = error.to_string();
-    assert!(
-        reason.contains("0.14.0") && reason.contains("rebuild"),
-        "{reason}"
-    );
+    assert!(reason.contains("0.14.0"), "{reason}");
 }

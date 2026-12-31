@@ -221,7 +221,7 @@ async fn relevance_filters_new_recall() {
             .plan
             .omitted
             .iter()
-            .any(|o| o.reason.starts_with("judged irrelevant to the input"))
+            .any(|o| o.source.starts_with("memory:") && o.source != "memory:relevance")
     );
     daemon.stop().await;
 }

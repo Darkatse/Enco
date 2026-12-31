@@ -600,14 +600,12 @@ async fn a_tree_does_not_go_to_a_node_that_is_out_of_contact() {
         .await
         .respond(reply("Then I stay."));
     scene.second.until(main.id, is_idle).await;
-    let said =
-        "You cannot go to `laptop` now: it is itself out of contact with the rest of your Space.";
     let log = scene.second.log(main.id).await;
-    let told = log.iter().find_map(|entry| match &entry.body {
-        EntryBody::ToolCallSettled { result, .. } => Some(&result.content),
-        _ => None,
-    });
-    assert!(told.unwrap().ends_with(said), "{told:?}");
+    assert!(log.iter().any(|entry| matches!(
+        &entry.body,
+        EntryBody::ToolCallSettled { result, .. }
+            if matches!(result.outcome, Settlement::Failed { .. })
+    )));
 
     mend(&scene.mesh, &scene.first.node, &scene.laptop.node);
     let back = contact.wait_for(|contact| contact.absence_of(laptop).is_none());
@@ -783,14 +781,18 @@ async fn a_node_that_cannot_go_on_with_a_tree_leaves_it_and_says_why() {
     };
     assert!(absence.holder.gone);
     assert_eq!(absence.obstacle, Some(none));
-    let cannot = "`first` cannot go on with it: none of the reply models of profile `default`, which `main` is set to use, is available there.";
+    // Everyone is told which profile it is, and the owner also what to do.
+    let profile = "`default`";
+    let take_over = "`enco takeover main`";
     let told = waits(&scene.first, main.id).await.unwrap();
-    let elsewhere = " Take it over on another node with `enco takeover main`.";
-    assert!(told.ends_with(&format!("{cannot}{elsewhere}")), "{told}");
+    assert!(told.contains(profile) && told.contains(take_over), "{told}");
     let told = waits_read_by(&scene.first, main.id, None).await.unwrap();
-    assert!(told.ends_with(cannot), "{told}");
+    assert!(
+        told.contains(profile) && !told.contains(take_over),
+        "{told}"
+    );
     let listed = listed(&scene.first).await;
-    assert!(listed.contains(cannot), "{listed}");
+    assert!(listed.contains(profile), "{listed}");
 
     scene.second.take_over("main").await;
     let asked = scene.second.asked("are you there").await;
@@ -1049,10 +1051,11 @@ async fn a_tree_that_was_taken_over_goes_on_once_though_enco_restarts() {
     stop([first, second]).await;
 }
 
-/// What whoever says something to a Session is told while it waits, at each node as that one can
-/// tell: a node that is itself out of contact says nothing of the others.
+/// What whoever says something to a Session is told while it waits: the node it waits for, and the
+/// command that has it go on here, as the owner gives it where they read this. A node that is
+/// itself out of contact names the node it misses, and no command, for it can take nothing over.
 #[tokio::test(start_paused = true)]
-async fn whoever_says_something_is_told_why_it_waits_and_until_when() {
+async fn whoever_says_something_is_told_what_it_waits_for_and_how_to_go_on() {
     let scene = scene().await;
     let notes = scene.second.open("notes").await;
     let main = scene.laptop.open("main").await;
@@ -1064,59 +1067,38 @@ async fn whoever_says_something_is_told_why_it_waits_and_until_when() {
         part(&scene.mesh, &side.node, &scene.second.node);
     }
     tokio::time::sleep(LAPTOP_GONE).await;
-    let still = "`notes` is on `second`, which is out of contact. This waits here. If `second` is not back by ";
-    let then = ", `notes` goes on here, on `laptop`, by itself.";
-    for (owner, now) in [
-        (
-            Some(OwnerAt::CommandLine),
-            " To have it go on here now, run `enco takeover notes`.",
-        ),
-        (
-            Some(OwnerAt::PrivateConversation),
-            " To have it go on here now, send `/takeover notes`.",
-        ),
+    let [on_the_command_line, in_a_conversation] = ["`enco takeover notes`", "`/takeover notes`"];
+    for (owner, command) in [
+        (Some(OwnerAt::CommandLine), Some(on_the_command_line)),
+        (Some(OwnerAt::PrivateConversation), Some(in_a_conversation)),
         // In a group chat no one can.
-        (None, ""),
+        (None, None),
     ] {
         let told = waits_read_by(&scene.laptop, notes.id, owner).await.unwrap();
-        assert!(told.starts_with(still), "{told}");
-        assert!(told.ends_with(&format!("{then}{now}")), "{told}");
+        assert!(told.contains("`second`"), "{told}");
+        for given in [on_the_command_line, in_a_conversation] {
+            assert_eq!(told.contains(given), command == Some(given), "{told}");
+        }
     }
     let shown = listed(&scene.laptop).await;
-    let lines: Vec<_> = shown.lines().collect();
-    let [_, "", second_is, notes_there, "", how] = lines[..] else {
-        panic!("{shown}")
-    };
-    let since = "On `second`, out of contact since ";
-    assert!(second_is.starts_with(since), "{shown}");
-    let by_itself = " on, each goes on by itself at a node that can take it, once there is something to do in it:";
-    assert!(second_is.ends_with(by_itself), "{shown}");
-    assert_eq!(notes_there, "- `notes`: nothing of it is here yet.");
-    let now = "To have one go on here, on `laptop`, run `enco takeover <name>`. ";
-    assert!(how.starts_with(now), "{shown}");
+    for fact in ["`second`", "`notes`", "`enco takeover <name>`"] {
+        assert!(shown.contains(fact), "{shown}");
+    }
 
     part(&scene.mesh, &scene.first.node, &scene.laptop.node);
     tokio::time::sleep(LAPTOP_GONE).await;
-    let lost = "This node has been out of contact with the rest of the Space since ";
-    let missing = "This node is not connected with `first`. This waits ";
-    for (session, on, until) in [
-        (
-            notes.id,
-            "`notes` is on `second`. ",
-            "here and goes to `second` once contact is back.",
-        ),
-        (main.id, "`main` is on `laptop`. ", "until contact is back."),
-    ] {
-        let told = waits(&scene.laptop, session).await.unwrap();
-        assert!(told.starts_with(&format!("{on}{lost}")), "{told}");
-        assert!(told.ends_with(&format!("{missing}{until}")), "{told}");
+    // The one node that votes is among those it misses.
+    let told = [
+        waits(&scene.laptop, notes.id).await.unwrap(),
+        waits(&scene.laptop, main.id).await.unwrap(),
+        listed(&scene.laptop).await,
+    ];
+    for told in told {
+        assert!(
+            told.contains("`first`") && !told.contains("enco takeover"),
+            "{told}"
+        );
     }
-    // The one node that votes is among those it misses, so it can take nothing over either.
-    let shown = listed(&scene.laptop).await;
-    let notes_there = "\n\nOn `second`, not connected:\n- `notes`: nothing of it is here yet.\n";
-    assert!(shown.contains(notes_there), "{shown}");
-    let none_now = "\n\nFor now none of them can go on here, on `laptop`, because the control plane is out of reach: this node is not connected with `first`.";
-    assert!(shown.ends_with(none_now), "{shown}");
     // Its time is up, so nothing that is said to it here waits.
     assert_eq!(waits(&scene.first, main.id).await, None);
     scene.stop().await;

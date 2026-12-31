@@ -367,8 +367,8 @@ async fn a_delegation_without_a_child_or_a_profile_fails_and_creates_nothing() {
     let entries = h.kernel.log(parent, None).await.unwrap();
     assert!(entries.iter().any(|entry| matches!(
         &entry.body,
-        EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Failed { failure }, .. }, action: None, .. } if failure.message
-            == "child Session `research` does not exist; pass `profile` to create it"
+        EntryBody::ToolCallSettled { result: StoredOutcome { outcome: Settlement::Failed { failure }, .. }, action: None, .. }
+            if failure.message.contains("`profile`")
     )));
     assert!(matches!(
         h.kernel.find_session("main/research").await,
