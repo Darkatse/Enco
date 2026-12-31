@@ -50,8 +50,10 @@ impl Host {
     /// Start the channels of a node that runs.
     fn serving(side: Side) -> Self {
         let node = &side.node;
-        let channels =
-            ChannelSupervisor::start(deps(&node.kernel, &node.store), node.vault.as_ref());
+        let channels = ChannelSupervisor::start(
+            channel_deps(&node.kernel, &node.store, &node.background),
+            node.vault.as_ref(),
+        );
         Self { side, channels }
     }
 
@@ -65,8 +67,10 @@ impl Host {
     async fn reopen(&mut self) {
         self.channels.shutdown().await.unwrap();
         let node = &self.side.node;
-        self.channels =
-            ChannelSupervisor::start(deps(&node.kernel, &node.store), node.vault.as_ref());
+        self.channels = ChannelSupervisor::start(
+            channel_deps(&node.kernel, &node.store, &node.background),
+            node.vault.as_ref(),
+        );
     }
 
     async fn stop(self) -> TempDir {

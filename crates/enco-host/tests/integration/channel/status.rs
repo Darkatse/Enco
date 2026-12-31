@@ -8,12 +8,17 @@ async fn status_shows_running_halted_and_safe_mode_without_requesting_the_model(
     let dir = tempfile::tempdir().unwrap();
     let gate = super::Gate::new("main");
     let provider = ScriptedProvider::new(vec![reply("answer")]);
-    let (kernel, store) = kernel_with(dir.path(), provider.clone(), Tz::Asia__Shanghai, |deps| {
-        deps.memories = gate.clone()
-    })
+    let mut document = configuration();
+    document["owner"]["timezone"] = json!(Tz::Asia__Shanghai);
+    let mut h = harness_with(
+        dir.path(),
+        provider.clone(),
+        document,
+        Arc::new(TestComposer),
+        |deps| deps.memories = gate.clone(),
+    )
     .await;
-    let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     h.updates
         .send(vec![update(1, Action::Message("work".into()))])
@@ -23,6 +28,7 @@ async fn status_shows_running_halted_and_safe_mode_without_requesting_the_model(
     gate.entered.notified().await;
     let (status, _) = command(&mut h, update(2, Action::Status)).await;
     assert!(status.contains("**State:** running since ") && status.contains(", Round 1"));
+    assert!(!status.contains("In the background"));
     assert!(provider.requests.lock().unwrap().is_empty());
     let session = h.kernel.open_session("main").await.unwrap();
     h.kernel.halt(session.id).await.unwrap();
@@ -39,16 +45,41 @@ async fn status_shows_running_halted_and_safe_mode_without_requesting_the_model(
 }
 
 #[tokio::test]
+async fn status_shows_a_command_that_goes_on_after_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let serve = call(
+        "shell_exec",
+        r#"{"command": "mkfifo never; read line < never", "wait_ms": 1000}"#,
+    );
+    let provider = ScriptedProvider::new(vec![calls(vec![serve]), reply("it runs")]);
+    let mut h = harness(dir.path(), provider).await;
+    let channel = start(&h.deps, &h.adapter).await;
+    receive(&mut h.polling).await;
+    command(&mut h, update(1, Action::Message("serve it".into()))).await;
+    let (status, _) = command(&mut h, update(2, Action::Status)).await;
+    let line = status
+        .lines()
+        .find(|line| line.starts_with("- **In the background:** "));
+    let line = line.unwrap();
+    assert!(
+        line.contains(" `mkfifo never; read line < never` since "),
+        "{line}"
+    );
+    assert!(line.ends_with(&format!(", on `{NODE}`")), "{line}");
+    channel.shutdown().await.unwrap();
+    h.kernel.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_group_status_and_clear_are_limited_to_its_own_session() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("private answer"), reply("group answer")]);
     let mut document = configuration();
     document["profile"]["group"] = json!({"reply": ["reply"], "compaction": ["compaction"], "tools": [], "owner_context": false, "requires_lifeline": false});
-    let (kernel, store) = kernel_configured(dir.path(), provider, document, vec![], |_| {}).await;
-    let mut h = controlled(kernel, store);
+    let mut h = harness_configured(dir.path(), provider, document).await;
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&h.kernel, &h.store, &h.adapter, policy).await;
+    let channel = start_with(&h.deps, &h.adapter, policy).await;
     receive(&mut h.polling).await;
     let main = h.kernel.open_session("main").await.unwrap();
     let mut entries = h.kernel.subscribe(main.id).await.unwrap();
@@ -124,7 +155,7 @@ async fn a_storage_failure_stops_only_the_session_and_is_visible_in_status() {
     })
     .await
     .unwrap();
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     let (text, _) = command(&mut h, update(1, Action::Status)).await;
     assert!(
@@ -153,9 +184,8 @@ async fn status_reports_a_child_waiting_for_its_execution_slot() {
     document["endpoint"]["worker"] = document["endpoint"]["reply"].clone();
     document["endpoint"]["worker"]["model"] = "worker".into();
     document["profile"]["worker"] = json!({"reply": ["worker"], "compaction": ["compaction"]});
-    let (kernel, store) = kernel_configured(dir.path(), provider, document, vec![], |_| {}).await;
-    let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let mut h = harness_configured(dir.path(), provider, document).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     h.updates
         .send(vec![update(1, Action::Message("delegate".into()))])

@@ -161,16 +161,18 @@ async fn status_lists_the_variables_and_counts_them_among_the_readers_of_secrets
     runtime.insert(COMPOSER_BYTES, composer_loaded(Arc::new(TestComposer)));
     let (development, registry, store) =
         scripted_home(root.path(), runtime, configuration_with_variables(), vec![]).await;
-    let deps = kernel_deps(
+    let background = background_commands(&store, root.path());
+    let deps = kernel_deps_with(
         root.path(),
         store.clone(),
         registry,
         None,
         Some(development.clone()),
+        background.clone(),
     )
     .await;
     let kernel = Kernel::start(deps).await.unwrap();
-    let status = current_status(root.path(), &development, &kernel, &store).await;
+    let status = current_status(root.path(), &development, &kernel, &store, &background).await;
     assert_eq!(status.node.environment, variables());
     let reads = |name: &str| SecretUser::Variable(name.parse().unwrap());
     let opened = status

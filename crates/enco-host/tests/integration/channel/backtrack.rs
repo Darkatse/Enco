@@ -34,15 +34,15 @@ async fn a_reply_with_backtrack_goes_back_to_that_agent_or_owner_message() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(["first", "second", "third", "again"].map(reply).into());
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
         mut sending,
         ..
     } = harness(dir.path(), provider.clone()).await;
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     let first = exchange(&updates, &mut polling, &mut sending, 1, "one").await;
     exchange(&updates, &mut polling, &mut sending, 2, "two").await;
@@ -84,6 +84,7 @@ async fn a_backtrack_without_a_recorded_message_in_the_current_session_is_refuse
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("first")]);
     let Harness {
+        deps,
         kernel,
         store,
         adapter,
@@ -92,7 +93,7 @@ async fn a_backtrack_without_a_recorded_message_in_the_current_session_is_refuse
         mut sending,
         ..
     } = harness(dir.path(), provider.clone()).await;
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     let first = exchange(&updates, &mut polling, &mut sending, 1, "one").await;
     updates
@@ -150,7 +151,7 @@ async fn a_backtrack_without_a_recorded_message_in_the_current_session_is_refuse
 async fn a_message_of_an_archived_session_is_said_to_be_there() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(dir.path(), ScriptedProvider::new(vec![reply("first")])).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     h.kernel.open_session("main").await.unwrap();
     let select = update(1, Action::SelectSession("work".into()));

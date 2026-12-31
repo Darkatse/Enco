@@ -29,8 +29,8 @@ async fn private_topics_get_roots_named_by_titles_or_ids_and_keep_their_routes()
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new((0..8).map(|_| reply("answer")).collect());
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
@@ -38,7 +38,7 @@ async fn private_topics_get_roots_named_by_titles_or_ids_and_keep_their_routes()
         mut naming,
         ..
     } = harness(dir.path(), provider).await;
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     let name = |title: &str| Some(ChannelConversationName::Name(title.into()));
     let plain = update(1, Action::Message("hello".into()));
@@ -91,8 +91,8 @@ async fn private_topics_get_roots_named_by_titles_or_ids_and_keep_their_routes()
 async fn private_realms_fetch_names_only_for_new_messages_and_archived_routes() {
     let dir = tempfile::tempdir().unwrap();
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
@@ -107,7 +107,7 @@ async fn private_realms_fetch_names_only_for_new_messages_and_archived_routes() 
     .await;
     let mut policy = settings();
     policy.private_realms.insert("guild".into());
-    let channel = start_with(&kernel, &store, &adapter, policy).await;
+    let channel = start_with(&deps, &adapter, policy).await;
     receive(&mut polling).await;
     let private = |offset, action| {
         let mut value = update(offset, action);
@@ -171,15 +171,9 @@ async fn public_forum_conversations_use_group_profiles_without_fetching_names() 
     let dir = tempfile::tempdir().unwrap();
     let mut document = configuration();
     document["profile"]["group"] = json!({"reply":["reply"],"compaction":["compaction"],"tools":[],"owner_context":false,"requires_lifeline":false});
-    let (kernel, store) = kernel_configured(
-        dir.path(),
-        ScriptedProvider::new(vec![reply("one"), reply("two")]),
-        document,
-        vec![],
-        |_| {},
-    )
-    .await;
+    let provider = ScriptedProvider::new(vec![reply("one"), reply("two")]);
     let Harness {
+        deps,
         kernel,
         store,
         adapter,
@@ -188,10 +182,10 @@ async fn public_forum_conversations_use_group_profiles_without_fetching_names() 
         mut sending,
         mut naming,
         ..
-    } = controlled(kernel, store);
+    } = harness_configured(dir.path(), provider, document).await;
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&kernel, &store, &adapter, policy).await;
+    let channel = start_with(&deps, &adapter, policy).await;
     receive(&mut polling).await;
     for (offset, target) in [(1, "forum/1"), (2, "forum/2")] {
         let mut value = topic(

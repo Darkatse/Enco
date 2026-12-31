@@ -138,6 +138,7 @@ pub async fn current_status(
     development: &development::Development,
     kernel: &Kernel,
     store: &FullNodeStore,
+    background: &BackgroundCommands,
 ) -> enco_host::status::Status {
     let host = enco_host::status::Host {
         build: enco_host::status::HostBuild {
@@ -147,7 +148,7 @@ pub async fn current_status(
         home: root.to_owned(),
         machine: machine(),
     };
-    enco_host::status::Status::read(&host, development, kernel, store, None)
+    enco_host::status::Status::read(&host, development, kernel, store, background, None)
         .await
         .unwrap()
 }

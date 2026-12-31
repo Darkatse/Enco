@@ -39,8 +39,8 @@ pub use removal::stand_in;
 pub use status::self_status_spec;
 pub use store::{
     CONTENT_MAX_BYTES, CreatedTo, Entrant, FullNodeStore, InvalidManifest, InvalidSourcePath, Join,
-    JoinAs, Joining, KnownNodes, Manifest, OpenStoreError, Opened, Quorums, SourcePath, SpaceStore,
-    StorePaths, blob_path,
+    JoinAs, Joining, KnownNodes, Manifest, OngoingBackgroundCommand, OpenStoreError, Opened,
+    Quorums, SourcePath, SpaceStore, StorePaths, blob_path,
 };
 pub use tools::{
     LIFELINE, development_tool_specs, development_tools, native_tool_specs, native_tools,

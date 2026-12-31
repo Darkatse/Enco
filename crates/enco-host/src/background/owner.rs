@@ -4,13 +4,13 @@
 //! of the commands, and stops those that are to stop.
 use super::{
     LeftRunning, NotStopped,
-    output_file::{OutputFile, last_part_in},
+    output_file::{OutputFile, last_part_in, remove_old_files},
 };
 use crate::{
     clock::wait_until,
     command_process::{CommandProcess, Ended, Progress},
     limits::{COMMAND_LINE_CHARS, COMMAND_RETRY_PAUSE},
-    store::{AwaitedCommand, FullNodeStore},
+    store::{FullNodeStore, OngoingBackgroundCommand},
 };
 use enco_core::*;
 use enco_kernel::{Clock, SessionChange, Store, StoreError, one_line};
@@ -22,7 +22,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// What the tools ask of the owner.
+/// What is asked of the owner.
 pub(super) enum Request {
     /// Keep this command running. The answer is what its call settles with, and the last part of what
     /// it has written so far.
@@ -36,14 +36,18 @@ pub(super) enum Request {
         call: CallId,
         answer: StopAnswer,
     },
+    /// List the commands of `session`, or of every Session, that have not ended yet.
+    List {
+        session: Option<SessionId>,
+        answer: oneshot::Sender<Result<Vec<OngoingBackgroundCommand>, StoreError>>,
+    },
 }
 
 type StopAnswer = oneshot::Sender<Result<(), NotStopped>>;
 
 /// A command that runs here. The task that follows it has its process.
 struct Running {
-    session: SessionId,
-    command: BackgroundCommand,
+    ongoing: OngoingBackgroundCommand,
     /// Has the task stop it.
     stop: CancellationToken,
     /// Who waits for it to be stopped.
@@ -103,6 +107,7 @@ impl Owner {
         // Listened to before every Session is looked at, so nothing that changes after is missed.
         let mut logs = self.store.log_changes();
         let mut inboxes = self.store.inbox_changes();
+        let mut applied = self.store.applied();
         self.reconcile(SessionChange::Any).await;
         loop {
             let retry_at = self.retry_at;
@@ -118,6 +123,9 @@ impl Owner {
                 },
                 changed = logs.next() => self.reconcile(changed).await,
                 changed = inboxes.next() => self.reconcile(changed).await,
+                // The control plane may have archived a root, which changes no Log or Inbox here
+                // when another node holds it.
+                Ok(()) = applied.changed() => self.reconcile(SessionChange::Any).await,
                 () = wait_until(retry_at) => {
                     self.retry_at = None;
                     self.tell_untold().await;
@@ -131,7 +139,7 @@ impl Owner {
     async fn answer(&mut self, request: Request) {
         match request {
             Request::Keep { left, answer } => {
-                let session = left.session;
+                let session = left.session.id;
                 // The call may have been given up meanwhile; the command goes on all the same.
                 let _ = answer.send(self.keep(*left).await);
                 // The Session may have been halted meanwhile as well.
@@ -142,19 +150,24 @@ impl Owner {
                 call,
                 answer,
             } => match self.running.get_mut(&call) {
-                Some(running) if running.session == session => {
+                Some(running) if running.ongoing.session.id == session => {
                     running.waiting.push(answer);
                     running.stop.cancel();
                 }
                 _ => {
-                    let of_session = self.running_of(session);
-                    let _ = answer.send(Err(NotStopped::NotRunning(of_session)));
+                    let running = self.running_of(Some(session));
+                    let running = running.map(|running| running.ongoing.clone()).collect();
+                    let _ = answer.send(Err(NotStopped::NotRunning(running)));
                 }
             },
+            Request::List { session, answer } => {
+                let _ = answer.send(self.ongoing(session).await);
+            }
         }
     }
 
-    /// Have the output of a command go to a file from now on, and follow the command to its end.
+    /// Have the output of a command go to a file from now on, and follow the command to its end. The
+    /// files that are old make room first.
     async fn keep(&mut self, left: LeftRunning) -> io::Result<(BackgroundCommand, String)> {
         let LeftRunning {
             session,
@@ -164,8 +177,14 @@ impl Owner {
             process,
             written,
         } = left;
-        let commands = self.home.data().join("commands");
-        let path = commands.join(format!("{call}.out"));
+        let directory = self.home.data().join("commands");
+        tokio::fs::create_dir_all(&directory).await?;
+        let in_use = self.running.keys().copied().map(output_file_name).collect();
+        if let Err(error) = remove_old_files(&directory, &in_use).await {
+            // They are left to the next command that goes on.
+            tracing::warn!(%error, "old output of commands in the background is not removed");
+        }
+        let path = directory.join(output_file_name(call));
         let output = OutputFile::create(&path, &written.into_text()).await?;
         let so_far = output.last_part().to_owned();
         let command = BackgroundCommand {
@@ -175,9 +194,12 @@ impl Owner {
             output_file: self.home.portable(&path),
         };
         let running = Running {
-            session,
-            command: command.clone(),
-            stop: self.follow(call, process, output),
+            ongoing: OngoingBackgroundCommand {
+                session,
+                call,
+                command: command.clone(),
+            },
+            stop: self.start_following(call, process, output),
             waiting: Vec::new(),
         };
         self.running.insert(call, running);
@@ -185,7 +207,7 @@ impl Owner {
     }
 
     /// Start the task that follows the command of `call`. The token has it stop the command.
-    fn follow(
+    fn start_following(
         &mut self,
         call: CallId,
         process: Box<CommandProcess>,
@@ -197,13 +219,33 @@ impl Owner {
         stop
     }
 
-    /// The commands of `session` that run here.
-    fn running_of(&self, session: SessionId) -> Vec<(CallId, BackgroundCommand)> {
-        let of_session = self.running.iter();
-        of_session
-            .filter(|(_, running)| running.session == session)
-            .map(|(call, running)| (*call, running.command.clone()))
-            .collect()
+    /// The commands of `session`, or of every Session, that have not ended yet, in the order they
+    /// were started.
+    ///
+    /// Of its own node only this loop can tell. The Log says nothing of a command when the answer to
+    /// its call was lost, and still has one that has ended while its end is untold.
+    async fn ongoing(
+        &self,
+        session: Option<SessionId>,
+    ) -> Result<Vec<OngoingBackgroundCommand>, StoreError> {
+        let mut ongoing = self.store.awaited_background_commands(session).await?;
+        ongoing.retain(|awaited| !self.is_on_this_node(&awaited.command));
+        let running = self.running_of(session);
+        ongoing.extend(running.map(|running| running.ongoing.clone()));
+        ongoing.sort_by_key(|ongoing| ongoing.command.started_at);
+        Ok(ongoing)
+    }
+
+    /// The commands of `session`, or of every Session, that run here.
+    fn running_of(&self, session: Option<SessionId>) -> impl Iterator<Item = &Running> {
+        let running = self.running.values();
+        running.filter(move |running| {
+            session.is_none_or(|session| session == running.ongoing.session.id)
+        })
+    }
+
+    fn is_on_this_node(&self, command: &BackgroundCommand) -> bool {
+        command.node.id == self.store.node().id
     }
 
     /// The command of `call` has ended: tell its Session, and then whoever waits for that.
@@ -211,11 +253,11 @@ impl Owner {
         if let Some(running) = self.running.remove(&call) {
             let ended = BackgroundCommandEnded {
                 call,
-                command: running.command,
+                command: running.ongoing.command,
                 end,
                 output,
             };
-            self.tell(running.session, ended).await;
+            self.tell(running.ongoing.session.id, ended).await;
             for waiting in running.waiting {
                 let _ = waiting.send(Ok(()));
             }
@@ -232,7 +274,7 @@ impl Owner {
         output: OutputFile,
     ) {
         tracing::error!(%error, %call, "a command in the background could not be stopped");
-        let stop = self.follow(call, process, output);
+        let stop = self.start_following(call, process, output);
         if let Some(running) = self.running.get_mut(&call) {
             running.stop = stop;
             for waiting in running.waiting.drain(..) {
@@ -242,7 +284,7 @@ impl Owner {
         }
     }
 
-    /// Bring the commands here in line with the Log and the Inbox of the Session that `changed`.
+    /// Bring the commands here in line with what the store has of the Session that `changed`.
     ///
     /// Either side may know of a command that the other does not. The Log need not say that a command
     /// here goes on, and a command that the Log tells of may have ended with Enco.
@@ -256,17 +298,16 @@ impl Owner {
             self.tell_cut_off(session).await
         };
         if let Err(error) = reconciled.await {
-            tracing::error!(%error, "the commands in the background may differ from what the Logs say");
+            tracing::error!(%error, "the commands in the background are not in line with their Sessions yet");
             self.retry_soon();
         }
     }
 
-    /// Stop the commands of `session`, or of every Session, that a halt came after.
+    /// Stop the commands of `session`, or of every Session, that a halt or an archive came after.
     async fn stop_halted(&self, session: Option<SessionId>) -> Result<(), StoreError> {
-        for (call, running) in &self.running {
-            if session.is_none_or(|session| session == running.session)
-                && self.store.halted_since(running.session, *call).await?
-            {
+        for running in self.running_of(session) {
+            let OngoingBackgroundCommand { session, call, .. } = &running.ongoing;
+            if self.store.halted_since(session.id, *call).await? {
                 running.stop.cancel();
             }
         }
@@ -276,14 +317,14 @@ impl Owner {
     /// Tell `session`, or every Session, which of the commands it waits for were cut off: those that
     /// ran on this node, and that it no longer has because Enco stopped.
     async fn tell_cut_off(&mut self, session: Option<SessionId>) -> Result<(), StoreError> {
-        for awaited in self.store.awaited_commands(session).await? {
-            let AwaitedCommand {
+        for awaited in self.store.awaited_background_commands(session).await? {
+            let OngoingBackgroundCommand {
                 session,
                 call,
                 command,
             } = awaited;
-            let is_here = self.running.contains_key(&call) || self.untold.contains_key(&call);
-            if command.node.id != self.store.node().id || is_here {
+            let is_at_hand = self.running.contains_key(&call) || self.untold.contains_key(&call);
+            if !self.is_on_this_node(&command) || is_at_hand {
                 continue;
             }
             let output = last_part_in(&self.home.expand(&command.output_file)).await;
@@ -293,7 +334,7 @@ impl Owner {
                 end: BackgroundCommandEnd::CutOff,
                 output: output.unwrap_or_default(),
             };
-            self.tell(session, ended).await;
+            self.tell(session.id, ended).await;
         }
         Ok(())
     }
@@ -364,6 +405,11 @@ impl Owner {
         }
         self.tell_untold().await;
     }
+}
+
+/// The name of the file that the output of the command of `call` goes to.
+fn output_file_name(call: CallId) -> String {
+    format!("{call}.out")
 }
 
 /// What a task returned. The tasks here are never cancelled, so one that returned nothing panicked.

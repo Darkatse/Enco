@@ -3,16 +3,20 @@
 //! A process, its output and the means to stop it are on the machine that started it, so one owner
 //! there has them all. It has a command from before the call that started it returns until the end
 //! of the command is in the Inbox of its Session, whichever node holds that Session by then.
-//! Whether the Session still waits for the command, or was halted since, is not kept here: its Log
-//! and its Inbox say so.
+//! Whether the Session still waits for the command, or was halted since, is not kept here: the store
+//! says so. The files that the output goes to are the owner's as well, and it removes those that are
+//! old.
 mod output_file;
 mod owner;
 
 use crate::{
-    command_process::CommandProcess, following::Following, output::BothEnds, store::FullNodeStore,
+    command_process::CommandProcess,
+    following::Following,
+    output::BothEnds,
+    store::{FullNodeStore, OngoingBackgroundCommand},
 };
 use enco_core::*;
-use enco_kernel::Clock;
+use enco_kernel::{Clock, KernelError};
 use owner::{Owner, Request};
 use std::{io, sync::Arc};
 use tokio::{
@@ -23,7 +27,7 @@ use tokio::{
 /// This node's commands in the background.
 ///
 /// It keeps the commands running that calls wait for no longer, tells their Sessions how they
-/// ended, and stops them.
+/// ended, and stops them. It also says which have not ended yet, here and on the other nodes.
 pub struct BackgroundCommands {
     clock: Arc<dyn Clock>,
     requests: mpsc::UnboundedSender<Request>,
@@ -32,7 +36,7 @@ pub struct BackgroundCommands {
 
 /// A command that a call left running: it had not ended when the call stopped waiting for it.
 pub(crate) struct LeftRunning {
-    pub session: SessionId,
+    pub session: SessionRef,
     pub call: CallId,
     /// The whole command line.
     pub line: String,
@@ -47,7 +51,7 @@ pub(crate) struct LeftRunning {
 pub(crate) enum NotStopped {
     /// The Session has no command with this ID running here; it has these.
     #[error("no such command is running")]
-    NotRunning(Vec<(CallId, BackgroundCommand)>),
+    NotRunning(Vec<OngoingBackgroundCommand>),
     /// The command goes on.
     #[error("it could not be stopped and runs on: {0}")]
     Failed(io::Error),
@@ -99,6 +103,19 @@ impl BackgroundCommands {
             answer,
         });
         stopped.await.unwrap_or(Err(NotStopped::ShuttingDown))
+    }
+
+    /// The commands of `session`, or of every Session, that have not ended yet, in the order they
+    /// were started.
+    ///
+    /// Those on this node are the ones that run here now. One on another node counts until this
+    /// node hears that it has ended.
+    pub(crate) async fn ongoing(
+        &self,
+        session: Option<SessionId>,
+    ) -> Result<Vec<OngoingBackgroundCommand>, KernelError> {
+        let ongoing = self.ask(|answer| Request::List { session, answer }).await;
+        Ok(ongoing.ok_or(KernelError::ShuttingDown)??)
     }
 
     /// Ask the owner, and wait for its answer; none when it is shutting down.

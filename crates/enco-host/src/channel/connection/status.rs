@@ -22,6 +22,10 @@ impl Connection {
         let (name, profile) = (&overview.session.name, &overview.session.profile);
         let title = format!("**{}** · profile {}", code(name), code(profile.as_str()));
         let mut facts = self.facts(&overview);
+        let commands = self.node_overview.background_commands(session).await?;
+        if !commands.is_empty() {
+            facts.push(("In the background", commands.join("; ")));
+        }
         let mut notes = Vec::from_iter(input_limit(&overview));
         if asked.kind.private() {
             facts.push(("Enco", self.node_overview.build()));

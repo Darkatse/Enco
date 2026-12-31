@@ -7382,7 +7382,7 @@ pub enum SessionChange {
 Which Session changed, as far as the listener can tell.
 
 - `One` — This one changed.
-- `Any` — Any may have: the listener fell so far behind that it missed some changes.
+- `Any` — Any may have, as when the listener fell so far behind that it missed some changes.
 
 Implements:
 

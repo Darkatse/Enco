@@ -1,9 +1,9 @@
-//! The file that the output of a command in the background goes to.
+//! The files that the output of commands in the background goes to.
 use crate::{
-    limits::{COMMAND_OUTPUT_FILE_BYTES, COMMAND_OUTPUT_LAST_BYTES},
+    limits::{COMMAND_OUTPUT_FILE_BYTES, COMMAND_OUTPUT_FILE_KEPT_FOR, COMMAND_OUTPUT_LAST_BYTES},
     output::LastPart,
 };
-use std::{io, path::Path};
+use std::{collections::BTreeSet, io, path::Path};
 use tokio::{fs::File, io::AsyncWriteExt};
 
 /// The output of a command, written to a file up to a limit, with its last part at hand.
@@ -21,9 +21,6 @@ pub(super) struct OutputFile {
 impl OutputFile {
     /// Create the file at `path` with what the command has written `so_far`.
     pub async fn create(path: &Path, so_far: &str) -> io::Result<Self> {
-        if let Some(directory) = path.parent() {
-            tokio::fs::create_dir_all(directory).await?;
-        }
         let mut file = File::create_new(path).await?;
         file.write_all(so_far.as_bytes()).await?;
         file.flush().await?;
@@ -71,6 +68,28 @@ pub(super) async fn last_part_in(path: &Path) -> Option<String> {
     // Enco may have stopped in the middle of writing a character.
     let output = String::from_utf8_lossy(&output);
     Some(last_part(&output).text().to_owned())
+}
+
+/// Remove the files in `directory` that nothing was written to for as long as such a file is kept,
+/// but for those named in `in_use`, whose commands still run.
+pub(super) async fn remove_old_files(
+    directory: &Path,
+    in_use: &BTreeSet<String>,
+) -> io::Result<()> {
+    let mut files = tokio::fs::read_dir(directory).await?;
+    while let Some(file) = files.next_entry().await? {
+        let name = file.file_name();
+        if name.to_str().is_some_and(|name| in_use.contains(name)) {
+            continue;
+        }
+        let written_at = file.metadata().await?.modified()?;
+        // One written to later than now, by a clock that was set since, is not old.
+        let unwritten_for = written_at.elapsed().unwrap_or_default();
+        if unwritten_for > COMMAND_OUTPUT_FILE_KEPT_FOR {
+            tokio::fs::remove_file(file.path()).await?;
+        }
+    }
+    Ok(())
 }
 
 fn last_part(output: &str) -> LastPart {

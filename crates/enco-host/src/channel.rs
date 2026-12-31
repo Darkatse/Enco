@@ -100,7 +100,7 @@ pub struct ChannelDeps {
     pub store: Arc<FullNodeStore>,
     /// Gives an input the time it arrived.
     pub clock: Arc<dyn Clock>,
-    /// Says where a Session is that another node holds.
+    /// Says what `/status` and the receipts show of this node beside a Session.
     pub node_overview: crate::status::NodeOverview,
 }
 

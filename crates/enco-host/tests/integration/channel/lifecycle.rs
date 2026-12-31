@@ -6,6 +6,7 @@ async fn archive_listing_and_invalid_child_selection_are_receipts_not_connection
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("before archive"), reply("after archive")]);
     let Harness {
+        deps,
         kernel,
         store,
         adapter,
@@ -14,7 +15,7 @@ async fn archive_listing_and_invalid_child_selection_are_receipts_not_connection
         mut sending,
         ..
     } = harness(dir.path(), provider).await;
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("hello".into()))])
@@ -88,7 +89,7 @@ async fn archive_listing_and_invalid_child_selection_are_receipts_not_connection
     ));
     channel.shutdown().await.unwrap();
     // Restoring a connection that followed archived identities must also remain healthy.
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(6, Action::Sessions)])
@@ -109,6 +110,7 @@ async fn named_archive_stops_following_and_halt_without_a_route_only_reports_abs
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("first")]);
     let Harness {
+        deps,
         kernel,
         store,
         adapter,
@@ -117,7 +119,7 @@ async fn named_archive_stops_following_and_halt_without_a_route_only_reports_abs
         mut sending,
         ..
     } = harness(dir.path(), provider).await;
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Halt(None))])
@@ -202,9 +204,8 @@ async fn owner_takes_over_a_child_in_a_conversation_without_waking_its_parent() 
         ("fixture".to_owned(), to_fixture),
         ("worker".to_owned(), to_worker),
     ]));
-    let (kernel, store) =
-        kernel_configured(dir.path(), Arc::new(queues), document, vec![], |_| {}).await;
     let Harness {
+        deps,
         kernel,
         store,
         adapter,
@@ -212,8 +213,8 @@ async fn owner_takes_over_a_child_in_a_conversation_without_waking_its_parent() 
         mut polling,
         mut sending,
         ..
-    } = controlled(kernel, store);
-    let channel = start(&kernel, &store, &adapter).await;
+    } = harness_configured(dir.path(), Arc::new(queues), document).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("delegate".into()))])
@@ -273,7 +274,7 @@ async fn a_halt_is_accepted_with_the_update_that_brings_it() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("first")]);
     let mut h = harness(dir.path(), provider).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     let message = Action::Message("hello".into());
     let (text, _) = conversation::command(&mut h, update(1, message)).await;
@@ -315,16 +316,27 @@ async fn halting_and_archiving_a_stopped_session_answer_the_owner_and_keep_the_c
             ],
         )
         .unwrap();
-    let deps = kernel_deps(dir.path(), store.clone(), registry, None, Some(development)).await;
+    let background = background_commands(&store, dir.path());
+    let deps = kernel_deps_with(
+        dir.path(),
+        store.clone(),
+        registry,
+        None,
+        Some(development),
+        background.clone(),
+    )
+    .await;
+    let kernel = Arc::new(Kernel::start(deps).await.unwrap());
     let Harness {
+        deps,
         kernel,
         adapter,
         updates,
         mut polling,
         mut sending,
         ..
-    } = controlled(Kernel::start(deps).await.unwrap(), store.clone());
-    let channel = start(&kernel, &store, &adapter).await;
+    } = controlled(channel_deps(&kernel, &store, &background));
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Halt(Some("broken".into())))])
@@ -368,9 +380,8 @@ async fn halting_and_archiving_a_stopped_session_answer_the_owner_and_keep_the_c
 async fn what_a_session_answered_before_its_archive_is_delivered_later() {
     let dir = tempfile::tempdir().unwrap();
     let (provider, [mut prompts, _backup]) = sides::provider();
-    let (kernel, store) = kernel(dir.path(), provider).await;
-    let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let mut h = harness(dir.path(), provider).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     conversation::command(&mut h, update(1, Action::SelectSession("work".into()))).await;
     let work = h.kernel.find_session("work").await.unwrap();
@@ -399,7 +410,7 @@ async fn what_a_session_answered_before_its_archive_is_delivered_later() {
     finish(&mut entries).await;
     h.kernel.archive("work").await.unwrap();
 
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     let answer = receive(&mut h.sending).await;
     assert_eq!(answer.text, "two hours");
     answer.result.send(Ok(())).unwrap();

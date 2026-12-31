@@ -13,7 +13,7 @@ use enco_host::{
     self_status_spec, stand_in,
     status::{NodeOverview, StatusTool, give_reports},
 };
-use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, RegistryDeps, Store};
+use enco_kernel::{FactoryPlugin, Kernel, KernelDeps, Registry, RegistryDeps, Store};
 use enco_wasm::{WasmRuntime, plugin_limits};
 use std::sync::Arc;
 
@@ -112,22 +112,8 @@ pub(crate) async fn compose(base: Base, paths: &Paths) -> Result<FullNode> {
     let background = BackgroundCommands::start(store.clone(), paths.home.clone(), clock.clone());
     let node = store.node().id;
     let mut tools = native_tools(node, paths.home.clone(), vault.clone(), background.clone())?;
-    let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
-    let development =
-        open_development(paths, store.clone(), runtime.clone(), vault.clone()).await?;
-    let registry = development
-        .open(RegistryDeps {
-            host_tool_names: host_tool_names()?,
-            lifeline: LIFELINE.iter().map(|s| s.to_string()).collect(),
-            store: store.clone(),
-            runtime,
-            secrets: vault.clone(),
-            factory: factory()?,
-            composer: FACTORY_COMPOSER.parse()?,
-            owners: enco_host::TABLE_OWNERS.into(),
-            clock: clock.clone(),
-        })
-        .await?;
+    let (development, registry) =
+        open_development(paths, store.clone(), vault.clone(), clock.clone()).await?;
     let home_following = development.clone().follow(registry.clone());
     // Follow before the first write, so no view published in between is missed.
     let manual = development.manual().clone().follow(registry.clone());
@@ -141,8 +127,12 @@ pub(crate) async fn compose(base: Base, paths: &Paths) -> Result<FullNode> {
     .await?;
     tools.extend(memory_tools(memories.clone())?);
     tools.extend(development_tools(development.clone(), registry.clone())?);
-    let (status, status_binder) =
-        StatusTool::new(base.host.clone(), development.clone(), store.clone());
+    let (status, status_binder) = StatusTool::new(
+        base.host.clone(),
+        development.clone(),
+        store.clone(),
+        background.clone(),
+    );
     tools.push(status);
     let deps = KernelDeps {
         store: store.clone(),
@@ -155,7 +145,12 @@ pub(crate) async fn compose(base: Base, paths: &Paths) -> Result<FullNode> {
         clock: clock.clone(),
     };
     let kernel = Arc::new(Kernel::start(deps).await?);
-    let overview = NodeOverview::new(base.host.build.clone(), kernel.clone(), store.clone());
+    let overview = NodeOverview::new(
+        base.host.build.clone(),
+        kernel.clone(),
+        store.clone(),
+        background.clone(),
+    );
     let channel_deps = ChannelDeps {
         kernel: kernel.clone(),
         store: store.clone(),
@@ -191,25 +186,41 @@ pub(crate) async fn compose(base: Base, paths: &Paths) -> Result<FullNode> {
     })
 }
 
-/// Build the home's development owner after writing this host's SDK files into `paths.home`.
+/// Build the owner of the development of the home at `paths`, which gets this host's SDK files
+/// first, and have it open the registry with what this host ships.
 async fn open_development(
     paths: &Paths,
     store: Arc<FullNodeStore>,
-    runtime: Arc<WasmRuntime>,
     vault: Arc<Vault>,
-) -> Result<Arc<Development>> {
+    clock: Arc<SystemClock>,
+) -> Result<(Arc<Development>, Arc<Registry>)> {
+    let runtime = Arc::new(WasmRuntime::new(vault.clone())?);
     let sdk = sdk()?;
     sdk.write(&paths.home).await?;
     let manual = Manual::new(&paths.home, MANUAL_FILES, plugin_limits(), store.clone())?;
-    Ok(Development::new(
+    let development = Development::new(
         paths.home.clone(),
         sdk,
         FactorySources::new(FACTORY_SOURCES)?,
         manual,
-        store,
-        runtime,
-        vault,
-    ))
+        store.clone(),
+        runtime.clone(),
+        vault.clone(),
+    );
+    let registry = development
+        .open(RegistryDeps {
+            host_tool_names: host_tool_names()?,
+            lifeline: LIFELINE.map(String::from).into(),
+            store,
+            runtime,
+            secrets: vault,
+            factory: factory()?,
+            composer: FACTORY_COMPOSER.parse()?,
+            owners: enco_host::TABLE_OWNERS.into(),
+            clock,
+        })
+        .await?;
+    Ok((development, registry))
 }
 
 /// The plugins shipped in this binary.

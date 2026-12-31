@@ -7,7 +7,7 @@ use tokio::sync::broadcast;
 pub enum SessionChange {
     /// This one changed.
     One(SessionId),
-    /// Any may have: the listener fell so far behind that it missed some changes.
+    /// Any may have, as when the listener fell so far behind that it missed some changes.
     Any,
 }
 

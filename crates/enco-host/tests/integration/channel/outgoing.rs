@@ -11,8 +11,8 @@ async fn settled_message_arrives_before_the_same_rounds_shell_finishes() {
         reply("finished"),
     ]);
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
@@ -28,7 +28,7 @@ async fn settled_message_arrives_before_the_same_rounds_shell_finishes() {
             .unwrap()
             .success()
     );
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("start".into()))])
@@ -82,8 +82,8 @@ async fn restart_delivers_recorded_files_and_continues_after_missing_blobs() {
         reply("finished"),
     ]);
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
@@ -95,7 +95,7 @@ async fn restart_delivers_recorded_files_and_continues_after_missing_blobs() {
     std::fs::write(workspace.join("kept.txt"), "original bytes").unwrap();
     let session = kernel.open_session("main").await.unwrap();
     let mut entries = kernel.subscribe(session.id).await.unwrap();
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("seed".into()))])
@@ -128,7 +128,7 @@ async fn restart_delivers_recorded_files_and_continues_after_missing_blobs() {
     let path = enco_host::blob_path(&dir.path().join("blobs"), &missing.content);
     std::fs::remove_file(path).unwrap();
     std::fs::write(workspace.join("kept.txt"), "changed bytes").unwrap();
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     let file = receive(&mut sending).await;
     assert_eq!(file.text, "");
@@ -161,6 +161,7 @@ async fn restart_delivers_recorded_files_and_continues_after_missing_blobs() {
 async fn a_split_failure_settles_as_failed_before_any_send_instead_of_recovering_as_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let Harness {
+        deps,
         kernel,
         store,
         adapter,
@@ -169,7 +170,7 @@ async fn a_split_failure_settles_as_failed_before_any_send_instead_of_recovering
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![reply("reply")])).await;
     adapter.split_failure.store(true, Ordering::SeqCst);
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("input".into()))])
@@ -193,8 +194,8 @@ async fn deliveries_and_receipts_share_pacing_and_started_waits_finish_on_stop()
     use std::{future::Future, task::Poll};
     let dir = tempfile::tempdir().unwrap();
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
@@ -210,7 +211,7 @@ async fn deliveries_and_receipts_share_pacing_and_started_waits_finish_on_stop()
         jitter_ms: 0,
     });
     adapter.split_lines.store(true, Ordering::SeqCst);
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("start".into()))])
@@ -268,15 +269,15 @@ async fn a_gone_conversation_is_sent_nothing_until_it_is_written_in() {
         reply("third"),
     ]);
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
         mut sending,
         ..
     } = harness(dir.path(), provider).await;
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("start".into()))])

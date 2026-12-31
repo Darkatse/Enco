@@ -704,14 +704,41 @@ pub async fn kernel_configured_composer(
     composer: Arc<dyn Composer>,
     configure: impl FnOnce(&mut KernelDeps),
 ) -> (Kernel, Arc<FullNodeStore>) {
+    let started = started(root, provider, document, tools, composer, configure).await;
+    (started.kernel, started.store)
+}
+
+/// A node that a test started.
+pub struct Started {
+    pub kernel: Kernel,
+    pub store: Arc<FullNodeStore>,
+    pub background: Arc<BackgroundCommands>,
+}
+
+/// As [`kernel_configured_composer`], with the owner of the node's commands in the background.
+pub async fn started(
+    root: &Path,
+    provider: Arc<dyn Provider>,
+    document: serde_json::Value,
+    tools: Vec<Arc<dyn Tool>>,
+    composer: Arc<dyn Composer>,
+    configure: impl FnOnce(&mut KernelDeps),
+) -> Started {
     let runtime = factory_runtime(fixture(provider, ScriptedProvider::new(vec![])));
     runtime.insert(COMPOSER_BYTES, composer_loaded(composer));
     let extra = tools.iter().map(|tool| tool.spec()).collect();
     let (development, registry, store) = scripted_home(root, runtime, document, extra).await;
-    let mut deps = kernel_deps(root, store.clone(), registry, None, Some(development)).await;
+    let background = background_commands(&store, root);
+    let development = Some(development);
+    let owner = background.clone();
+    let mut deps = kernel_deps_with(root, store.clone(), registry, None, development, owner).await;
     deps.tools.extend(tools);
     configure(&mut deps);
-    (Kernel::start(deps).await.unwrap(), store)
+    Started {
+        kernel: Kernel::start(deps).await.unwrap(),
+        store,
+        background,
+    }
 }
 
 /// A node whose Kernel and Memories follow one registry; the provider serves both uses.

@@ -14,7 +14,7 @@ async fn files_and_images_keep_protocol_order_and_quoted_documents_are_stored() 
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("received")]);
     let mut h = harness(dir.path(), provider.clone()).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     let content = MessageContent {
         text: "inspect these".into(),
@@ -104,11 +104,10 @@ async fn an_open_group_accepts_a_members_document() {
     let provider = ScriptedProvider::new(vec![reply("received")]);
     let mut document = configuration();
     document["profile"]["group"] = json!({"reply": ["reply"], "compaction": ["compaction"], "tools": [], "owner_context": false, "requires_lifeline": false});
-    let (kernel, store) = kernel_configured(dir.path(), provider, document, vec![], |_| {}).await;
-    let mut h = controlled(kernel, store);
+    let mut h = harness_configured(dir.path(), provider, document).await;
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&h.kernel, &h.store, &h.adapter, policy).await;
+    let channel = start_with(&h.deps, &h.adapter, policy).await;
     receive(&mut h.polling).await;
     let mut open = update(1, Action::Everyone(Some(true)));
     open.input.direct = false;

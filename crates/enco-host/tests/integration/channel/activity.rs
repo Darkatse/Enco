@@ -11,8 +11,8 @@ async fn progress_tracks_tools_and_shows_presence_until_the_reply_deletes_the_ca
         reply("finished"),
     ]);
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
@@ -31,7 +31,7 @@ async fn progress_tracks_tools_and_shows_presence_until_the_reply_deletes_the_ca
             .unwrap()
             .success()
     );
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     assert!(channel.status().await.unwrap().menu_failure.is_some());
     updates
@@ -78,7 +78,7 @@ async fn progress_tracks_tools_and_shows_presence_until_the_reply_deletes_the_ca
     let mut entries = kernel.subscribe(session.id).await.unwrap();
     tokio::fs::write(&gate, b"done\n").await.unwrap();
     finish(&mut entries).await;
-    let replacement = start(&kernel, &store, &adapter).await;
+    let replacement = start(&deps, &adapter).await;
     receive(&mut polling).await;
     let reply = receive(&mut sending).await;
     assert_eq!(reply.text, "finished");
@@ -98,15 +98,15 @@ async fn progress_tracks_tools_and_shows_presence_until_the_reply_deletes_the_ca
 async fn answers_wait_for_acknowledgment_without_blocking_acceptance() {
     let dir = tempfile::tempdir().unwrap();
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
         mut sending,
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     let (acknowledged, gate) = oneshot::channel();
     *adapter.acknowledgment.lock().await = Some(gate);
@@ -168,8 +168,8 @@ async fn shutdown_drains_creation_and_replacement_does_not_repeat_failed_or_unkn
             reply("finished"),
         ]);
         let Harness {
+            deps,
             kernel,
-            store,
             adapter,
             updates,
             mut polling,
@@ -186,7 +186,7 @@ async fn shutdown_drains_creation_and_replacement_does_not_repeat_failed_or_unkn
                 .unwrap()
                 .success()
         );
-        let channel = Arc::new(start(&kernel, &store, &adapter).await);
+        let channel = Arc::new(start(&deps, &adapter).await);
         receive(&mut polling).await;
         updates
             .send(vec![update(1, Action::Message("work".into()))])
@@ -205,7 +205,7 @@ async fn shutdown_drains_creation_and_replacement_does_not_repeat_failed_or_unkn
         fault.failure.retryable = false;
         created.result.send(Err(fault)).unwrap();
         shutdown.await.unwrap().unwrap();
-        let replacement = start(&kernel, &store, &adapter).await;
+        let replacement = start(&deps, &adapter).await;
         receive(&mut polling).await;
         updates
             .send(vec![update(2, Action::Sessions)])
@@ -232,10 +232,9 @@ async fn a_presence_only_view_cancels_without_creating_or_removing_a_message() {
         "fixture".into(),
         send,
     )])));
-    let (kernel, store) = kernel(dir.path(), provider).await;
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
@@ -243,9 +242,9 @@ async fn a_presence_only_view_cancels_without_creating_or_removing_a_message() {
         mut activity,
         mut presence,
         ..
-    } = controlled(kernel, store);
+    } = harness(dir.path(), provider).await;
     adapter.activity_enabled.store(true, Ordering::SeqCst);
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("work".into()))])
@@ -287,21 +286,20 @@ async fn a_group_card_retries_creation_and_removal_after_the_protocols_retry_aft
     )])));
     let mut document = configuration();
     document["profile"]["group"] = json!({"reply":["reply"],"compaction":["compaction"],"tools":[],"owner_context":false,"requires_lifeline":false});
-    let (kernel, store) = kernel_configured(dir.path(), provider, document, vec![], |_| {}).await;
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
         mut sending,
         mut activity,
         ..
-    } = controlled(kernel, store);
+    } = harness_configured(dir.path(), provider, document).await;
     adapter.activity_enabled.store(true, Ordering::SeqCst);
     let mut policy = settings();
     policy.group_profile = Some("group".parse().unwrap());
-    let channel = start_with(&kernel, &store, &adapter, policy).await;
+    let channel = start_with(&deps, &adapter, policy).await;
     receive(&mut polling).await;
     let mut input = update(1, Action::Message("work".into()));
     input.input.direct = false;

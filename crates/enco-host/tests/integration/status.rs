@@ -3,7 +3,7 @@ use crate::support;
 
 use enco_core::*;
 use enco_host::{
-    FullNodeStore,
+    BackgroundCommands, FullNodeStore,
     development::*,
     status::{
         AttentionKind, CallStep, Divergence, FixTarget, OwnerAction, Status, Step, Steps,
@@ -20,6 +20,7 @@ struct Node {
     development: Arc<Development>,
     registry: Arc<Registry>,
     store: Arc<FullNodeStore>,
+    background: Arc<BackgroundCommands>,
     kernel: Kernel,
 }
 
@@ -32,13 +33,15 @@ impl Node {
         }
         let (development, registry, store) =
             scripted_home(root, runtime, configuration(), vec![]).await;
+        let background = background_commands(&store, root);
         let kernel = Kernel::start(
-            kernel_deps(
+            kernel_deps_with(
                 root,
                 store.clone(),
                 registry.clone(),
                 None,
                 Some(development.clone()),
+                background.clone(),
             )
             .await,
         )
@@ -48,6 +51,7 @@ impl Node {
             development,
             registry,
             store,
+            background,
             kernel,
         }
     }
@@ -65,7 +69,14 @@ impl Node {
     }
 
     async fn status(&self, root: &Path) -> Status {
-        current_status(root, &self.development, &self.kernel, &self.store).await
+        current_status(
+            root,
+            &self.development,
+            &self.kernel,
+            &self.store,
+            &self.background,
+        )
+        .await
     }
 
     async fn apply(&self) -> Applied {
@@ -515,13 +526,15 @@ async fn owner_switch_and_stopped_owners_are_reported_from_execution_facts() {
             ],
         )
         .unwrap();
+    let background = background_commands(&store, root.path());
     let kernel = Kernel::start(
-        kernel_deps(
+        kernel_deps_with(
             root.path(),
             store.clone(),
             registry,
             None,
             Some(development.clone()),
+            background.clone(),
         )
         .await,
     )
@@ -535,7 +548,7 @@ async fn owner_switch_and_stopped_owners_are_reported_from_execution_facts() {
     })
     .await;
     kernel.shutdown().await.unwrap();
-    let status = current_status(root.path(), &development, &kernel, &store).await;
+    let status = current_status(root.path(), &development, &kernel, &store, &background).await;
     for kind in ["safe_mode", "scheduler_stopped", "session_stopped"] {
         attention(&status, kind);
     }
@@ -747,19 +760,21 @@ async fn fallback_to_factory_exposes_an_unserved_use_without_inventing_source_to
         )
         .await
         .unwrap();
+    let background = background_commands(&store, root.path());
     let kernel = Kernel::start(
-        kernel_deps(
+        kernel_deps_with(
             root.path(),
             store.clone(),
             registry,
             None,
             Some(development.clone()),
+            background.clone(),
         )
         .await,
     )
     .await
     .unwrap();
-    let status = current_status(root.path(), &development, &kernel, &store).await;
+    let status = current_status(root.path(), &development, &kernel, &store, &background).await;
     assert_eq!(
         attention(&status, "unserved_use")["usage"]["user"],
         "memory.embedding"
@@ -798,19 +813,21 @@ async fn a_table_the_current_host_cannot_read_is_reported_at_its_owner() {
         document,
     )
     .await;
+    let background = background_commands(&store, root.path());
     let kernel = Kernel::start(
-        kernel_deps(
+        kernel_deps_with(
             root.path(),
             store.clone(),
             registry,
             None,
             Some(development.clone()),
+            background.clone(),
         )
         .await,
     )
     .await
     .unwrap();
-    let status = current_status(root.path(), &development, &kernel, &store).await;
+    let status = current_status(root.path(), &development, &kernel, &store, &background).await;
     assert_eq!(
         attention(&status, "invalid_table")["error"]["table"],
         "memory"

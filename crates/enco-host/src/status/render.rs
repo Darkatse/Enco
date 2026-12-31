@@ -2,6 +2,7 @@
 //!
 //! The JSON of a history answer, which carries next steps, is written beside its document.
 mod actions;
+mod background;
 mod channels;
 mod environment;
 mod errors;

@@ -84,7 +84,14 @@ impl Node {
 
     /// The node's status page, read as `self_status` and `enco status` read it.
     pub async fn status(&self) -> enco_host::status::Status {
-        current_status(self.root(), &self.development, &self.kernel, &self.store).await
+        current_status(
+            self.root(),
+            &self.development,
+            &self.kernel,
+            &self.store,
+            &self.background,
+        )
+        .await
     }
 
     /// Shut the node down; its home, which outlives it.

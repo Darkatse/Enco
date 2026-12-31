@@ -130,14 +130,16 @@ async fn supervisor_follows_code_generations_after_settlement_and_has_one_owner_
     document["channel"]["first"] = json!({"plugin": "fixture", "base_url": "https://fixture.invalid", "owner": "owner", "nodes": [NODE]});
     let (development, registry, store) =
         scripted_home(dir.path(), runtime, document.clone(), vec![]).await;
+    let background = background_commands(&store, dir.path());
     let kernel = Arc::new(
         Kernel::start(
-            kernel_deps(
+            kernel_deps_with(
                 dir.path(),
                 store.clone(),
                 registry.clone(),
                 None,
                 Some(development.clone()),
+                background.clone(),
             )
             .await,
         )
@@ -145,7 +147,8 @@ async fn supervisor_follows_code_generations_after_settlement_and_has_one_owner_
         .unwrap(),
     );
     let secrets = secrets(&[]);
-    let supervisor = ChannelSupervisor::start(deps(&kernel, &store), secrets.as_ref());
+    let supervisor =
+        ChannelSupervisor::start(channel_deps(&kernel, &store, &background), secrets.as_ref());
     let original = receive(&mut openings).await.succeed();
     receive(&mut polling).await;
     updates
@@ -211,14 +214,16 @@ async fn a_retrying_opening_holds_up_no_other_connection_and_connects_once_the_s
         vec![],
     )
     .await;
+    let background = background_commands(&store, dir.path());
     let kernel = Arc::new(
         Kernel::start(
-            kernel_deps(
+            kernel_deps_with(
                 dir.path(),
                 store.clone(),
                 registry.clone(),
                 None,
                 Some(development.clone()),
+                background.clone(),
             )
             .await,
         )
@@ -226,7 +231,8 @@ async fn a_retrying_opening_holds_up_no_other_connection_and_connects_once_the_s
         .unwrap(),
     );
     let secrets = secrets(&[]);
-    let supervisor = ChannelSupervisor::start(deps(&kernel, &store), secrets.as_ref());
+    let supervisor =
+        ChannelSupervisor::start(channel_deps(&kernel, &store, &background), secrets.as_ref());
     let first = receive(&mut openings).await;
     let second = receive(&mut openings).await;
     let (offline, ready) = if first.base_url.url().as_str().contains("offline") {
@@ -280,14 +286,16 @@ async fn a_changed_connection_cancels_its_pending_identification_and_a_rejected_
         vec![],
     )
     .await;
+    let background = background_commands(&store, dir.path());
     let kernel = Arc::new(
         Kernel::start(
-            kernel_deps(
+            kernel_deps_with(
                 dir.path(),
                 store.clone(),
                 registry.clone(),
                 None,
                 Some(development.clone()),
+                background.clone(),
             )
             .await,
         )
@@ -295,7 +303,8 @@ async fn a_changed_connection_cancels_its_pending_identification_and_a_rejected_
         .unwrap(),
     );
     let secrets = secrets(&[]);
-    let supervisor = ChannelSupervisor::start(deps(&kernel, &store), secrets.as_ref());
+    let supervisor =
+        ChannelSupervisor::start(channel_deps(&kernel, &store, &background), secrets.as_ref());
     let pending = receive(&mut openings).await;
     document["channel"]["only"]["context"] = json!(1);
     apply(dir.path(), &development, &registry, &document).await;
@@ -375,15 +384,25 @@ async fn an_account_waits_for_its_secret_and_reconnects_alone_when_it_changes() 
     }
     let (development, registry, store) =
         scripted_home(dir.path(), factory_runtime(loaded), document, vec![]).await;
+    let background = background_commands(&store, dir.path());
     let kernel = Arc::new(
         Kernel::start(
-            kernel_deps(dir.path(), store.clone(), registry, None, Some(development)).await,
+            kernel_deps_with(
+                dir.path(),
+                store.clone(),
+                registry,
+                None,
+                Some(development),
+                background.clone(),
+            )
+            .await,
         )
         .await
         .unwrap(),
     );
     let secrets = secrets(&["SECOND_TOKEN"]);
-    let supervisor = ChannelSupervisor::start(deps(&kernel, &store), secrets.as_ref());
+    let supervisor =
+        ChannelSupervisor::start(channel_deps(&kernel, &store, &background), secrets.as_ref());
     let opened = |attempt: OpenAttempt, name: &str| {
         let host = format!("{name}.invalid");
         assert_eq!(attempt.base_url.url().host_str(), Some(host.as_str()));

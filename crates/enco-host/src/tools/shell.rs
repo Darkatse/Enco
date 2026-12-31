@@ -8,6 +8,7 @@ use crate::{
     limits::*,
     output::BothEnds,
     removal::{self, ProtectedDirectories, stand_in},
+    store::OngoingBackgroundCommand,
 };
 use async_trait::async_trait;
 use enco_core::*;
@@ -174,7 +175,7 @@ impl ShellExec {
             Waited::Cancelled => Ok(killed(code::CANCELLED, "command was cancelled and killed")),
             Waited::StillRunning(process, written) => {
                 let left = LeftRunning {
-                    session: ctx.session.id,
+                    session: ctx.session.clone(),
                     call: ctx.call,
                     line,
                     started_at,
@@ -379,7 +380,7 @@ impl Tool for ShellStop {
 /// `running`.
 ///
 /// `node` is this node, given when the Session is on another.
-fn not_running_text(running: &[(CallId, BackgroundCommand)], node: Option<&NodeName>) -> String {
+fn not_running_text(running: &[OngoingBackgroundCommand], node: Option<&NodeName>) -> String {
     let here = node.map_or_else(|| "here".into(), |node| format!("on `{node}`"));
     let mut text = format!(
         "no command of yours with this id is running {here}; when one ends, a message says so."
@@ -387,7 +388,9 @@ fn not_running_text(running: &[(CallId, BackgroundCommand)], node: Option<&NodeN
     if !running.is_empty() {
         let running = running
             .iter()
-            .map(|(call, command)| format!("{call} (`{}`)", command.line));
+            .map(|OngoingBackgroundCommand { call, command, .. }| {
+                format!("{call} (`{}`)", command.line)
+            });
         let running = running.collect::<Vec<_>>().join(", ");
         text.push_str(&format!(" Still running {here}: {running}."));
     }

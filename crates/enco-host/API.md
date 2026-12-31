@@ -31,6 +31,7 @@ Native storage, tools and context policies.
 - struct `MemoryContextSource` — Offers the pinned memories, and the memories recalled for a new message, to each Round.
 - enum `MemoryError` — Why the memories could not be listed or recalled.
 - struct `MemoryList` — Every memory, and which of them this node's index does not cover yet.
+- struct `OngoingBackgroundCommand` — A command in the background that has not ended yet, as far as this node knows.
 - enum `OpenStoreError` — Why opening, founding or joining a store's database could not proceed.
 - struct `Opened` — The store of a member, with its database open and its replica not started.
 - struct `Quorums` — The lists of voters in force in the Raft group, of each of which a majority is needed.
@@ -67,7 +68,7 @@ pub struct BackgroundCommands {
 This node's commands in the background.
 
 It keeps the commands running that calls wait for no longer, tells their Sessions how they
-ended, and stops them.
+ended, and stops them. It also says which have not ended yet, here and on the other nodes.
 
 ### `BackgroundCommands::start`
 
@@ -735,6 +736,34 @@ impl<'de> Deserialize<'de> for MemoryList
 impl Serialize for MemoryList
 ```
 
+## struct `OngoingBackgroundCommand`
+
+`src/store/background.rs`
+
+```rust
+pub struct OngoingBackgroundCommand {
+    pub session: SessionRef,
+    pub call: CallId,
+    pub command: BackgroundCommand,
+}
+```
+
+A command in the background that has not ended yet, as far as this node knows.
+
+- `session` — The Session it belongs to.
+- `call` — The call that started it, whose ID is the ID of the command.
+- `command` — Its command line, where it runs, since when, and where its output goes; in JSON its fields
+  sit beside the others.
+
+Implements:
+
+```rust
+impl Clone for OngoingBackgroundCommand
+impl Debug for OngoingBackgroundCommand
+impl PartialEq for OngoingBackgroundCommand
+impl Serialize for OngoingBackgroundCommand
+```
+
 ## enum `OpenStoreError`
 
 `src/store/error.rs`
@@ -1339,7 +1368,7 @@ What every connection of this node works with.
 - `kernel` — Takes the input, and gives what the Sessions say.
 - `store` — Holds the accounts, and keeps what their connections commit.
 - `clock` — Gives an input the time it arrived.
-- `node_overview` — Says where a Session is that another node holds.
+- `node_overview` — Says what `/status` and the receipts show of this node beside a Session.
 
 Implements:
 
@@ -6596,6 +6625,7 @@ impl Serialize for MissingSecret
 pub struct Node {
     pub member: MemberStatus,
     pub execution: enco_kernel::Status,
+    pub background_commands: Vec<crate::OngoingBackgroundCommand>,
     pub channels: Vec<crate::channel::ChannelStatus>,
     pub secrets: Secrets,
     pub environment: Vec<enco_core::Variable>,
@@ -6608,6 +6638,10 @@ This node: what every member's status says, and what runs here.
   JSON its fields sit directly in `node`.
 - `execution` — Execution state from the kernel, such as safe mode, Sessions and the Scheduler; in JSON
   its fields sit directly in `node`.
+- `background_commands` — The commands in the background that have not ended yet, in the order they were started.
+
+  They are those that run here, and those on other nodes that this one has not heard the end
+  of.
 - `channels` — Configured channels, such as Telegram, with their health and recent delivery failures.
 - `secrets` — The secrets this node keeps and reads; never their values.
 - `environment` — The variables registered for the processes Enco starts, each as a process is given it,
@@ -6635,8 +6669,9 @@ In a private conversation, `/status` shows the node in a few lines: its build, t
 situation in what it executes and in whether the control plane takes its commands. No other node
 is asked, so the lines say nothing of what the others run.
 
-Everywhere it says where a Session is that another node holds, and why an input or a halt waits
-here. To the owner it also says which Sessions this node can take over, and what came of that.
+Everywhere it says where a Session is that another node holds, which of its commands go on in the
+background, and why an input or a halt waits here. To the owner it also says which Sessions this
+node can take over, and what came of that.
 
 ### `status::NodeOverview::waiting`
 
@@ -6704,10 +6739,11 @@ What came of the owner's request that this node take over the tree of `root`.
 ### `status::NodeOverview::new`
 
 ```rust
-pub fn new(build: HostBuild, kernel: Arc<Kernel>, store: Arc<FullNodeStore>) -> Self
+pub fn new(build: HostBuild, kernel: Arc<Kernel>, store: Arc<FullNodeStore>, background: Arc<BackgroundCommands>) -> Self
 ```
 
-The overview of the host built as `build`, where `kernel` runs over `store`.
+The overview of the host built as `build`, where `kernel` runs over `store` and `background`
+has the commands that go on.
 
 Implements:
 
@@ -7153,11 +7189,10 @@ The status as the Markdown document `self_status` shows.
 ### `status::Status::read`
 
 ```rust
-pub async fn read(host: &Host, development: &Development, kernel: &Kernel, store: &FullNodeStore, channels: Option<&ChannelSupervisor>) -> Result<Self, StatusError>
+pub async fn read(host: &Host, development: &Development, kernel: &Kernel, store: &FullNodeStore, background: &BackgroundCommands, channels: Option<&ChannelSupervisor>) -> Result<Self, StatusError>
 ```
 
-Read this node's complete state: what each connected node says of itself, then the home
-against the registry, what the kernel executes, relays and channels.
+Read this node's complete state, and what each connected node says of itself.
 
 The relays are how this node stands with each relay the members' records declare, and
 what of its own record it does not serve.
@@ -7269,7 +7304,7 @@ The `self_status` tool handler, sharing `Status::read` with the CLI daemon.
 ### `status::StatusTool::new`
 
 ```rust
-pub fn new(host: Host, development: Arc<Development>, store: Arc<FullNodeStore>) -> (Arc<Self>, StatusBinder)
+pub fn new(host: Host, development: Arc<Development>, store: Arc<FullNodeStore>, background: Arc<BackgroundCommands>) -> (Arc<Self>, StatusBinder)
 ```
 
 Construct the tool handler before the kernel starts, returning its one-shot binder.

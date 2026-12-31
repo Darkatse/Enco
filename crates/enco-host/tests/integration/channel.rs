@@ -20,7 +20,7 @@ use crate::support;
 use async_trait::async_trait;
 use enco_core::*;
 use enco_host::{
-    FullNodeStore,
+    BackgroundCommands, FullNodeStore,
     channel::{Channel, ChannelDeps, ChannelState, ConnectionSettings},
 };
 use enco_kernel::{
@@ -28,8 +28,9 @@ use enco_kernel::{
     ChannelAttachment as Attachment, ChannelCallError, ChannelCommand,
     ChannelContent as MessageContent, ChannelFault as Fault, ChannelHold,
     ChannelIdentity as Identity, ChannelInput as Input, ChannelMessage, ChannelQuotedMessage,
-    ChannelReading, ChannelSent, ConnectionWrite, ContextError, ContextQuery, ContextSource,
-    Fetched, IdentifiedChannel, Kernel, LogReader, NotSent, OfferedMemories, SessionChange, Store,
+    ChannelReading, ChannelSent, Composer, ConnectionWrite, ContextError, ContextQuery,
+    ContextSource, Fetched, IdentifiedChannel, Kernel, KernelDeps, LogReader, NotSent,
+    OfferedMemories, Provider, SessionChange, Store,
 };
 use serde_json::{Value, json};
 use std::{
@@ -395,6 +396,8 @@ impl Adapter for ControlledChannel {
 
 /// A node with a controlled adapter: the test feeds its updates and observes its polls and sends.
 struct Harness {
+    /// What the connections of the node work with; `kernel` and `store` are from it.
+    deps: ChannelDeps,
     kernel: Arc<Kernel>,
     store: Arc<FullNodeStore>,
     adapter: Arc<ControlledChannel>,
@@ -410,9 +413,27 @@ struct Harness {
     presence: mpsc::UnboundedReceiver<String>,
 }
 
-async fn harness(root: &Path, provider: Arc<ScriptedProvider>) -> Harness {
-    let (kernel, store) = kernel(root, provider).await;
-    controlled(kernel, store)
+async fn harness(root: &Path, provider: Arc<dyn Provider>) -> Harness {
+    harness_configured(root, provider, configuration()).await
+}
+
+/// As [`harness`], with `document` as the configuration.
+async fn harness_configured(root: &Path, provider: Arc<dyn Provider>, document: Value) -> Harness {
+    harness_with(root, provider, document, Arc::new(TestComposer), |_| {}).await
+}
+
+/// As [`harness_configured`], with `composer`, and with `configure` for what the kernel starts
+/// with.
+async fn harness_with(
+    root: &Path,
+    provider: Arc<dyn Provider>,
+    document: Value,
+    composer: Arc<dyn Composer>,
+    configure: impl FnOnce(&mut KernelDeps),
+) -> Harness {
+    let node = started(root, provider, document, vec![], composer, configure).await;
+    let kernel = Arc::new(node.kernel);
+    controlled(channel_deps(&kernel, &node.store, &node.background))
 }
 
 struct Traffic {
@@ -492,7 +513,8 @@ fn traffic_of(account: &'static str) -> Traffic {
     }
 }
 
-fn controlled(kernel: impl Into<Arc<Kernel>>, store: Arc<FullNodeStore>) -> Harness {
+/// A controlled adapter for the node whose connections work with `deps`.
+fn controlled(deps: ChannelDeps) -> Harness {
     let Traffic {
         adapter,
         updates,
@@ -507,8 +529,9 @@ fn controlled(kernel: impl Into<Arc<Kernel>>, store: Arc<FullNodeStore>) -> Harn
         presence,
     } = traffic();
     Harness {
-        kernel: kernel.into(),
-        store,
+        kernel: deps.kernel.clone(),
+        store: deps.store.clone(),
+        deps,
         adapter,
         updates,
         polling,
@@ -537,54 +560,54 @@ fn settings() -> ConnectionSettings {
         name: "controlled".into(),
     }
 }
-fn node_overview(
+
+fn channel_deps(
     kernel: &Arc<Kernel>,
     store: &Arc<FullNodeStore>,
-) -> enco_host::status::NodeOverview {
-    enco_host::status::NodeOverview::new(
-        enco_host::status::HostBuild {
-            version: "test-version".into(),
-            revision: "test-revision".into(),
-        },
-        kernel.clone(),
-        store.clone(),
-    )
-}
-
-fn deps(kernel: &Arc<Kernel>, store: &Arc<FullNodeStore>) -> ChannelDeps {
+    background: &Arc<BackgroundCommands>,
+) -> ChannelDeps {
     ChannelDeps {
         kernel: kernel.clone(),
         store: store.clone(),
         clock: Arc::new(enco_host::SystemClock),
-        node_overview: node_overview(kernel, store),
+        node_overview: enco_host::status::NodeOverview::new(
+            enco_host::status::HostBuild {
+                version: "test-version".into(),
+                revision: "test-revision".into(),
+            },
+            kernel.clone(),
+            store.clone(),
+            background.clone(),
+        ),
     }
 }
 
-async fn start(
-    kernel: &Arc<Kernel>,
-    store: &Arc<FullNodeStore>,
-    adapter: &Arc<ControlledChannel>,
-) -> Channel {
-    start_with(kernel, store, adapter, settings()).await
+async fn start(deps: &ChannelDeps, adapter: &Arc<ControlledChannel>) -> Channel {
+    start_with(deps, adapter, settings()).await
 }
 
 /// Have the node take the account of `adapter`, anew when it has it already, and start its
 /// connection.
 async fn start_with(
-    kernel: &Arc<Kernel>,
-    store: &Arc<FullNodeStore>,
+    deps: &ChannelDeps,
     adapter: &Arc<ControlledChannel>,
     settings: ConnectionSettings,
 ) -> Channel {
     let identified = Arc::new(Identified(adapter.clone()));
     let account = identified.identity().channel_account();
-    let held = store.take_account(&account, None).await.unwrap().unwrap();
+    let held = deps
+        .store
+        .take_account(&account, None)
+        .await
+        .unwrap()
+        .unwrap();
     Channel::start(
-        deps(kernel, store),
+        deps.clone(),
         identified,
         held,
         settings,
-        *kernel
+        *deps
+            .kernel
             .registry()
             .view()
             .exports
@@ -694,7 +717,7 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
         reply("cli only"),
     ]);
     let mut h = harness(dir.path(), provider.clone()).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     assert_eq!(receive(&mut h.polling).await, Value::Null);
     let mut foreign = update(0, Action::Message("unauthorized".into()));
     foreign.input.sender = Some("another user".into());
@@ -761,7 +784,7 @@ async fn connection_accepts_while_sending_and_preserves_unknown_outcomes_across_
     assert_eq!(provider.requests.lock().unwrap().len(), 2);
 
     // Reopening retains the failure while processed replies are not sent again.
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     assert_eq!(receive(&mut h.polling).await, json!(3));
     let mut entries = h.kernel.subscribe(session.id).await.unwrap();
     h.kernel
@@ -790,6 +813,7 @@ async fn a_delivery_left_unsettled_by_a_crash_is_recorded_as_unknown_on_restart(
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("first"), reply("cli only")]);
     let Harness {
+        deps,
         kernel,
         store,
         adapter,
@@ -799,7 +823,7 @@ async fn a_delivery_left_unsettled_by_a_crash_is_recorded_as_unknown_on_restart(
         ..
     } = harness(dir.path(), provider).await;
     // An earlier delivery whose outcome is unknown; shutdown settles it.
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(1, Action::Message("hello".into()))])
@@ -848,7 +872,7 @@ async fn a_delivery_left_unsettled_by_a_crash_is_recorded_as_unknown_on_restart(
         )
         .await
         .unwrap();
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     assert_eq!(receive(&mut polling).await, json!(1));
     let status = channel.status().await.unwrap();
     assert_eq!(status.recent_failures.len(), 2);
@@ -863,15 +887,15 @@ async fn a_delivery_left_unsettled_by_a_crash_is_recorded_as_unknown_on_restart(
 async fn a_fatal_send_failure_stops_the_connection_as_status() {
     let dir = tempfile::tempdir().unwrap();
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
         mut sending,
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     // An operational failure, whether observed before or during shutdown, is status, not a shutdown error.
     updates
@@ -932,6 +956,7 @@ async fn attachments_are_authorized_before_fetch_and_retry_after_the_committed_p
         reply("unavailable"),
     ]);
     let Harness {
+        deps,
         kernel,
         store,
         adapter,
@@ -944,7 +969,7 @@ async fn attachments_are_authorized_before_fetch_and_retry_after_the_committed_p
     // Heard from before the first message comes, so no Round of it is missed.
     let session = kernel.open_session("main").await.unwrap().id;
     let mut entries = kernel.subscribe(session).await.unwrap();
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     updates
         .send(vec![update(0, Action::Message("seed".into()))])
@@ -1026,14 +1051,14 @@ async fn attachments_are_authorized_before_fetch_and_retry_after_the_committed_p
 async fn a_receiver_failure_keeps_its_protocol_reason_when_the_preparation_queue_closes() {
     let dir = tempfile::tempdir().unwrap();
     let Harness {
+        deps,
         kernel,
-        store,
         adapter,
         updates,
         mut polling,
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     *adapter.receive_failure.lock().await = Some(Fault {
         failure: Failure {

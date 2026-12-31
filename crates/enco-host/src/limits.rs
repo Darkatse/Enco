@@ -16,6 +16,9 @@ pub(crate) const COMMAND_OUTPUT_KEPT_BYTES: usize = 1024 * 1024;
 pub(crate) const COMMAND_OUTPUT_LAST_BYTES: usize = 4 * 1024;
 /// How much of a background command's output goes to its file; `fs_read` reads a file whole.
 pub(crate) const COMMAND_OUTPUT_FILE_BYTES: usize = 64 * 1024 * 1024;
+/// How long that file is kept once nothing more is written to it.
+pub(crate) const COMMAND_OUTPUT_FILE_KEPT_FOR: std::time::Duration =
+    std::time::Duration::from_hours(7 * 24);
 /// How much is shown of a command line.
 pub(crate) const COMMAND_LINE_CHARS: usize = 200;
 /// How long to wait before trying again what could not be written about a background command.

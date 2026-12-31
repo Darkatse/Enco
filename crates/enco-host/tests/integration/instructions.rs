@@ -7,7 +7,7 @@ use crate::support;
 use async_trait::async_trait;
 use enco_core::*;
 use enco_host::{
-    FullNodeStore,
+    BackgroundCommands, FullNodeStore,
     development::*,
     status::{AttentionKind, CallStep, FixTarget, Status, Step, Steps},
 };
@@ -65,6 +65,7 @@ struct Node {
     development: Arc<Development>,
     registry: Arc<Registry>,
     store: Arc<FullNodeStore>,
+    background: Arc<BackgroundCommands>,
     kernel: Kernel,
     observed: Arc<Observed>,
 }
@@ -76,18 +77,21 @@ impl Node {
         let runtime = factory_runtime(fixture(Arc::new(Replies), ScriptedProvider::new(vec![])));
         runtime.insert(COMPOSER_BYTES, composer_loaded(observed.clone()));
         let (development, registry, store) = scripted_home(root, runtime, document, vec![]).await;
-        let deps = kernel_deps(
+        let background = background_commands(&store, root);
+        let deps = kernel_deps_with(
             root,
             store.clone(),
             registry.clone(),
             None,
             Some(development.clone()),
+            background.clone(),
         )
         .await;
         Self {
             development,
             registry,
             store,
+            background,
             kernel: Kernel::start(deps).await.unwrap(),
             observed,
         }
@@ -125,7 +129,14 @@ impl Node {
     }
 
     async fn status(&self, root: &Path) -> Status {
-        current_status(root, &self.development, &self.kernel, &self.store).await
+        current_status(
+            root,
+            &self.development,
+            &self.kernel,
+            &self.store,
+            &self.background,
+        )
+        .await
     }
 
     async fn rewind(&self, arguments: RewindArguments) -> Result<Rewound, Box<Failed>> {

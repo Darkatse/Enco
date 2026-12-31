@@ -14,8 +14,8 @@ async fn the_status_of_a_session_elsewhere_says_where_it_is() {
     second.kernel.open_session("main").await.unwrap();
     first.follows(&second).await;
     let [here, there] = [&first, &second].map(|node| node.store.member().node);
-    let mut h = controlled(first.kernel, Arc::clone(&first.store));
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let mut h = controlled(channel_deps(&first.kernel, &first.store, &first.background));
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     let (text, _) = command(&mut h, update(1, Action::Status)).await;
     let lines: Vec<_> = text.lines().take(4).collect();
@@ -50,8 +50,8 @@ async fn a_message_for_a_session_elsewhere_is_answered_here_or_said_to_wait() {
     second.kernel.open_session("main").await.unwrap();
     first.follows(&second).await;
     let [here, there] = [&first, &second].map(|node| node.store.member().node);
-    let mut h = controlled(first.kernel, Arc::clone(&first.store));
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let mut h = controlled(channel_deps(&first.kernel, &first.store, &first.background));
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     let message = |offset, text: &str| update(offset, Action::Message(text.into()));
     let (text, _) = command(&mut h, message(1, "first question")).await;
@@ -113,8 +113,8 @@ async fn a_channel_goes_on_where_a_session_was_taken_from() {
     let sides::Side {
         node, mut prompts, ..
     } = second;
-    let mut h = controlled(node.kernel, Arc::clone(&node.store));
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let mut h = controlled(channel_deps(&node.kernel, &node.store, &node.background));
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     let message = |offset, text: &str| update(offset, Action::Message(text.into()));
     h.updates
@@ -223,8 +223,8 @@ async fn the_owner_takes_a_session_over_from_a_conversation() {
     let sides::Side {
         node, mut prompts, ..
     } = first;
-    let mut h = controlled(node.kernel, Arc::clone(&node.store));
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let mut h = controlled(channel_deps(&node.kernel, &node.store, &node.background));
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     let take_over = |offset, name: Option<&str>| {
         let action = Action::Takeover(name.map(String::from));

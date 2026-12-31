@@ -9,6 +9,7 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 /// How a command that waits for the test ends once it is let go.
@@ -89,6 +90,13 @@ fn tells_an_end(body: &EntryBody) -> bool {
     event.is_some_and(|event| matches!(event.body, EventBody::BackgroundCommandEnded(_)))
 }
 
+/// The commands that have not ended yet, as the status of `side` lists them.
+async fn listed(side: &Side) -> Vec<CallId> {
+    let status = side.node.status().await;
+    let listed = status.node.background_commands.iter();
+    listed.map(|ongoing| ongoing.call).collect()
+}
+
 async fn one_node() -> (Mesh, Side) {
     let mesh = Mesh::default();
     let (provider, prompts) = provider();
@@ -160,6 +168,8 @@ async fn an_end_waits_for_the_round_and_for_a_store_that_does_not_take_it() {
         &Settlement::Ok
     );
     assert!(side.node.store.pending(main.id).await.unwrap().is_empty());
+    // It has ended, though the Session is not told yet.
+    assert_eq!(listed(&side).await, []);
     let mut inputs = side.node.store.inbox_changes();
     allow(&database);
     let told = tokio::time::timeout(space::PATIENCE, inputs.wait_for(main.id));
@@ -171,6 +181,39 @@ async fn an_end_waits_for_the_round_and_for_a_store_that_does_not_take_it() {
     let at = |found: &dyn Fn(&EntryBody) -> bool| log.iter().position(|entry| found(&entry.body));
     assert!(at(&settles(&wait)).unwrap() < at(&tells_an_end).unwrap());
     assert_eq!(ends(&log), [(BackgroundCommandEnd::Stopped, "before\n")]);
+    side.node.stop().await;
+}
+
+/// Output that nothing was written to for more than a week goes when another command is left running,
+/// but not that of a command that still runs, however long it has written nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn old_output_goes_when_another_command_is_left_running() {
+    let (_mesh, mut side) = one_node().await;
+    let main = side.open("main").await;
+    pipe(&workspace(&side).join("never"));
+    let [silent, another] = std::array::from_fn(|_| {
+        let command = json!({ "command": "read line < never", "wait_ms": 1000 });
+        call("shell_exec", &command.to_string())
+    });
+    side.say(main.id, "serve it").await;
+    side.asked("serve it")
+        .await
+        .respond(calls(vec![silent.clone()]));
+    let asked = side.asked("serve it").await;
+    let log = side.log(main.id).await;
+    let (_, command) = goes_on(&log, &silent);
+    let silent = home_at(side.node.root()).expand(&command.output_file);
+    let [old, recent] = ["old.out", "recent.out"].map(|name| silent.with_file_name(name));
+    for (path, days) in [(&old, 8), (&recent, 6), (&silent, 8)] {
+        let file = File::options().create(true).append(true).open(path);
+        let written_at = SystemTime::now() - Duration::from_hours(days * 24);
+        file.unwrap().set_modified(written_at).unwrap();
+    }
+    asked.respond(calls(vec![another]));
+    side.asked("serve it").await.respond(reply("it runs"));
+    side.until(main.id, is_idle).await;
+    let kept = [&old, &recent, &silent].map(|path| path.exists());
+    assert_eq!(kept, [false, true, true]);
     side.node.stop().await;
 }
 
@@ -325,8 +368,14 @@ async fn a_halt_stops_a_command_at_another_node_and_wakes_no_one() {
     let waiting = Waiting::started(&place).await;
     first.asked("serve it").await.respond(reply("it runs"));
     first.until(main.id, is_idle).await;
+    space::followed(&second.node, &first.node).await;
+    assert_eq!(
+        [listed(&first).await, listed(&second).await],
+        [[serve.id]; 2]
+    );
     first.node.kernel.halt(main.id).await.unwrap();
     waiting.gone().await;
+    assert_eq!(listed(&first).await, []);
 
     // The node says nothing of it after a restart either.
     let second = second.restart(&mesh, || {}).await;
@@ -358,6 +407,9 @@ async fn a_halt_stops_a_command_whose_call_settled_with_no_answer() {
     let log = first.log(main.id).await;
     let (outcome, content) = settled(&log, &serve);
     assert!(matches!(outcome, Settlement::Unknown { .. }), "{content}");
+    // The node it runs on knows of it all the same.
+    assert_eq!(listed(&second).await, [serve.id]);
+    assert_eq!(listed(&first).await, []);
 
     first.node.kernel.halt(main.id).await.unwrap();
     waiting.gone().await;
@@ -383,6 +435,50 @@ async fn a_halt_stops_a_command_before_its_session_takes_it() {
     space::part(&mesh, &first.node, &second.node);
     second.node.kernel.halt(main.id).await.unwrap();
     waiting.gone().await;
+    // The node that holds the Session has not heard of that, and says why.
+    let page = first.node.status().await.document(None);
+    let log = first.log(main.id).await;
+    let (_, command) = goes_on(&log, &serve);
+    let line = format!(
+        "\nCommands in the background:\n- `{}` · Session `main` · since {} · on `second`, not connected · id `{}` · output in `{}`\n",
+        command.line,
+        command.started_at.format("%Y-%m-%d %H:%M, %A"),
+        serve.id,
+        command.output_file,
+    );
+    assert!(page.contains(&line), "{page}");
     space::mend(&mesh, &first.node, &second.node);
+    stop([second, first]).await;
+}
+
+/// The owner archives a Session while the node that holds it is out of reach, so the halt that the
+/// archive brings is not written yet. The command it left running here stops all the same, and the
+/// one that runs there is not listed here any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archive_stops_a_command_while_the_node_that_holds_the_session_is_out_of_reach() {
+    let (mesh, first, mut second) = two_nodes().await;
+    let main = second.open("main").await;
+    let [here, there] = [workspace(&first), workspace(&second)];
+    let mut runs_here = Waiting::arguments(&here, LAST);
+    runs_here["node"] = json!("first");
+    let left = [runs_here, Waiting::arguments(&there, LAST)]
+        .map(|arguments| call("shell_exec", &arguments.to_string()));
+    second.say(main.id, "serve them").await;
+    let asked = introduced(&mut second, "first", "serve them").await;
+    asked.respond(calls(left.to_vec()));
+    let here = Waiting::started(&here).await;
+    let there = Waiting::started(&there).await;
+    second.asked("serve them").await.respond(reply("they run"));
+    second.until(main.id, is_idle).await;
+    space::followed(&first.node, &second.node).await;
+    let left = left.map(|call| call.id);
+    assert_eq!(listed(&first).await, left);
+
+    space::part(&mesh, &first.node, &second.node);
+    first.node.kernel.archive("main").await.unwrap();
+    assert!(!listed(&first).await.contains(&left[1]));
+    here.gone().await;
+    space::mend(&mesh, &first.node, &second.node);
+    there.gone().await;
     stop([second, first]).await;
 }

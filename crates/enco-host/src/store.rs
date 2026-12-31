@@ -47,7 +47,7 @@ mod tree_commits;
 
 use crate::{following::Following, sqlite::Ordered};
 pub use accounts::HeldAccount;
-pub(crate) use background::AwaitedCommand;
+pub use background::OngoingBackgroundCommand;
 pub(crate) use baselines::{BaselineEntry, HomeBaselines};
 use changes::ChangeSenders;
 pub use consensus::{KnownNodes, Quorums};

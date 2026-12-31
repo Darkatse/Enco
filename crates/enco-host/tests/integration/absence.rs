@@ -83,7 +83,8 @@ fn overview(side: &Side) -> NodeOverview {
         revision: "test".into(),
     };
     let node = &side.node;
-    NodeOverview::new(build, node.kernel.clone(), node.store.clone())
+    let background = node.background.clone();
+    NodeOverview::new(build, node.kernel.clone(), node.store.clone(), background)
 }
 
 /// What `side` tells the owner who says something to `session` on its command line now.

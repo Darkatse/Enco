@@ -1,10 +1,11 @@
 //! The document that `self_status` returns.
 //!
 //! What needs attention comes first, then the layers of every unit, then recent
-//! registrations, the control plane, the secrets, the environment, Sessions and channels.
+//! registrations, the control plane, the secrets, the environment, Sessions, commands in the
+//! background and channels.
 use super::{
-    cell, channels::channels, code, environment, health, history, home_state, location, member,
-    path, step,
+    background::background_commands, cell, channels::channels, code, environment, health, history,
+    home_state, location, member, path, step,
 };
 use crate::{
     clock::local_time,
@@ -200,7 +201,9 @@ fn this_node(out: &mut String, status: &Status, timezone: Tz) {
     };
     member::node(out, &node.member, safe_mode);
     sessions(out, status);
-    let lost_contact = node.member.space.contact.lost().is_some();
+    let space = &node.member.space;
+    background_commands(out, &node.background_commands, space, timezone);
+    let lost_contact = space.contact.lost().is_some();
     channels(out, &node.channels, lost_contact, timezone);
 }
 

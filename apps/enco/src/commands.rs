@@ -213,6 +213,7 @@ impl FullNode {
             &self.development,
             &self.kernel,
             &self.store,
+            &self.background,
             Some(&self.channels),
         )
         .await

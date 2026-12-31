@@ -97,16 +97,18 @@ async fn status(
     development: &Arc<Development>,
     registry: &Arc<Registry>,
 ) -> Status {
-    let deps = kernel_deps(
+    let background = background_commands(store, root);
+    let deps = kernel_deps_with(
         root,
         store.clone(),
         registry.clone(),
         None,
         Some(development.clone()),
+        background.clone(),
     )
     .await;
     let kernel = Kernel::start(deps).await.unwrap();
-    let status = current_status(root, development, &kernel, store).await;
+    let status = current_status(root, development, &kernel, store, &background).await;
     kernel.shutdown().await.unwrap();
     status
 }

@@ -6,6 +6,7 @@ use super::*;
 async fn fetched_quotes_record_identity_attachments_and_fetch_origin_with_the_event() {
     let dir = tempfile::tempdir().unwrap();
     let Harness {
+        deps,
         kernel,
         store,
         adapter,
@@ -16,7 +17,7 @@ async fn fetched_quotes_record_identity_attachments_and_fetch_origin_with_the_ev
         mut quoting,
         ..
     } = harness(dir.path(), ScriptedProvider::new(vec![reply("done")])).await;
-    let channel = start(&kernel, &store, &adapter).await;
+    let channel = start(&deps, &adapter).await;
     receive(&mut polling).await;
     let content = MessageContent {
         text: "what is in this picture?".into(),

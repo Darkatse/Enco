@@ -47,7 +47,7 @@ impl Composer for RequestedComposer {
 async fn main_commands_work_before_routing_and_empty_conversations_do_not_request_compaction() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     // A command never creates a Session, `main` included.
     let (status, _) = command(&mut h, update(0, Action::Status)).await;
@@ -93,7 +93,7 @@ async fn clear_preserves_identity_and_backtrack_to_the_previous_reply_does_not_r
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("first answer"), reply("fresh answer")]);
     let mut h = harness(dir.path(), provider.clone()).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     let (_, reply_id) = command(&mut h, update(1, Action::Message("before clear".into()))).await;
     let before = h.kernel.open_session("main").await.unwrap();
@@ -134,7 +134,7 @@ async fn a_command_after_its_session_is_archived_says_where_the_conversation_goe
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(vec![reply("answer")]);
     let mut h = harness(dir.path(), provider).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     h.kernel.open_session("main").await.unwrap();
     command(&mut h, update(1, Action::SelectSession("work".into()))).await;
@@ -181,18 +181,16 @@ async fn compaction_is_pending_until_the_first_round_of_the_next_run_and_clear_d
         reply("fresh"),
     ]);
     let composer = Arc::new(RequestedComposer::default());
-    let (kernel, store) = kernel_configured_composer(
+    let mut h = harness_with(
         dir.path(),
         provider.clone(),
         configuration(),
-        vec![],
         composer.clone(),
         |_| {},
     )
     .await;
     std::fs::write(dir.path().join("workspace/note.txt"), "note").unwrap();
-    let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     command(&mut h, update(1, Action::Message("first input".into()))).await;
     let (receipt, _) = command(&mut h, update(2, Action::Compact)).await;
@@ -242,7 +240,7 @@ async fn compaction_is_pending_until_the_first_round_of_the_next_run_and_clear_d
 async fn commands_in_unrouted_groups_or_topics_never_create_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(dir.path(), ScriptedProvider::new(vec![])).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     for direct in [true, false] {
         for (offset, action) in [
@@ -282,7 +280,7 @@ async fn compact_works_where_nothing_was_asked_from_here() {
         .submit(main.id, EventId::new(), "hello".into(), Vec::new());
     said.await.unwrap();
     finish(&mut entries).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     let (receipt, _) = command(&mut h, update(1, Action::Compact)).await;
     assert!(receipt.starts_with("The conversation will be compacted"));
@@ -302,17 +300,15 @@ async fn compact_during_a_run_waits_for_the_next_run_without_interrupting_work()
         reply("next answer"),
     ]);
     let composer = Arc::new(RequestedComposer::default());
-    let (kernel, store) = kernel_configured_composer(
+    let mut h = harness_with(
         dir.path(),
         provider.clone(),
         configuration(),
-        vec![],
         composer.clone(),
         |deps| deps.memories = gate.clone(),
     )
     .await;
-    let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     h.updates
         .send(vec![update(1, Action::Message("current work".into()))])
@@ -352,12 +348,15 @@ async fn clear_stops_the_run_at_a_boundary_and_supersedes_unanswered_inputs() {
     let dir = tempfile::tempdir().unwrap();
     let gate = super::Gate::new("main");
     let provider = ScriptedProvider::new(vec![reply("fresh answer")]);
-    let (kernel, store) = kernel_with(dir.path(), provider.clone(), Tz::UTC, |deps| {
-        deps.memories = gate.clone()
-    })
+    let mut h = harness_with(
+        dir.path(),
+        provider.clone(),
+        configuration(),
+        Arc::new(TestComposer),
+        |deps| deps.memories = gate.clone(),
+    )
     .await;
-    let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     h.updates
         .send(vec![update(1, Action::Message("old work".into()))])
@@ -435,17 +434,9 @@ async fn status_keeps_the_measured_reply_after_compaction_and_names_its_original
     document["endpoint"]["alternate"]["model"] = "alternate".into();
     document["endpoint"]["alternate"]["window_tokens"] = 64_000.into();
     document["profile"]["other"] = json!({"reply": ["alternate"], "compaction": ["compaction"]});
-    let (kernel, store) = kernel_configured_composer(
-        dir.path(),
-        provider,
-        document,
-        vec![],
-        Arc::new(RequestedComposer::default()),
-        |_| {},
-    )
-    .await;
-    let mut h = controlled(kernel, store);
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let composer = Arc::new(RequestedComposer::default());
+    let mut h = harness_with(dir.path(), provider, document, composer, |_| {}).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     command(&mut h, update(1, Action::Message("measure this".into()))).await;
     let session = h.kernel.open_session("main").await.unwrap();
@@ -472,7 +463,7 @@ async fn a_message_that_needs_a_new_root_gets_a_receipt_when_the_control_plane_i
     let mut h = harness(dir.path(), ScriptedProvider::new(vec![])).await;
     let db = rusqlite::Connection::open(store_paths(dir.path()).db).unwrap();
     db.execute_batch("CREATE TRIGGER fail_root BEFORE INSERT ON root_directory BEGIN SELECT RAISE(FAIL, 'root directory unavailable'); END;").unwrap();
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     // Applying the command fails, which stops the replica: it takes no command any more.
     assert!(h.kernel.open_session("main").await.is_err());
@@ -507,7 +498,7 @@ async fn a_conversation_that_is_back_goes_to_main_for_commands_too() {
     let dir = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(["first", "second"].map(reply).into());
     let mut h = harness(dir.path(), provider).await;
-    let channel = start(&h.kernel, &h.store, &h.adapter).await;
+    let channel = start(&h.deps, &h.adapter).await;
     receive(&mut h.polling).await;
     let message = |offset| update(offset, Action::Message("hello".into()));
     let (_, first) = command(&mut h, message(1)).await;

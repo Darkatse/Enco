@@ -281,6 +281,10 @@ async fn the_agent_reads_that_a_command_was_cut_off_when_enco_stopped() {
         started(&daemon, &mut client).await;
         finish(&mut client).await;
         assert!(shell_runs(&daemon));
+        let listed = &daemon.status().await["node"]["background_commands"];
+        assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+        assert_eq!(listed[0]["session"]["name"], "main");
+        assert!(listed[0]["line"].as_str().unwrap().starts_with("echo $$"));
         if killed {
             daemon.stop().await;
             // It writes nothing more, so nothing stops it.
@@ -313,6 +317,8 @@ async fn the_agent_reads_that_a_command_was_cut_off_when_enco_stopped() {
         if runs.count() < 2 {
             finish(&mut client).await;
         }
+        let listed = &daemon.status().await["node"]["background_commands"];
+        assert_eq!(listed, &json!([]));
         let requests = server.received_requests().await.unwrap();
         let last: serde_json::Value =
             serde_json::from_slice(&requests.last().unwrap().body).unwrap();

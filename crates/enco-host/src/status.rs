@@ -10,7 +10,7 @@ mod situation;
 mod tool;
 mod witness;
 use crate::{
-    FullNodeStore,
+    BackgroundCommands, FullNodeStore, OngoingBackgroundCommand,
     channel::{ChannelStatus, ChannelSupervisor},
     development::{Development, DevelopmentStatus, Failed},
 };
@@ -54,6 +54,11 @@ pub struct Node {
     /// its fields sit directly in `node`.
     #[serde(flatten)]
     pub execution: enco_kernel::Status,
+    /// The commands in the background that have not ended yet, in the order they were started.
+    ///
+    /// They are those that run here, and those on other nodes that this one has not heard the end
+    /// of.
+    pub background_commands: Vec<OngoingBackgroundCommand>,
     /// Configured channels, such as Telegram, with their health and recent delivery failures.
     pub channels: Vec<ChannelStatus>,
     /// The secrets this node keeps and reads; never their values.
@@ -99,29 +104,37 @@ impl StatusError {
 /// situation in what it executes and in whether the control plane takes its commands. No other node
 /// is asked, so the lines say nothing of what the others run.
 ///
-/// Everywhere it says where a Session is that another node holds, and why an input or a halt waits
-/// here. To the owner it also says which Sessions this node can take over, and what came of that.
+/// Everywhere it says where a Session is that another node holds, which of its commands go on in the
+/// background, and why an input or a halt waits here. To the owner it also says which Sessions this
+/// node can take over, and what came of that.
 #[derive(Clone)]
 pub struct NodeOverview {
     build: HostBuild,
     kernel: Arc<Kernel>,
     store: Arc<FullNodeStore>,
+    background: Arc<BackgroundCommands>,
 }
 
 impl NodeOverview {
-    /// The overview of the host built as `build`, where `kernel` runs over `store`.
-    pub fn new(build: HostBuild, kernel: Arc<Kernel>, store: Arc<FullNodeStore>) -> Self {
+    /// The overview of the host built as `build`, where `kernel` runs over `store` and `background`
+    /// has the commands that go on.
+    pub fn new(
+        build: HostBuild,
+        kernel: Arc<Kernel>,
+        store: Arc<FullNodeStore>,
+        background: Arc<BackgroundCommands>,
+    ) -> Self {
         Self {
             build,
             kernel,
             store,
+            background,
         }
     }
 }
 
 impl Status {
-    /// Read this node's complete state: what each connected node says of itself, then the home
-    /// against the registry, what the kernel executes, relays and channels.
+    /// Read this node's complete state, and what each connected node says of itself.
     ///
     /// The relays are how this node stands with each relay the members' records declare, and
     /// what of its own record it does not serve.
@@ -133,6 +146,7 @@ impl Status {
         development: &Development,
         kernel: &Kernel,
         store: &FullNodeStore,
+        background: &BackgroundCommands,
         channels: Option<&ChannelSupervisor>,
     ) -> Result<Self, StatusError> {
         // The other nodes are asked first, which may take a while: this node reads its own facts
@@ -141,6 +155,7 @@ impl Status {
         let (links, reports) = report::ask_all(store.space()).await;
         let (development, view) = development.status(kernel.registry()).await?;
         let execution = kernel.status().await?;
+        let background_commands = background.ongoing(None).await?;
         let space = SpaceView::with_links(store.space(), links)
             .await
             .map_err(KernelError::from)?;
@@ -157,6 +172,7 @@ impl Status {
                     reports,
                 },
                 execution,
+                background_commands,
                 channels,
                 secrets: Secrets::read(&view),
                 environment: view.variables(),
