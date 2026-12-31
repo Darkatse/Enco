@@ -662,8 +662,16 @@ async fn a_node_that_was_away_goes_on_with_nodes_that_joined_meanwhile() {
     let named = printed(founder.root.path(), &voters).await;
     assert!(named.contains("vote now"), "{named}");
 
-    // Two of the voters go on without the founder once they have met.
-    until_status(&second, |status| links(status) == 2).await;
+    // Two of the voters go on without the founder once they have met, and once both have all it
+    // decided: a witness does not campaign, so what it alone has holds the election of the other up.
+    let has_the_voters = |status: &serde_json::Value| {
+        let voters = status["node"]["voters"].as_array().unwrap();
+        voters.len() == 3 && status["node"]["voters_changing"] == false
+    };
+    until_status(&second, |status| {
+        links(status) == 2 && has_the_voters(status)
+    })
+    .await;
     founder.stop().await;
     printed(second.root.path(), &["send", "--session", "work", "hello"]).await;
     founder.restart().await;
