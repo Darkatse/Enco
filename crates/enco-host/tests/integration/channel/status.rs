@@ -49,7 +49,7 @@ async fn status_shows_a_command_that_goes_on_after_the_run() {
     let dir = tempfile::tempdir().unwrap();
     let serve = call(
         "shell_exec",
-        r#"{"command": "mkfifo never; read line < never", "wait_ms": 1000}"#,
+        r#"{"command": "mkfifo never; read line < never", "background": true}"#,
     );
     let provider = ScriptedProvider::new(vec![calls(vec![serve]), reply("it runs")]);
     let mut h = harness(dir.path(), provider).await;

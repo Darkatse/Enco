@@ -3,10 +3,12 @@ pub(crate) const FILE_READ_DEFAULT_LINES: u64 = 2_000;
 pub(crate) const FILE_READ_MAX_LINES: u64 = 10_000;
 // Telegram states its upload limits in MB; decimal bytes stay within either reading.
 pub(crate) const MESSAGE_FILE_MAX_BYTES: u64 = 50_000_000;
-// Most commands with a mistake in them fail at once, so waiting this long shows it in the call.
-pub(crate) const SHELL_MIN_WAIT_MS: u64 = 1_000;
-pub(crate) const SHELL_DEFAULT_WAIT_MS: u64 = 120_000;
-pub(crate) const SHELL_MAX_WAIT_MS: u64 = 1_800_000;
+/// How long a call waits for its command to end; the command then goes on in the background.
+pub(crate) const COMMAND_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// How long it waits when the command is to run in the background. Most commands with a mistake in
+/// them fail at once, so the call shows it.
+pub(crate) const COMMAND_WAIT_IN_BACKGROUND: std::time::Duration =
+    std::time::Duration::from_secs(1);
 /// How long the pipe of a command that has ended is still read while something keeps it open.
 pub(crate) const COMMAND_EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 /// While a call waits for a command, how much of the beginning of its output is kept in memory, and

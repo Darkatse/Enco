@@ -78,7 +78,7 @@ mod tests {
         let arguments = json!({
             "content": "fn main() {}\n".repeat(10),
             "path": "src/main.rs",
-            "wait_ms": 5,
+            "background": true,
         });
         let arguments = arguments.as_object().unwrap();
         let written = required_arguments(&plan(json!(["path", "content"])), "write", arguments);

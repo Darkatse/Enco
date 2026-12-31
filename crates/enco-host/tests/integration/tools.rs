@@ -307,11 +307,11 @@ async fn a_command_that_goes_on_shows_its_real_end_and_no_secret() {
     .unwrap();
     pipe(&at("alive"));
     pipe(&at("go"));
-    // The secret comes in two parts, before the wait is over and after, and so does a character.
+    // The secret comes in two parts, before the call returns and after, and so does a character.
     let command = r#"exec 3> alive
         head -c 1100000 /dev/zero | tr '\0' a; printf 'waiting %.9s' "$TOKEN"; read line < go
         printf '%s \303' "${TOKEN#?????????}"; printf '\251\n'; echo up >&3; read line < go"#;
-    let input = serde_json::json!({ "command": command, "wait_ms": 1000 });
+    let input = serde_json::json!({ "command": command, "background": true });
     let shell_exec = find(&tools, "shell_exec");
     let left = call_in(&working_dir, Arc::new(environment), &*shell_exec, input);
     let alive = at("alive");
@@ -365,7 +365,7 @@ async fn a_command_without_a_file_for_its_output_is_killed() {
     pipe(&at("alive"));
     pipe(&at("never"));
     let input =
-        serde_json::json!({ "command": "exec 3> alive; read line < never", "wait_ms": 1000 });
+        serde_json::json!({ "command": "exec 3> alive; read line < never", "background": true });
     let shell_exec = find(&tools, "shell_exec");
     let left = call(&working_dir, &*shell_exec, input);
     let alive = at("alive");
@@ -389,7 +389,6 @@ async fn background_command_returns_collected_output_after_shell_exit() {
             &*shell,
             serde_json::json!({
                 "command": "sleep 30 & echo $! > background.pid; echo started",
-                "wait_ms": 3000,
             }),
         ),
     )

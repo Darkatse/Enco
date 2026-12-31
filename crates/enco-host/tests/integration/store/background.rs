@@ -151,7 +151,7 @@ async fn a_command_is_stopped_when_the_halt_came_before_it_was_left_running() {
     pipe(&alive);
     pipe(&never);
     let arguments =
-        serde_json::json!({ "command": "exec 3> alive; read line < never", "wait_ms": 1000 });
+        serde_json::json!({ "command": "exec 3> alive; read line < never", "background": true });
     let ctx = CallContext {
         session: session.reference(),
         node: None,

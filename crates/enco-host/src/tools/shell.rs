@@ -1,5 +1,5 @@
 //! `shell_exec`, which runs a command in the working directory and waits a while for it to end, and
-//! `shell_stop`, which stops one that takes longer.
+//! `shell_stop`, which stops one that goes on in the background.
 use super::{LocalPaths, failure::*};
 use crate::{
     background::{BackgroundCommands, LeftRunning, NotStopped},
@@ -27,37 +27,39 @@ struct ExecArguments {
     command: String,
     /// The directory to run in: relative to the working directory, absolute, or starting with ~ or $ENCO_HOME; the working directory by default.
     cwd: Option<String>,
-    /// How long to wait for the command to end, in milliseconds; it goes on after that all the same. For a server, wait only as long as it takes to start.
-    #[serde(default = "default_wait")]
-    #[schemars(range(min = SHELL_MIN_WAIT_MS, max = SHELL_MAX_WAIT_MS))]
-    wait_ms: u64,
-}
-
-fn default_wait() -> u64 {
-    SHELL_DEFAULT_WAIT_MS
+    /// Set this to true for a server, for anything that takes minutes, or for a loop that waits.
+    ///
+    /// Enco keeps the command running and tells you when it ends, so you need no &, nohup, setsid or log file. Meanwhile you can do other work or answer the owner.
+    #[serde(default)]
+    background: bool,
 }
 
 pub(super) fn exec_spec() -> Result<ToolSpec, SchemaError> {
     ToolSpec::of::<ExecArguments>(
         "shell_exec",
         format!(
-            "Execute a command with sh -c and wait up to wait_ms for it to end. You get its \
-             exit code and all it wrote, standard output and standard error together, as \
-             it came. When that is too long to show whole, you get its beginning, its end \
-             and the file with the full result; there is no need to add | tail, which \
-             would hide the command's exit code and its progress. A command that takes \
-             longer than wait_ms goes on by itself: you get its id and the file its output \
-             goes to, and a message when it ends, so there is no need to check on it or to \
-             set reminders for it. Do not put & at its end: what a command leaves behind \
-             that way ends without a message. To wait for something outside, give a loop \
-             that ends once it is there: until <check>; do sleep 30; done. Commands end \
-             when Enco does; have the system's service manager run what is to outlast it. \
-             In a path a command removes, write a variable as \"${{DIR:?}}\": the command \
-             then stops when the variable is empty. Output is collected for up to {} ms \
-             after the end. The command gets ENCO_HOME, which is the Enco home, and the \
-             variables registered under [env] in config.toml; where the output holds a \
-             secret's value as one of them gave it, [redacted:<secret>] replaces it.",
-            COMMAND_EXIT_GRACE.as_millis()
+            "Run a command with sh -c. Enco waits up to {} s for it to end. With background \
+             set to true, it waits only {} s, long enough to show a command that fails at \
+             once.\n\n\
+             When the command ends, you get its exit code and its output, standard output and \
+             standard error together in the order they were written. Output too long to show \
+             whole comes back as its beginning and its end, with the path of a file that holds \
+             the full result. Do not pipe it into tail: that hides the exit code and, while the \
+             command runs, its progress.\n\n\
+             A command still running when the wait is over keeps running in the background. \
+             You get its id and the file its output goes to, and Enco sends you a message when \
+             it ends, so there is no need to check on it or set a reminder. To stop it, call \
+             shell_stop with its id. To wait for something outside Enco, run a loop in the \
+             background that ends once it is there, such as until <check>; do sleep 30; done. \
+             Every command stops when Enco stops; use the system's service manager for \
+             anything that should outlive Enco.\n\n\
+             When a command removes a path built from a variable, write the variable as \
+             \"${{DIR:?}}\", so the command stops if it is empty. Commands get ENCO_HOME, the \
+             Enco home, and the variables set under [env] in config.toml. Where a secret's \
+             value from them appears unchanged in the output, it is replaced with \
+             [redacted:<secret>].",
+            COMMAND_WAIT.as_secs(),
+            COMMAND_WAIT_IN_BACKGROUND.as_secs()
         ),
         Effect::SideEffect,
     )
@@ -129,7 +131,7 @@ impl ShellExec {
         let ExecArguments {
             command,
             cwd,
-            wait_ms,
+            background,
         } = parse_arguments(args)?;
         let cwd = match &cwd {
             None => self.paths.working_dir(&ctx.working_dir).await?.to_owned(),
@@ -156,7 +158,11 @@ impl ShellExec {
             process,
             line: command,
             started_at: self.background.now(),
-            wait: Duration::from_millis(wait_ms),
+            wait: if background {
+                COMMAND_WAIT_IN_BACKGROUND
+            } else {
+                COMMAND_WAIT
+            },
         })
     }
 
@@ -270,9 +276,8 @@ fn ended_text(ended: Ended, written: BothEnds) -> String {
     };
     if ended.left_writing {
         text.push_str(
-            " Something it left behind still runs, and no message will tell when that ends. To be \
-             told, give a command without & at its end: it goes on by itself when it takes longer \
-             than wait_ms.",
+            " Something it started is still running, and Enco will not tell you when that ends. \
+             To be told, drop the & and set background to true.",
         );
     }
     let written = written.into_text();
@@ -301,16 +306,17 @@ fn still_running_text(
         None => Default::default(),
     };
     let mut text = format!(
-        "Still running after {} s, with the id {call}. It goes on by itself, and a message comes \
-         when it ends: go on with other work, or end your turn. shell_stop with this id{and_node} \
-         stops it. Its output goes to `{}`{on_node}",
+        "Still running after {} s, so it keeps running in the background with the id {call}. \
+         Enco sends you a message when it ends; meanwhile, go on with other work or end your \
+         turn. To stop it, call shell_stop with this id{and_node}. Its output goes to \
+         `{}`{on_node}",
         wait.as_secs(),
         command.output_file
     );
     if output.is_empty() {
         text.push_str("; it has written nothing so far.");
     } else {
-        text.push_str(", and this is the end of what it has written so far:\n\n");
+        text.push_str("; this is the end of what it has written so far:\n\n");
         text.push_str(output);
     }
     text
@@ -326,7 +332,7 @@ struct StopArguments {
 pub(super) fn stop_spec() -> Result<ToolSpec, SchemaError> {
     ToolSpec::of::<StopArguments>(
         "shell_stop",
-        "Stop a command of yours that is still running, with every program it started. What it has done stays done.",
+        "Stop one of your commands in the background, along with every program it started. What it has already done is not undone.",
         Effect::Idempotent,
     )
 }
@@ -365,7 +371,7 @@ impl Tool for ShellStop {
             Err(failure) => return Outcome::Failed { failure },
         };
         match stopped {
-            Ok(()) => Outcome::ok("It has ended. A message says how, with the end of its output."),
+            Ok(()) => Outcome::ok("It has stopped. A message follows with the end of its output."),
             Err(NotStopped::NotRunning(running)) => Outcome::Failed {
                 failure: invalid(not_running_text(&running, ctx.node.as_ref())),
             },

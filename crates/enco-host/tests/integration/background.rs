@@ -29,7 +29,7 @@ impl Waiting {
         pipe(&workspace.join("go"));
         // The programs it starts hold the pipe as well.
         let command = format!("exec 3> alive; echo up >&3; echo before; {then}");
-        json!({ "command": command, "wait_ms": 1000 })
+        json!({ "command": command, "background": true })
     }
 
     /// Wait until it runs in `workspace`.
@@ -192,7 +192,7 @@ async fn old_output_goes_when_another_command_is_left_running() {
     let main = side.open("main").await;
     pipe(&workspace(&side).join("never"));
     let [silent, another] = std::array::from_fn(|_| {
-        let command = json!({ "command": "read line < never", "wait_ms": 1000 });
+        let command = json!({ "command": "read line < never", "background": true });
         call("shell_exec", &command.to_string())
     });
     side.say(main.id, "serve it").await;

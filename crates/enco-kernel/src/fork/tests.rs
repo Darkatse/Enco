@@ -185,7 +185,7 @@ fn the_notice_tells_the_root_what_it_did_in_order_and_each_child_in_a_part_of_it
     let plans = HashMap::from([(address, plan)]);
     let deploy = call(
         "shell_exec",
-        serde_json::json!({"command": "./deploy.sh", "wait_ms": 5}),
+        serde_json::json!({"command": "./deploy.sh", "background": true}),
     );
     let mut round = Log(vec![]);
     let round = round.reply(address, "", std::slice::from_ref(&deploy));

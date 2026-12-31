@@ -271,7 +271,7 @@ async fn the_agent_reads_that_a_command_was_cut_off_when_enco_stopped() {
             }
             let command =
                 "echo $$ > shell.pid; echo started; printf ready > ../ready; exec sleep 60";
-            let arguments = json!({ "command": command, "wait_ms": 1000 });
+            let arguments = json!({ "command": command, "background": true });
             response(tool_message("serve", "shell_exec", arguments), "tool_calls")
         };
         let answers = Mock::given(path("/chat/completions")).respond_with(model);
