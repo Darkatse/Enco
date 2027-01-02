@@ -3,7 +3,6 @@
 //! An API manual says what a library offers its callers, by the paths they write. It names source
 //! files but not lines, so only an interface change alters it. A navigation manual covers every
 //! module and item, private ones included, with source lines, to show where to change what.
-#![warn(missing_docs)]
 mod api;
 mod navigation;
 mod render;
@@ -14,7 +13,7 @@ mod traits;
 mod types;
 
 use render::View;
-pub use rules::{Problem, Rule, SUMMARY_CHARS};
+pub use rules::{Problem, SUMMARY_CHARS};
 pub use rustdoc_types::{Crate, FORMAT_VERSION};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -22,7 +21,7 @@ use std::collections::BTreeMap;
 /// The rustdoc flags that write the JSON the manuals read.
 ///
 /// The JSON holds every item, private and hidden ones included: each manual chooses what it shows,
-/// and the documentation rules see everything, including a waiver on a private module.
+/// and leaves out an implementation that mentions what it does not.
 pub const RUSTDOCFLAGS: &str =
     "-Z unstable-options --output-format json --document-private-items --document-hidden-items";
 
@@ -86,15 +85,15 @@ pub fn navigation(krate: &Crate, sources: &str) -> BTreeMap<String, String> {
     navigation::render(&view)
 }
 
-/// The documentation rules a crate's items break, ordered by file and line.
+/// What is wrong with the docs a crate's manuals print, ordered by file and line.
 pub fn problems(krate: &Crate) -> Vec<Problem> {
     rules::check(krate)
 }
 
-/// The rules one doc comment breaks, for docs written outside Rust such as the WIT's.
+/// What is wrong with one doc comment, for docs written outside Rust such as the WIT's.
 ///
-/// `name` is the documented item's name. Each broken rule comes with what to do about it.
-pub fn doc_problems(name: &str, docs: &str) -> Vec<(Rule, String)> {
+/// `name` is the documented item's name. Each problem is one sentence that says what to do about it.
+pub fn doc_problems(name: &str, docs: &str) -> Vec<String> {
     rules::breaks(
         Some(name),
         docs,

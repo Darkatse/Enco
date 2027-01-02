@@ -1,3 +1,5 @@
+//! The repository's own tasks, run as `cargo xtask`: the gate, the generated documents, the bundled
+//! plugins and the build cache.
 mod docs;
 mod faces;
 mod manual;
@@ -238,7 +240,8 @@ fn boundaries(workspace_metadata: &[Metadata]) -> Result<()> {
     Ok(())
 }
 
-/// Every independently built plugin carries the same lint policy as the host, with ABI glue allowed.
+/// Every independently built plugin carries the same lint policy as the host, except that what is
+/// generated from the WIT may use `unsafe` and have items without docs.
 fn lints(workspace_metadata: &[Metadata]) -> Result<()> {
     fn manifest(path: &str) -> Result<toml::Table> {
         let text = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
@@ -251,7 +254,9 @@ fn lints(workspace_metadata: &[Metadata]) -> Result<()> {
         let independent_plugin = path.starts_with("plugins/") || path.starts_with("sdk/");
         let mut wanted = expected.clone();
         if independent_plugin {
-            wanted["rust"]["unsafe_code"] = "deny".into();
+            for lint in ["unsafe_code", "missing_docs"] {
+                wanted["rust"][lint] = "deny".into();
+            }
         }
         let actual = if independent_plugin {
             table.get("lints")

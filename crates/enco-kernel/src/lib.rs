@@ -1,5 +1,4 @@
 //! Session execution through explicit ports.
-#![warn(missing_docs)]
 
 mod arguments;
 mod attempt;

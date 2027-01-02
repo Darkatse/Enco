@@ -200,7 +200,7 @@ fn check_docs(docs: &Docs, what: &str, required: bool, problems: &mut Vec<String
         return;
     }
     let name = what.split_once(' ').map_or(what, |(_, name)| name);
-    for (_, message) in enco_manual::doc_problems(name, text) {
+    for message in enco_manual::doc_problems(name, text) {
         problems.push(format!("{what}: {message}"));
     }
 }

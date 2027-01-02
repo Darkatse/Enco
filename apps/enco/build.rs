@@ -1,3 +1,5 @@
+//! Embeds what `enco` ships: the factory plugins and their sources, the SDK, and the generated
+//! manuals. It also records the commit that is built.
 use std::{
     env,
     error::Error,

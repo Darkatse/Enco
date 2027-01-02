@@ -5,7 +5,7 @@ use enco_host::development;
 pub fn sdk() -> development::Sdk {
     development::Sdk::new(&[(
         "rust-toolchain.toml",
-        b"[toolchain]\nchannel = \"1.99.0\"\n",
+        b"[toolchain]\nchannel = \"1.99.1\"\n",
     )])
     .unwrap()
 }

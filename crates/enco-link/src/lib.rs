@@ -13,7 +13,6 @@
 //! The link also hears nodes that ask to join the Space with a ticket: they prove their record's
 //! keys on the connection, present the secret once the member proved itself, and are handed to
 //! the host as applicants.
-#![warn(missing_docs)]
 mod admission;
 mod binding;
 mod endpoint;

@@ -1,3 +1,4 @@
+//! The evaluator run as a program, with a real `enco`.
 #![expect(
     clippy::unwrap_used,
     clippy::expect_used,

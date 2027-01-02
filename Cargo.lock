@@ -1570,7 +1570,6 @@ dependencies = [
  "ignore",
  "openraft",
  "rand 0.10.3",
- "reqwest",
  "rusqlite",
  "rustix",
  "schemars",

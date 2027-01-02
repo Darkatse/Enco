@@ -82,7 +82,7 @@ mod tests {
 
     const TOOLCHAIN: (&str, &[u8]) = (
         "rust-toolchain.toml",
-        b"[toolchain]\nchannel = \"1.99.0\"\n",
+        b"[toolchain]\nchannel = \"1.99.1\"\n",
     );
 
     #[test]

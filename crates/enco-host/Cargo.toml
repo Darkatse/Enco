@@ -14,7 +14,6 @@ futures-util = { workspace = true }
 openraft = { workspace = true }
 schemars = { workspace = true }
 rusqlite = { workspace = true }
-reqwest = { workspace = true }
 rand = { workspace = true }
 rustix = { workspace = true, features = ["process", "time"] }
 triviumdb = { workspace = true }

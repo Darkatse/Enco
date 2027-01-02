@@ -1,5 +1,4 @@
 //! Durable vocabulary shared by the kernel, host and local protocol.
-#![warn(missing_docs)]
 mod absence;
 mod attempt;
 mod background;

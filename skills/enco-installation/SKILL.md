@@ -31,7 +31,7 @@ curl -fsSL https://install.enco.sh | sh
 
 脚本安装最新的正式版，还没有正式版时安装 nightly。要让 Enco 自己编写和修改插件，用户还需要安装 rustup；Enco 第一次构建插件时会说明需要哪个版本的工具链。用 Docker 部署时，参照 README 的 Docker 一节。
 
-从源码构建时，仓库根目录的 `rust-toolchain.toml` 固定了所需的编译器版本（Rust 1.99.0）与 `wasm32-wasip2` 目标，`rustup` 会在首次调用时自动安装。
+从源码构建时，仓库根目录的 `rust-toolchain.toml` 固定了所需的编译器版本（Rust 1.99.1）与 `wasm32-wasip2` 目标，`rustup` 会在首次调用时自动安装。
 
 1. 从源码构建：在仓库根目录预取依赖并构建内置出厂插件，然后初始化主目录：
 

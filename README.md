@@ -8,7 +8,7 @@ Enco is a personal agent assistant that runs on your own machines. Built on a Ru
 **English** · [简体中文](README.zh-CN.md)
 
 [![License](https://img.shields.io/github/license/Darkatse/Enco?style=flat-square)](LICENSE)
-[![Rust](https://img.shields.io/badge/Rust-1.99.0-b7410e?style=flat-square&logo=rust)](rust-toolchain.toml)
+[![Rust](https://img.shields.io/badge/Rust-1.99.1-b7410e?style=flat-square&logo=rust)](rust-toolchain.toml)
 
 </div>
 
@@ -121,7 +121,7 @@ A container's host name is a random string, so give the node its name with `--na
 
 ### Building from source
 
-Requirements: Rust 1.99.0 with the `wasm32-wasip2` target. The versions are pinned in `rust-toolchain.toml`, so `rustup` installs them on first build.
+Requirements: Rust 1.99.1 with the `wasm32-wasip2` target. The versions are pinned in `rust-toolchain.toml`, so `rustup` installs them on first build.
 
 ```bash
 git clone https://github.com/Darkatse/Enco.git

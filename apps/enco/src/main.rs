@@ -1,3 +1,5 @@
+//! The `enco` program: it serves a node, and carries out the commands its owner gives on the
+//! command line.
 mod application;
 mod chat;
 mod client;

@@ -21,6 +21,7 @@ strip = true
 
 [lints.rust]
 unsafe_code = "deny"
+missing_docs = "deny"
 
 [lints.clippy]
 # Production code propagates errors with context instead of panicking.

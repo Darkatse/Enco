@@ -77,11 +77,12 @@ pub fn compile_plugin(root: &Path, name: &str) {
 /// A set in a new directory of `sets`, in which the dependencies of all plugins are compiled.
 fn compile_dependencies(repository: &Path, sets: &Path) -> TempDir {
     let set = TempDir::new_in(sets).unwrap();
-    // The packages stay empty: only what they depend on is worth compiling.
+    // The packages have nothing but the docs their lints ask for: only what they depend on is worth
+    // compiling.
     for package in ["sdk"].into_iter().chain(PLUGINS) {
         let source = set.path().join(package).join("src");
         fs::create_dir_all(&source).unwrap();
-        fs::write(source.join("lib.rs"), "").unwrap();
+        fs::write(source.join("lib.rs"), "//! Stands in for the package.\n").unwrap();
     }
     for file in DECISIVE {
         fs::copy(repository.join(file), set.path().join(file)).unwrap();

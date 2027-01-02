@@ -2,7 +2,6 @@
 //!
 //! The host writes this crate to `sdk/` in every home, replacing any edits there; plugins depend on
 //! it by path.
-#![warn(missing_docs)]
 pub mod channel;
 pub mod protocol;
 mod schema;

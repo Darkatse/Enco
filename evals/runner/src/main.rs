@@ -1,3 +1,5 @@
+//! Evaluates Enco through its command line: runs tasks in homes of their own, grades what came of
+//! them, and compares two variants.
 mod check;
 mod config;
 mod enco;

@@ -35,7 +35,6 @@ croner = "4.0.1"
 iana-time-zone = "0.1.65"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 triviumdb = "=0.8.8"                     # 0.x, pinned exactly; only the derived memory index
-imagesize = { version = "0.15.0", default-features = false, features = ["png", "jpeg", "webp"] }
 zstd = { version = "0.13.3", default-features = false } # one-shot compression only
 rand = "0.10.3"
 # mimalloc's own crate at a release: the crates.io `mimalloc` lags, and its `no_thp` does not
@@ -165,6 +164,7 @@ opt-level = 2
 # Independent workspaces copy this table; `cargo xtask check` verifies them.
 [workspace.lints.rust]
 unsafe_code = "forbid"
+missing_docs = "forbid"
 
 [workspace.lints.clippy]
 # Production code propagates errors with context instead of panicking.

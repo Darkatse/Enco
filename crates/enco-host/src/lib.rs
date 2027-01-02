@@ -1,5 +1,4 @@
 //! Native storage, tools and context policies.
-#![warn(missing_docs)]
 
 mod answers;
 mod background;

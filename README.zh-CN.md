@@ -8,7 +8,7 @@ Enco 是运行在你自己设备上的私人 Agent 助理。Rust 内核，WebAss
 [English](README.md) · **简体中文**
 
 [![License](https://img.shields.io/github/license/Darkatse/Enco?style=flat-square)](LICENSE)
-[![Rust](https://img.shields.io/badge/Rust-1.99.0-b7410e?style=flat-square&logo=rust)](rust-toolchain.toml)
+[![Rust](https://img.shields.io/badge/Rust-1.99.1-b7410e?style=flat-square&logo=rust)](rust-toolchain.toml)
 
 </div>
 
@@ -121,7 +121,7 @@ docker compose exec enco enco chat
 
 ### 从源码构建
 
-需要 Rust 1.99.0 与 `wasm32-wasip2` 目标。版本固定在 `rust-toolchain.toml` 中，第一次构建时 `rustup` 会自动安装。
+需要 Rust 1.99.1 与 `wasm32-wasip2` 目标。版本固定在 `rust-toolchain.toml` 中，第一次构建时 `rustup` 会自动安装。
 
 ```bash
 git clone https://github.com/Darkatse/Enco.git

@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, Package};
-use enco_manual::Rule;
 use std::{fs, path::PathBuf, process::Command};
 
 /// rustdoc JSON is unstable, so `RUSTC_BOOTSTRAP` unlocks it on the pinned toolchain. Builds with
@@ -47,10 +46,6 @@ pub fn generate(metadata: &[Metadata], check: bool) -> Result<()> {
             .map(|path| path.join(""))
             .unwrap_or_default();
         for problem in enco_manual::problems(&krate) {
-            // The SDK's generated bindings take their docs from the WIT, which the contract gate checks.
-            if problem.rule == Rule::Waiver && package.id == sdk.id && problem.item == "bindings" {
-                continue;
-            }
             broken.push(format!(
                 "{}:{}: `{}`: {}",
                 workspace.join(problem.file.to_string_lossy().as_ref()),
